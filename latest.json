@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.29",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.29/veyon-4.11.7.29-win64-setup.exe",
-  "sha256": "7adf72b3584daa4f25272b7c6908c7d124273ceeb43c52380004f15acab1ff4a",
-  "notes": "The browser stays open when you choose \"Approved sites only\" or \"Block listed sites\"\nUpdates sent to students never install Veyon Master and remove it if it is there\nHand in: use the Windows user name, the computer name or the register for the file names\nChat opened from the remote control window stays in front\nHistory and logins of exams are deleted when the exam ends\n"
+  "version": "4.11.7.31",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.31/veyon-4.11.7.31-win64-setup.exe",
+  "sha256": "df94b45978d3d6851d5915c96c1bf1dde26ffded07b316a306e77c02aa48c56a",
+  "notes": "Refresh button in the remote control window\nStudents get a message when they can hand in files\nStudent computers stay awake while Veyon Master is connected\nChanging website rules works at once, and students see a page with the approved websites\nUpdate PCs downloads the new version only once and passes it on\nSharp pictures when sharing your screen with many computers\nSimpler Veyon Configurator, which can also change the name of the computer\nWindows Update button, Send/Receive tab, new logo\nSee all changes in About Veyon > What's new\n"
 }
