@@ -1,0 +1,36 @@
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+index 373cda4..175e5fe 100644
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -3,2 +3,5 @@
+ 
++#include <QHostInfo>
++#include <QNetworkInterface>
++
+ #include "AccessControlProvider.h"
+@@ -627,5 +630,24 @@ void ComputerControlInterfaceList::removeLocalHostInterfaces()
+ {
++	// never resolve the names of the computers here since this blocks the user interface for several
++	// seconds per computer which is powered off
++	const auto localHostName = QHostInfo::localHostName();
++	const auto localDomainName = QHostInfo::localDomainName();
++	const auto localFQDN = localDomainName.isEmpty() ? localHostName : localHostName + QLatin1Char('.') + localDomainName;
++	const auto localAddresses = QNetworkInterface::allAddresses();
++
++	const auto isLocalHost = [&](const QString& host) {
++		const QHostAddress address(host);
++		if (address.isNull() == false)
++		{
++			return address.isLoopback() || localAddresses.contains(address);
++		}
++
++		return host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0 ||
++			host.compare(localHostName, Qt::CaseInsensitive) == 0 ||
++			host.compare(localFQDN, Qt::CaseInsensitive) == 0;
++	};
++
+ 	for (auto it = begin(); it != end();)
+ 	{
+-		if (HostAddress(HostAddress::parseHost((*it)->computer().hostName())).isLocalHost())
++		if (isLocalHost(HostAddress::parseHost((*it)->computer().hostName())))
+ 		{
