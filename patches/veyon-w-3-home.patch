@@ -1,0 +1,628 @@
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -9,2 +9,3 @@
+ #include <QPixmap>
++#include <QSettings>
+ #include <QSystemTrayIcon>
+@@ -152,2 +153,10 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 		m_systemTrayIcon->show();
++
++#ifdef Q_OS_WIN
++		// Windows registers new icons after a moment
++		for (const auto delay : {2000, 10000, 60000})
++		{
++			QTimer::singleShot(delay, this, &SystemTrayIcon::keepVisible);
++		}
++#endif
+ 	}
+@@ -228,2 +237,32 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++// Windows 11 hides icons until the user drags them out of the menu next to the clock
++void SystemTrayIcon::keepVisible()
++{
++	QSettings icons(QStringLiteral("HKEY_CURRENT_USER\\Control Panel\\NotifyIconSettings"), QSettings::NativeFormat);
++
++	auto changed = false;
++	const auto groups = icons.childGroups();
++	for (const auto& group : groups)
++	{
++		icons.beginGroup(group);
++		if (icons.value(QStringLiteral("ExecutablePath")).toString().endsWith(QLatin1String("\\veyon-worker.exe"), Qt::CaseInsensitive) &&
++			icons.value(QStringLiteral("IsPromoted")).toInt() != 1)
++		{
++			icons.setValue(QStringLiteral("IsPromoted"), 1);
++			changed = true;
++		}
++		icons.endGroup();
++	}
++
++	if (changed && m_systemTrayIcon && m_systemTrayIcon->isVisible())
++	{
++		// apply it immediately
++		icons.sync();
++		m_systemTrayIcon->hide();
++		m_systemTrayIcon->show();
++	}
++}
++
++
++
+ void SystemTrayIcon::createMenu(VeyonWorkerInterface& worker)
+diff --git a/core/src/SystemTrayIcon.h b/core/src/SystemTrayIcon.h
+--- a/core/src/SystemTrayIcon.h
++++ b/core/src/SystemTrayIcon.h
+@@ -125,2 +125,3 @@ private:
+ 	void updateIcon(const QString& overlayIconUrl = {});
++	void keepVisible();
+ 
+diff --git a/plugins/handin/HandInFeaturePlugin.cpp b/plugins/handin/HandInFeaturePlugin.cpp
+--- a/plugins/handin/HandInFeaturePlugin.cpp
++++ b/plugins/handin/HandInFeaturePlugin.cpp
+@@ -6,3 +6,2 @@
+ #include <QDir>
+-#include <QFileDialog>
+ #include <QMessageBox>
+@@ -86,15 +85,2 @@ bool HandInFeaturePlugin::startFeature(VeyonMasterInterface& master, const Featu
+ 
+-	if (receiver()->isActive() == false)
+-	{
+-		const auto folder = QFileDialog::getExistingDirectory(master.mainWindow(), tr("Choose the folder for the files of the students"), receiver()->folder());
+-		if (folder.isEmpty())
+-		{
+-			return true;
+-		}
+-
+-		auto computers = computerControlInterfaces;
+-		computers.removeLocalHostInterfaces();
+-		receiver()->start(folder, computers);
+-	}
+-
+ 	if (m_receivedFilesWindow == nullptr)
+@@ -105,2 +91,7 @@ bool HandInFeaturePlugin::startFeature(VeyonMasterInterface& master, const Featu
+ 
++	// the teacher starts it in the window
++	auto computers = computerControlInterfaces;
++	computers.removeLocalHostInterfaces();
++	m_receivedFilesWindow->setComputers(computers);
++
+ 	m_receivedFilesWindow->show();
+diff --git a/plugins/handin/ReceivedFilesWindow.cpp b/plugins/handin/ReceivedFilesWindow.cpp
+--- a/plugins/handin/ReceivedFilesWindow.cpp
++++ b/plugins/handin/ReceivedFilesWindow.cpp
+@@ -34,4 +34,6 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 
+-	auto browseButton = new QPushButton(tr("Change..."), this);
++	auto browseButton = new QPushButton(tr("Choose folder..."), this);
+ 	auto openButton = new QPushButton(tr("Open folder"), this);
++	browseButton->setAutoDefault(false);
++	openButton->setAutoDefault(false);
+ 	connect(browseButton, &QPushButton::clicked, this, &ReceivedFilesWindow::browse);
+@@ -60,6 +62,17 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 	auto buttonBox = new QDialogButtonBox(QDialogButtonBox::Close, this);
+-	auto stopButton = buttonBox->addButton(tr("Stop hand in"), QDialogButtonBox::ActionRole);
+-	connect(stopButton, &QPushButton::clicked, m_receiver, &HandInReceiver::stop);
+-	connect(m_receiver, &HandInReceiver::activeChanged, this, [this, stopButton]() {
+-		stopButton->setEnabled(m_receiver->isActive());
++	buttonBox->button(QDialogButtonBox::Close)->setAutoDefault(false);
++	// students cannot hand in anything until the teacher clicks this button
++	m_startButton = buttonBox->addButton(QString{}, QDialogButtonBox::ActionRole);
++	m_startButton->setDefault(true);
++	connect(m_startButton, &QPushButton::clicked, this, [this]() {
++		if (m_receiver->isActive())
++		{
++			m_receiver->stop();
++		}
++		else
++		{
++			m_receiver->start(m_receiver->folder(), m_computers);
++		}
++	});
++	connect(m_receiver, &HandInReceiver::activeChanged, this, [this]() {
+ 		m_folder->setText(QDir::toNativeSeparators(m_receiver->folder()));
+@@ -95,2 +108,10 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 
++void ReceivedFilesWindow::setComputers(const ComputerControlInterfaceList& computers)
++{
++	m_computers = computers;
++	updateSummary();
++}
++
++
++
+ void ReceivedFilesWindow::addFile(const HandInReceiver::ReceivedFile& file)
+@@ -126,2 +147,12 @@ void ReceivedFilesWindow::updateSummary()
+ {
++	const auto active = m_receiver->isActive();
++	m_startButton->setText(active ? tr("Stop hand in") : tr("Start hand in"));
++	m_startButton->setEnabled(active || m_computers.isEmpty() == false);
++
++	if (active == false && m_receiver->files().isEmpty())
++	{
++		m_summary->setText(tr("Hand in has not been started. Choose a folder and click \"Start hand in\" to receive files from %1 computers.").arg(m_computers.size()));
++		return;
++	}
++
+ 	QSet<QUuid> computers;
+@@ -132,3 +163,3 @@ void ReceivedFilesWindow::updateSummary()
+ 	const auto summary = tr("%1 of %2 computers have handed in files (%3 files)").arg(computers.size()).arg(m_receiver->computerCount()).arg(m_receiver->files().size());
+-	m_summary->setText(m_receiver->isActive() ? summary : tr("Hand in is closed. %1").arg(summary));
++	m_summary->setText(active ? summary : tr("Hand in is closed. %1").arg(summary));
+ }
+diff --git a/plugins/handin/ReceivedFilesWindow.h b/plugins/handin/ReceivedFilesWindow.h
+--- a/plugins/handin/ReceivedFilesWindow.h
++++ b/plugins/handin/ReceivedFilesWindow.h
+@@ -10,2 +10,3 @@ class QLabel;
+ class QLineEdit;
++class QPushButton;
+ class QTreeWidget;
+@@ -19,2 +20,5 @@ public:
+ 
++	// computers which can hand in files after the start
++	void setComputers(const ComputerControlInterfaceList& computers);
++
+ private:
+@@ -29,2 +33,4 @@ private:
+ 	QLabel* m_summary;
++	QPushButton* m_startButton{nullptr};
++	ComputerControlInterfaceList m_computers;
+ };
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -10,2 +10,3 @@
+ 
++class QMenu;
+ class QScrollArea;
+@@ -59,2 +60,3 @@ Q_SIGNALS:
+ protected:
++	bool eventFilter(QObject* object, QEvent* event) override;
+ 	void resizeEvent(QResizeEvent* event) override;
+@@ -71,2 +73,14 @@ private:
+ 
++	struct CommandMenu
++	{
++		QString command;
++		QString title;
++		QIcon icon;
++		QStringList commands;
++	};
++
++	static QList<CommandMenu> commandMenus();
++	static CommandMenu findCommandMenu(const QString& command);
++	void fillCommandMenu(QMenu* menu, const CommandMenu& commandMenu);
++
+ 	static QStringList defaultHomeCommands();
+@@ -74,2 +88,10 @@ private:
+ 	void setHomeCommands(const QStringList& commands);
++	void storeHomeCommands(const QStringList& commands);
++	void moveHomeButton(QToolButton* button, QPoint position);
++	void saveHomeOrder();
++
++	static constexpr const char* homeButtonProperty()
++	{
++		return "homeButton";
++	}
+ 
+@@ -118,2 +140,6 @@ private:
+ 	bool m_whiteboardShared{false};
++
++	QToolButton* m_pressedButton{nullptr};
++	QPoint m_pressPosition;
++	bool m_movingButton{false};
+ };
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -4,2 +4,3 @@
+ 
++#include <QApplication>
+ #include <QCursor>
+@@ -10,2 +11,3 @@
+ #include <QMenu>
++#include <QMouseEvent>
+ #include <QScrollArea>
+@@ -58,3 +60,3 @@ QString homeKey()
+ {
+-	return QStringLiteral("HomeCommands");
++	return QStringLiteral("HomeButtons");
+ }
+@@ -188,7 +190,56 @@ QHash<QString, QString> Ribbon::switches()
+ 
++// functions which belong together, each menu is a single button on Home
++QList<Ribbon::CommandMenu> Ribbon::commandMenus()
++{
++	using Badge = ThemeIcons::Badge;
++	using Picture = ThemeIcons::Picture;
++
++	static const QList<CommandMenu> menus{
++		{QStringLiteral("MenuPresent"), tr("Present"), ThemeIcons::picture(Picture::Presentation),
++		 {QStringLiteral("Demo"), {}, whiteboardCommand()}},
++		{QStringLiteral("MenuRemote"), tr("Remote"), ThemeIcons::picture(Picture::MonitorPointer),
++		 {QStringLiteral("RemoteControl"), QStringLiteral("RemoteView"), QStringLiteral("Screenshot")}},
++		{QStringLiteral("MenuRestrict"), tr("Restrict"), ThemeIcons::picture(Picture::Globe, Badge::Blocked),
++		 {QStringLiteral("BlockInternet"), QStringLiteral("ApprovedWebsitesOnly"), QStringLiteral("BlockRestrictedWebsites"), QStringLiteral("EditWebsiteLists"), {},
++		  QStringLiteral("BlockCamera"), QStringLiteral("BlockPrinting"), QStringLiteral("MuteSound"), {}, allowEverythingCommand()}},
++		{QStringLiteral("MenuPrograms"), tr("Programs"), ThemeIcons::picture(Picture::Apps),
++		 {QStringLiteral("OpenWebsite"), QStringLiteral("StartApp"), {}, QStringLiteral("ClosePrograms")}},
++		{QStringLiteral("MenuChat"), tr("Messages"), ThemeIcons::picture(Picture::Callout),
++		 {QStringLiteral("ClassChat"), QStringLiteral("TextMessage"), {}, studentChatCommand()}},
++		{QStringLiteral("MenuFiles"), tr("Files"), ThemeIcons::picture(Picture::FolderFiles),
++		 {QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), {}, QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder")}},
++		{QStringLiteral("MenuRegister"), tr("Register"), ThemeIcons::picture(Picture::Clipboard),
++		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), {}, QStringLiteral("SaveAttendance")}},
++		{QStringLiteral("MenuHelp"), tr("Help"), ThemeIcons::picture(Picture::LifeRing),
++		 {QStringLiteral("FinishHelpRequest"), QStringLiteral("ClearHelpRequests"), {}, helpSoundCommand()}},
++		{QStringLiteral("MenuExam"), tr("Exam"), ThemeIcons::picture(Picture::Exam),
++		 {QStringLiteral("StartExam"), QStringLiteral("EndExam")}},
++		{QStringLiteral("MenuPower"), tr("Power"), ThemeIcons::picture(Picture::PowerOn),
++		 {QStringLiteral("PowerOn"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"), {}, QStringLiteral("UserLogin"), QStringLiteral("UserLogoff")}},
++	};
++	return menus;
++}
++
++
++
++Ribbon::CommandMenu Ribbon::findCommandMenu(const QString& command)
++{
++	const auto menus = commandMenus();
++	for (const auto& menu : menus)
++	{
++		if (menu.command == command)
++		{
++			return menu;
++		}
++	}
++	return {};
++}
++
++
++
+ QStringList Ribbon::defaultHomeCommands()
+ {
+-	return {QStringLiteral("MonitoringMode"), QStringLiteral("ScreenLock"), QStringLiteral("BlockInternet"), QStringLiteral("RemoteControl"),
+-			QStringLiteral("ClassChat"), QStringLiteral("DistributeFiles"), QStringLiteral("OpenWebsite"), QStringLiteral("StartExam"),
+-			QStringLiteral("RequestStudentNames"), whiteboardCommand(), refreshCommand()};
++	return {QStringLiteral("MonitoringMode"), QStringLiteral("ScreenLock"), QStringLiteral("MenuPresent"), QStringLiteral("MenuRemote"),
++			QStringLiteral("MenuRestrict"), QStringLiteral("MenuPrograms"), QStringLiteral("MenuChat"), QStringLiteral("MenuFiles"),
++			QStringLiteral("MenuRegister"), QStringLiteral("MenuHelp"), QStringLiteral("MenuExam"), refreshCommand()};
+ }
+@@ -205,3 +256,3 @@ QStringList Ribbon::homeCommands() const
+ 
+-void Ribbon::setHomeCommands(const QStringList& commands)
++void Ribbon::storeHomeCommands(const QStringList& commands)
+ {
+@@ -210,2 +261,9 @@ void Ribbon::setHomeCommands(const QStringList& commands)
+ 	m_master.userConfig().flushStore();
++}
++
++
++
++void Ribbon::setHomeCommands(const QStringList& commands)
++{
++	storeHomeCommands(commands);
+ 
+@@ -285,3 +343,4 @@ QString Ribbon::commandTitle(const QString& command) const
+ 	}
+-	return title(findFeature(command));
++	const auto menu = findCommandMenu(command);
++	return menu.command.isEmpty() ? title(findFeature(command)) : menu.title;
+ }
+@@ -386,2 +445,12 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 	}
++	else if (const auto commandMenu = findCommandMenu(command); commandMenu.command.isEmpty() == false)
++	{
++		entry.button = new ToolButton(commandMenu.icon, commandMenu.title);
++		entry.button->setCheckable(true);
++		auto menu = new QMenu(entry.button);
++		menu->setToolTipsVisible(true);
++		connect(menu, &QMenu::aboutToShow, this, [this, menu, commandMenu]() { fillCommandMenu(menu, commandMenu); });
++		entry.button->setMenu(menu);
++		entry.button->setPopupMode(QToolButton::InstantPopup);
++	}
+ 	else
+@@ -418,2 +487,7 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 	button->setContextMenuPolicy(Qt::CustomContextMenu);
++	if (home)
++	{
++		button->installEventFilter(this);
++		button->setProperty(homeButtonProperty(), true);
++	}
+ 	connect(button, &QToolButton::clicked, this, [this, command]() { run(command); });
+@@ -431,2 +505,237 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 
++void Ribbon::fillCommandMenu(QMenu* menu, const CommandMenu& commandMenu)
++{
++	menu->clear();
++
++	for (const auto& command : commandMenu.commands)
++	{
++		if (command.isEmpty())
++		{
++			menu->addSeparator();
++			continue;
++		}
++
++		const auto feature = findFeature(command);
++		if (feature.isValid() == false)
++		{
++			if (command == whiteboardCommand())
++			{
++				menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Whiteboard), isWhiteboardShared() ? tr("Stop whiteboard") : commandTitle(command),
++								this, [this, command]() { run(command); });
++			}
++			else if (command == allowEverythingCommand())
++			{
++				menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Check), commandTitle(command), this, [this, command]() { run(command); });
++			}
++			continue;
++		}
++
++		// ways to show the screen, or a single item to stop it
++		if (feature.testFlag(Feature::Flag::Mode))
++		{
++			if (isActive(command))
++			{
++				menu->addAction(ThemeIcons::featureIcon(feature), tr("Stop %1").arg(title(feature)), this, [this, command]() { toggle(command); });
++				continue;
++			}
++
++			const auto subFeatures = m_master.subFeatures(feature.uid());
++			for (const auto& subFeature : subFeatures)
++			{
++				auto action = menu->addAction(icon(m_master, subFeature), subFeature.displayName(), this,
++											  [this, feature, subFeature]() { runSubFeature(feature, subFeature); });
++				action->setToolTip(subFeature.description());
++				if (subFeature.testFlag(Feature::Flag::Option))
++				{
++					action->setCheckable(true);
++					action->setChecked(subFeature.testFlag(Feature::Flag::Checked));
++				}
++			}
++			continue;
++		}
++
++		const auto subFeatures = feature.parentUid().isNull() ? m_master.subFeatures(feature.uid()) : FeatureList{};
++		if (subFeatures.isEmpty() == false)
++		{
++			// e.g. saved websites
++			auto subMenu = menu->addMenu(icon(m_master, feature), title(feature));
++			for (const auto& subFeature : subFeatures)
++			{
++				subMenu->addAction(icon(m_master, subFeature), subFeature.displayName(), this, [this, feature, subFeature]() { runSubFeature(feature, subFeature); });
++			}
++			continue;
++		}
++
++		auto action = menu->addAction(icon(m_master, feature), command == QLatin1String("HandIn") ? tr("Receive files (hand in)...") : title(feature),
++									  this, [this, command]() { run(command); });
++		action->setToolTip(feature.description());
++		if ((isSetting(command) || switches().contains(command)) && isActive(command))
++		{
++			// the icon hides the check mark of the menu
++			action->setText(QStringLiteral("\u2713 ") + action->text());
++		}
++	}
++}
++
++
++
++// Buttons on Home are moved with the mouse. Clicks are handled when the mouse button is released
++// since menus would open before the button can be moved.
++bool Ribbon::eventFilter(QObject* object, QEvent* event)
++{
++	const auto button = qobject_cast<QToolButton*>(object);
++	const auto type = event->type();
++	if (button == nullptr || (type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick &&
++							  type != QEvent::MouseMove && type != QEvent::MouseButtonRelease))
++	{
++		return QWidget::eventFilter(object, event);
++	}
++
++	const auto mouseEvent = static_cast<QMouseEvent*>(event);
++
++	if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick)
++	{
++		if (mouseEvent->button() != Qt::LeftButton)
++		{
++			return false;
++		}
++		m_pressedButton = button;
++		m_pressPosition = mouseEvent->globalPosition().toPoint();
++		m_movingButton = false;
++		button->setDown(true);
++		return true;
++	}
++
++	if (m_pressedButton != button)
++	{
++		return false;
++	}
++
++	const auto position = mouseEvent->globalPosition().toPoint();
++
++	if (type == QEvent::MouseMove)
++	{
++		if (m_movingButton == false && (position - m_pressPosition).manhattanLength() >= QApplication::startDragDistance())
++		{
++			m_movingButton = true;
++			button->setCursor(Qt::ClosedHandCursor);
++			button->raise();
++		}
++		if (m_movingButton)
++		{
++			moveHomeButton(button, position);
++		}
++		return true;
++	}
++
++	if (mouseEvent->button() == Qt::LeftButton)
++	{
++		const auto moved = m_movingButton;
++		m_pressedButton = nullptr;
++		m_movingButton = false;
++		button->setDown(false);
++		button->unsetCursor();
++
++		if (moved)
++		{
++			saveHomeOrder();
++		}
++		else if (button->rect().contains(button->mapFromGlobal(position)))
++		{
++			if (button->menu())
++			{
++				button->showMenu();
++			}
++			else
++			{
++				button->click();
++			}
++		}
++	}
++	return true;
++}
++
++
++
++void Ribbon::moveHomeButton(QToolButton* button, QPoint position)
++{
++	const auto layout = qobject_cast<QHBoxLayout*>(button->parentWidget()->layout());
++	if (layout == nullptr)
++	{
++		return;
++	}
++
++	// other buttons give way as soon as the mouse is over them
++	const auto x = button->parentWidget()->mapFromGlobal(position).x();
++	const auto currentIndex = layout->indexOf(button);
++	auto index = currentIndex;
++	for (int i = 0; i < layout->count(); ++i)
++	{
++		const auto widget = layout->itemAt(i)->widget();
++		if (widget && widget != button && widget->property(homeButtonProperty()).toBool() &&
++			x >= widget->geometry().left() && x <= widget->geometry().right())
++		{
++			// large buttons must not jump back and forth
++			const auto movesLeft = i < currentIndex;
++			if (movesLeft ? x < widget->geometry().left() + button->width() : x > widget->geometry().right() - button->width())
++			{
++				index = i;
++			}
++			break;
++		}
++	}
++
++	if (index != currentIndex)
++	{
++		layout->removeWidget(button);
++		layout->insertWidget(index, button);
++		layout->activate();
++	}
++
++	const auto area = qobject_cast<QScrollArea*>(m_stack->widget(0));
++	if (area)
++	{
++		area->ensureWidgetVisible(button, 30, 0);
++	}
++}
++
++
++
++void Ribbon::saveHomeOrder()
++{
++	const auto page = qobject_cast<QScrollArea*>(m_stack->widget(0));
++	if (page == nullptr || page->widget() == nullptr)
++	{
++		return;
++	}
++
++	QStringList commands;
++	const auto layout = page->widget()->layout();
++	for (int i = 0; i < layout->count(); ++i)
++	{
++		const auto widget = layout->itemAt(i)->widget();
++		for (const auto& entry : std::as_const(m_buttons))
++		{
++			if (widget && entry.button == widget)
++			{
++				commands.append(entry.command);
++			}
++		}
++	}
++
++	// keep functions which are not available at the moment
++	const auto oldCommands = homeCommands();
++	for (const auto& command : oldCommands)
++	{
++		if (commands.contains(command) == false)
++		{
++			commands.append(command);
++		}
++	}
++
++	storeHomeCommands(commands);
++}
++
++
++
+ void Ribbon::run(const QString& command)
+@@ -714,2 +1023,14 @@ void Ribbon::updateStates()
+ 
++	// menus are highlighted if one of their functions is active
++	for (const auto& entry : std::as_const(m_buttons))
++	{
++		const auto commandMenu = findCommandMenu(entry.command);
++		if (commandMenu.command.isEmpty() == false)
++		{
++			entry.button->setChecked(std::any_of(commandMenu.commands.begin(), commandMenu.commands.end(), [this](const QString& command) {
++				return isSetting(command) == false && isActive(command);
++			}));
++		}
++	}
++
+ 	Q_EMIT statesUpdated();
+@@ -758,11 +1079,2 @@ void Ribbon::showButtonMenu(ToolButton* button, const QString& command, bool hom
+ 		menu.addSeparator();
+-		menu.addAction(tr("Move to the left"), this, [&]() {
+-				commands.move(index, index - 1);
+-				setHomeCommands(commands);
+-			})->setEnabled(index > 0);
+-		menu.addAction(tr("Move to the right"), this, [&]() {
+-				commands.move(index, index + 1);
+-				setHomeCommands(commands);
+-			})->setEnabled(index >= 0 && index < commands.size() - 1);
+-		menu.addSeparator();
+ 		menu.addAction(tr("Customize Home..."), this, &Ribbon::customizeHome);
+@@ -791,2 +1103,18 @@ void Ribbon::customizeHome()
+ 	tree->setHeaderHidden(true);
++
++	const auto addItem = [&](QTreeWidgetItem* parentItem, const QString& command, const QString& title) {
++		auto item = new QTreeWidgetItem(parentItem, {title});
++		item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
++		item->setData(0, Qt::UserRole, command);
++		item->setCheckState(0, commands.contains(command) ? Qt::Checked : Qt::Unchecked);
++	};
++
++	auto menusItem = new QTreeWidgetItem(tree, {tr("Menus")});
++	menusItem->setFlags(Qt::ItemIsEnabled);
++	const auto menus = commandMenus();
++	for (const auto& menu : menus)
++	{
++		addItem(menusItem, menu.command, menu.title);
++	}
++
+ 	for (const auto& page : std::as_const(m_pages))
+@@ -800,6 +1128,3 @@ void Ribbon::customizeHome()
+ 			{
+-				auto item = new QTreeWidgetItem(pageItem, {title});
+-				item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+-				item->setData(0, Qt::UserRole, command);
+-				item->setCheckState(0, commands.contains(command) ? Qt::Checked : Qt::Unchecked);
++				addItem(pageItem, command, title);
+ 			}
+@@ -813,3 +1138,3 @@ void Ribbon::customizeHome()
+ 
+-	auto hint = new QLabel(tr("To change the order, right-click a button on Home."), &dialog);
++	auto hint = new QLabel(tr("To change the order, drag the buttons on Home."), &dialog);
+ 	hint->setWordWrap(true);
