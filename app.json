@@ -1,7 +1,7 @@
 {
-  "code": 6,
-  "version": "0.6",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.6/Veyon-Teacher.apk",
-  "sha256": "a99836e12af00238aa7e398b0e4d2b52a930a42e22c1f3aa41cede0bceefa5b0",
-  "notes": "- Show the screen of this phone on the PCs (Demo).\n- The app updates itself (Update).\n- Faster remote control, sharper picture and automatic reconnection.\n"
+  "code": 7,
+  "version": "0.7",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.7/Veyon-Teacher.apk",
+  "sha256": "6ddfdb4bf583f25a910481a01c24760667ce6eac578ee86b52acd7d402177c04",
+  "notes": "- The app stays connected for 15 minutes when you open another app.\n- Help: students who ask for help are red. The phone makes a sound and vibrates, and you can see their screen or mark them as helped.\n"
 }
