@@ -1,46 +1,64 @@
-# a changed value in the local policies makes a running browser read its policies again
-Add-Type @'
-using System; using System.Runtime.InteropServices;
-public class P {
- [DllImport("userenv.dll",SetLastError=true)] public static extern bool RefreshPolicyEx(bool m,uint o);
- [DllImport("userenv.dll",SetLastError=true)] public static extern bool RegisterGPNotification(IntPtr e,bool m);
-}
-'@
-$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-$folder = "$env:SystemRoot\System32\GroupPolicy"
-function Title { "$((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle)" }
-function SetList($name, $values) { Remove-Item "$key\$name" -Recurse -ErrorAction SilentlyContinue; New-Item "$key\$name" -Force | Out-Null; $i = 0; foreach ($v in $values) { $i++; New-ItemProperty "$key\$name" -Name "$i" -Value $v | Out-Null } }
-function See($url) { Start-Process $edge -ArgumentList '--no-first-run', $url; Start-Sleep 4; Title }
-Say "existing: $((Get-ChildItem $folder -Recurse -Force -ErrorAction SilentlyContinue).FullName -join ', ')"
-foreach ($f in 'gpapi.dll', 'gpsvc.dll') {
-  $text = [System.Text.Encoding]::Unicode.GetString([System.IO.File]::ReadAllBytes("$env:SystemRoot\System32\$f"))
-  Say "$f names: $(([regex]::Matches($text, '[\x20-\x7e]{8,}') | ForEach-Object Value | Where-Object { $_ -match 'Global\\|has been applied|policy.*event' } | Select-Object -Unique) -join ' | ')"
-}
-$counter = 0
-function Notify {
-  $script:counter++
-  New-Item -ItemType Directory -Force "$folder\Machine" | Out-Null
-  $u = [System.Text.Encoding]::Unicode
-  $entry = $u.GetBytes('[') + $u.GetBytes("Software\Policies\Veyon`0;Refresh`0;") + [BitConverter]::GetBytes([uint32]4) + $u.GetBytes(';') + [BitConverter]::GetBytes([uint32]4) + $u.GetBytes(';') + [BitConverter]::GetBytes([uint32]$script:counter) + $u.GetBytes(']')
-  [System.IO.File]::WriteAllBytes("$folder\Machine\Registry.pol", [byte[]]([System.Text.Encoding]::ASCII.GetBytes('PReg') + [BitConverter]::GetBytes([uint32]1) + $entry))
-  "[General]`r`ngPCMachineExtensionNames=[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]`r`nVersion=$script:counter`r`n" | Set-Content "$folder\gpt.ini" -Encoding ascii -NoNewline
-  [P]::RefreshPolicyEx($true, $(if ($script:counter % 2) { 0 } else { 1 }))
-}
-$event = New-Object System.Threading.EventWaitHandle $false, 'AutoReset'
-[P]::RegisterGPNotification($event.SafeWaitHandle.DangerousGetHandle(), $true) | Out-Null
-Say "start: $(See 'https://example.com')"
-Start-Sleep 25
-$block = $true
-foreach ($n in 1..6) {
-  if ($block) { SetList 'URLBlocklist' @('*'); SetList 'URLAllowlist' @('wikipedia.org', 'edge://newtab', 'file:///C:/ProgramData/VeyonPages/') } else { SetList 'URLBlocklist' @('wikipedia.org'); SetList 'URLAllowlist' @() }
-  $event.Reset() | Out-Null
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $result = Notify
-  $signaled = $event.WaitOne(15000); $at = [math]::Round($sw.Elapsed.TotalSeconds, 1)
-  $seen = 0; $isBlocked = !$block
-  while ($sw.Elapsed.TotalSeconds -lt 35 -and $isBlocked -ne $block) { $t = See 'https://example.com'; $isBlocked = $t -match '^example\.com' }
-  Check "change $n" ($isBlocked -eq $block) "result: $result, notification: $signaled after $at s, page after $([int]$sw.Elapsed.TotalSeconds) s, expected blocked: $block, title: $t, value: $((Get-ItemProperty HKLM:\SOFTWARE\Policies\Veyon -ErrorAction SilentlyContinue).Refresh)"
-  $block = !$block
-}
-Publish 'Probe'
+# quick test of the newest functions only, uses the functions of the complete test
+$ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot/windows-test.ps1", [ref]$null, [ref]$null)
+foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
+$AE = [System.Windows.Automation.AutomationElement]
+try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop | Out-Null } catch { }
+$setup = Get-ChildItem installer\*.exe | Select-Object -First 1
+Say "installing $($setup.Name)"
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+Start-Process $setup.FullName -ArgumentList '/S' -Wait
+Say "installed in $([int]$sw.Elapsed.TotalSeconds) s"
+$dir = "$env:ProgramFiles\Veyon"; $cli = "$dir\veyon-cli.exe"
+Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 student-pc"
+& $cli authkeys create teacher | Out-Null
+& $cli config set Authentication/Method 1 | Out-Null
+& $cli config set Logging/LogLevel 5 | Out-Null
+& $cli config set Master/AutoSelectCurrentLocation true | Out-Null
+& $cli networkobjects add location 'Room 237' | Out-Null
+& $cli networkobjects add computer 'A-student' 'student-pc' '' 'Room 237' | Out-Null
+& $cli networkobjects add computer $env:COMPUTERNAME $env:COMPUTERNAME '' 'Room 237' | Out-Null
+& $cli service restart | Out-Null
+Start-Sleep 6
+
+$m = Start-Process "$dir\veyon-master.exe" -PassThru
+Start-Sleep 12
+$m.Refresh(); $h = $m.MainWindowHandle
+[W]::ShowWindow($h, 3) | Out-Null; Front; Start-Sleep 2
+$script:onlyMaster = $true
+Check 'tab Send/Receive' (ClickOn 'Send/Receive'); Start-Sleep 1; Shot 'send-receive'
+Check 'Hand in on this tab' (ClickOn 'Hand in'); Start-Sleep 3
+Check 'start hand in' (ClickOn 'Start hand in'); Start-Sleep 4
+$script:onlyMaster = $false
+Shot 'notice'
+Check 'message for students' ([bool](Find 'You can hand in your work now'))
+CloseWindow 'Hand in'
+$requests = powercfg /requests | Out-String
+Check 'computer stays awake' ($requests -match 'veyon-server') (($requests -split "`n" | Where-Object { $_ -match 'veyon' }) -join ' ')
+Front; $script:onlyMaster = $true; ClickOn 'Administer' | Out-Null; Start-Sleep 1
+Check 'button Windows Update' ([bool](Find 'Windows Update')); Shot 'administer'
+$script:onlyMaster = $false
+Stop-Service wuauserv -ErrorAction SilentlyContinue
+& $cli feature start student-pc CheckWindowsUpdates | Out-Host
+Check 'Windows Update service starts' (WaitFor 30 { (Get-Service wuauserv).Status -eq 'Running' })
+Publish '1 Veyon Master'
+
+$c = Start-Process "$dir\veyon-configurator.exe" -PassThru
+Start-Sleep 8; Shot 'configurator'
+Check 'start page of the Configurator' ([bool](Find 'Change name') -and [bool](Find 'Show all settings'))
+$c | Stop-Process -Force
+Publish '2 Configurator'
+
+. $PSScriptRoot/websites.ps1
+
+& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
+Start-Sleep 10
+$profiles = @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | ForEach-Object { if ($_.CommandLine -match '--user-data-dir="?([^"]+?)"?(\s--|\s*$)') { $Matches[1] } } | Where-Object { $_ -match 'veyon' } | Select-Object -Unique)
+Check 'exam opens in Edge' ($profiles.Count -gt 0) ($profiles -join ', ')
+& $cli feature start student-pc EndExam | Out-Host
+Start-Sleep 8
+Check 'history and logins of the exam deleted' ($profiles.Count -gt 0 -and @($profiles | Where-Object { Test-Path $_ }).Count -eq 0)
+Publish '4 Exam'
+
+$m.CloseMainWindow() | Out-Null
+Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
+. $PSScriptRoot/students.ps1
