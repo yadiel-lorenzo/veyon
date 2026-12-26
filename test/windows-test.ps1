@@ -18,6 +18,10 @@ public class W {
  // windows which receive the clicks on the icons next to the clock
  public static System.Collections.Generic.List<IntPtr> TrayWindows(){ var r=new System.Collections.Generic.List<IntPtr>(); EnumWindows((h,l)=>{ var s=new System.Text.StringBuilder(256); GetClassName(h,s,256); uint p; GetWindowThreadProcessId(h,out p); string n=""; try{n=System.Diagnostics.Process.GetProcessById((int)p).ProcessName;}catch{} if(s.ToString().Contains("TrayIcon")&&n.StartsWith("veyon-worker")) r.Add(h); return true;},IntPtr.Zero); return r; }
  [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,System.Text.StringBuilder s,int n);
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+ // titles of the visible windows of a program from the front to the back
+ public static System.Collections.Generic.List<string> Order(int id){ var r=new System.Collections.Generic.List<string>(); EnumWindows((h,l)=>{ uint p; GetWindowThreadProcessId(h,out p); var s=new System.Text.StringBuilder(256); GetWindowText(h,s,256); if(p==id&&IsWindowVisible(h)&&s.Length>0) r.Add(s.ToString()); return true;},IntPtr.Zero); return r; }
  public static bool Alive(IntPtr h){ UIntPtr r; return SendMessageTimeout(h,0,UIntPtr.Zero,IntPtr.Zero,2,500,out r)!=IntPtr.Zero; }
  public static void Click(int x,int y){ SetCursorPos(x-9,y-3); System.Threading.Thread.Sleep(120); SetCursorPos(x,y); System.Threading.Thread.Sleep(150); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
@@ -281,6 +285,53 @@ Check 'chosen program starts' (WaitFor 15 { Get-Process notepad -ErrorAction Sil
 Shot 'browse-started'
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 Publish '5b New functions'
+
+# exam: all data has to be deleted
+$package = "$env:LOCALAPPDATA\Packages\Microsoft.Windows.SecureAssessmentBrowser_cw5n1h2txyewy"
+$existed = Test-Path $package
+function OldData { New-Item -ItemType Directory -Force "$package\AC\INetCookies", "$package\LocalState\EBWebView\Default" | Out-Null; 'old' | Set-Content "$package\AC\INetCookies\cookie.txt"; 'old' | Set-Content "$package\LocalState\EBWebView\Default\Cookies" }
+OldData
+$profiles = @(Get-ChildItem $env:TEMP -Directory | ForEach-Object FullName)
+& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
+Start-Sleep 12
+Shot 'exam'
+$new = @(Get-ChildItem $env:TEMP -Directory | Where-Object { $profiles -notcontains $_.FullName -and (Test-Path "$($_.FullName)\Default") } | ForEach-Object FullName)
+Check 'exam opens in Edge' ($new.Count -gt 0) ($new -join ', ')
+Check 'old data of the exam app deleted before the exam' (@(Get-ChildItem $package -Recurse -File).Count -eq 0)
+& $cli feature start student-pc EndExam | Out-Host
+Start-Sleep 8
+Check 'exam closed' (@(Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle).Count -eq 0)
+Check 'history and logins of the exam deleted' (@($new | Where-Object { Test-Path $_ }).Count -eq 0) "$(@($new | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -File }).Count) files left"
+OldData
+& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":0}' | Out-Host
+Start-Sleep 6; Shot 'exam-app'; OldData
+& $cli feature start student-pc EndExam | Out-Host
+Start-Sleep 8
+Check 'data of Take a Test deleted after the exam' (@(Get-ChildItem $package -Recurse -File).Count -eq 0) "app installed: $existed"
+if (!$existed) { Remove-Item $package -Recurse -Force }
+Keys '{ESC}'
+Publish '5c Exam'
+
+# chat while controlling a computer
+Front; $script:onlyMaster = $true
+ClickOn 'Manage' | Out-Null; Start-Sleep 1
+$e = Find "$env:USERNAME - A-student"
+if ($e) {
+  $r = $e.Current.BoundingRectangle; $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 3)
+  [W]::Click($x, $y); Start-Sleep -Milliseconds 120; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep 6; Shot 'remote'
+  $remote = [W]::Order($m.Id) | Where-Object { $_ -match 'Remote Access' } | Select-Object -First 1
+  Check 'remote control opens' ([bool]$remote) $remote
+  [W]::SetCursorPos(900, 300) | Out-Null; Start-Sleep 1; foreach ($d in 200, 120, 60, 40, 33) { [W]::SetCursorPos(900, $d) | Out-Null; Start-Sleep -Milliseconds 200 }
+  Start-Sleep 1
+  ClickOn 'Chat' | Out-Null; Start-Sleep 3
+  Shot 'remote-chat'
+  $order = @([W]::Order($m.Id)); $c = $order.IndexOf('Class chat'); $rr = $order.IndexOf($remote); $mm = $order.IndexOf('Veyon Master')
+  Check 'chat in front, remote computer still visible' ($c -ge 0 -and $c -lt $rr -and $rr -lt $mm) ($order -join ' > ')
+  CloseWindow 'Class chat'; CloseWindow $remote
+}
+$script:onlyMaster = $false
+Publish '5d Chat and remote control'
 
 # lock
 Ribbon 'Manage' 'Lock' 8
