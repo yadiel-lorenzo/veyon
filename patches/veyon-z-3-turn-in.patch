@@ -1,0 +1,134 @@
+diff --git a/plugins/handin/HandInFeaturePlugin.cpp b/plugins/handin/HandInFeaturePlugin.cpp
+--- a/plugins/handin/HandInFeaturePlugin.cpp
++++ b/plugins/handin/HandInFeaturePlugin.cpp
+@@ -75,3 +75,3 @@ bool HandInFeaturePlugin::startFeature(VeyonMasterInterface& master, const Featu
+ 		{
+-			QDesktopServices::openUrl(QUrl::fromLocalFile(receiver()->folder()));
++			QDesktopServices::openUrl(QUrl::fromLocalFile(receiver()->folderToOpen()));
+ 		}
+diff --git a/plugins/handin/HandInReceiver.cpp b/plugins/handin/HandInReceiver.cpp
+--- a/plugins/handin/HandInReceiver.cpp
++++ b/plugins/handin/HandInReceiver.cpp
+@@ -5,2 +5,3 @@
+ #include <QApplication>
++#include <QCryptographicHash>
+ #include <QDir>
+@@ -53,2 +54,18 @@ QString HandInReceiver::folder() const
+ 
++// the files of every day are kept in their own folder, e.g. "Received files/2026-12-26"
++QString HandInReceiver::folderOfToday() const
++{
++	return QDir(folder()).filePath(QDate::currentDate().toString(Qt::ISODate));
++}
++
++
++
++// falls back to the chosen folder as long as nothing has been received today
++QString HandInReceiver::folderToOpen() const
++{
++	return QDir(folderOfToday()).exists() ? folderOfToday() : folder();
++}
++
++
++
+ void HandInReceiver::setFolder(const QString& folder)
+@@ -170,3 +187,3 @@ void HandInReceiver::startFile(const ComputerControlInterface::Pointer& computer
+ 
+-	startTransfer(computer, message, folder());
++	startTransfer(computer, message, folderOfToday());
+ }
+@@ -321,4 +338,11 @@ void HandInReceiver::finish(const FeatureMessage& message)
+ 
+-	const auto path = uniquePath(QFileInfo(transfer.file->fileName()).absolutePath(), transfer.fileName);
+-	if (transfer.file->rename(path) == false)
++	// exactly the same file is not needed twice
++	const auto directory = QFileInfo(transfer.file->fileName()).absolutePath();
++	const auto identicalPath = identicalFile(directory, transfer.fileName, transfer.file->fileName());
++	const auto path = identicalPath.isEmpty() ? uniquePath(directory, transfer.fileName) : identicalPath;
++	if (identicalPath.isEmpty() == false)
++	{
++		transfer.file->remove();
++	}
++	else if (transfer.file->rename(path) == false)
+ 	{
+@@ -337,2 +361,4 @@ void HandInReceiver::finish(const FeatureMessage& message)
+ 
++	m_files.removeIf([&](const ReceivedFile& file) { return identicalPath.isEmpty() == false && file.path == path; });
++
+ 	const ReceivedFile file{transfer.computer->computer().networkObjectUid(), transfer.student, QFileInfo(path).fileName(), path, transfer.size, QDateTime::currentDateTime()};
+@@ -463,2 +489,38 @@ QString HandInReceiver::uniquePath(const QString& directory, const QString& file
+ 
++// path of a file with the same name and the same content or an empty string
++QString HandInReceiver::identicalFile(const QString& directory, const QString& fileName, const QString& newFile)
++{
++	const auto hash = [](const QString& path) {
++		QFile file(path);
++		QCryptographicHash result(QCryptographicHash::Sha256);
++		return file.open(QFile::ReadOnly) && result.addData(&file) ? result.result() : QByteArray{};
++	};
++
++	const QDir dir(directory);
++	const QFileInfo info(fileName);
++	const auto suffix = info.suffix().isEmpty() ? QString{} : QLatin1Char('.') + info.suffix();
++	const auto size = QFileInfo(newFile).size();
++	QByteArray newHash;
++
++	auto path = dir.filePath(fileName);
++	for (int i = 2; QFileInfo::exists(path); ++i)
++	{
++		if (QFileInfo(path).size() == size)
++		{
++			if (newHash.isEmpty())
++			{
++				newHash = hash(newFile);
++			}
++			if (newHash.isEmpty() == false && hash(path) == newHash)
++			{
++				return path;
++			}
++		}
++		path = dir.filePath(QStringLiteral("%1 (%2)%3").arg(info.completeBaseName()).arg(i).arg(suffix));
++	}
++	return {};
++}
++
++
++
+ void HandInReceiver::reply(const ComputerControlInterface::Pointer& computer, int command, const QUuid& id, const QString& text)
+diff --git a/plugins/handin/HandInReceiver.h b/plugins/handin/HandInReceiver.h
+--- a/plugins/handin/HandInReceiver.h
++++ b/plugins/handin/HandInReceiver.h
+@@ -43,2 +43,4 @@ public:
+ 	void setFolder(const QString& folder);
++	QString folderOfToday() const;
++	QString folderToOpen() const;
+ 
+@@ -106,2 +108,3 @@ private:
+ 	static QString safeName(const QString& name);
++	static QString identicalFile(const QString& directory, const QString& fileName, const QString& newFile);
+ 	static QString uniquePath(const QString& directory, const QString& fileName);
+diff --git a/plugins/handin/ReceivedFilesWindow.cpp b/plugins/handin/ReceivedFilesWindow.cpp
+--- a/plugins/handin/ReceivedFilesWindow.cpp
++++ b/plugins/handin/ReceivedFilesWindow.cpp
+@@ -130,2 +130,11 @@ void ReceivedFilesWindow::addFile(const HandInReceiver::ReceivedFile& file)
+ {
++	// the same file has been turned in again
++	for (int i = m_list->topLevelItemCount() - 1; i >= 0; --i)
++	{
++		if (m_list->topLevelItem(i)->data(0, Qt::UserRole).toString() == file.path)
++		{
++			delete m_list->takeTopLevelItem(i);
++		}
++	}
++
+ 	auto item = new QTreeWidgetItem(m_list, {file.student, file.fileName, QLocale().formattedDataSize(file.size),
+@@ -152,3 +161,3 @@ void ReceivedFilesWindow::openFolder()
+ 	QDir().mkpath(m_receiver->folder());
+-	QDesktopServices::openUrl(QUrl::fromLocalFile(m_receiver->folder()));
++	QDesktopServices::openUrl(QUrl::fromLocalFile(m_receiver->folderToOpen()));
+ }
+@@ -176,3 +185,3 @@ void ReceivedFilesWindow::updateSummary()
+ 	}
+-	const auto summary = tr("%1 of %2 computers have turned in files (%3 files)").arg(computers.size()).arg(m_receiver->computerCount()).arg(m_receiver->files().size());
++	const auto summary = tr("%1 of %2 computers have turned in files. Files received: %3").arg(computers.size()).arg(m_receiver->computerCount()).arg(m_receiver->files().size());
+ 	m_summary->setText(active ? summary : tr("Turn in is closed. %1").arg(summary));

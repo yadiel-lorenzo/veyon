@@ -1,0 +1,250 @@
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+@@ -358,3 +358,3 @@ bool RemoteAccessFeaturePlugin::remoteAccess(const QString& hostAddress, bool vi
+ 
+-void RemoteAccessFeaturePlugin::createRemoteAccessWindow(const ComputerControlInterface::Pointer& computerControlInterface,
++RemoteAccessWidget* RemoteAccessFeaturePlugin::createRemoteAccessWindow(const ComputerControlInterface::Pointer& computerControlInterface,
+ 														 bool viewOnly)
+@@ -369,3 +369,3 @@ void RemoteAccessFeaturePlugin::createRemoteAccessWindow(const ComputerControlIn
+ 			window->showAgain(viewOnly);
+-			return;
++			return window;
+ 		}
+@@ -395,3 +395,11 @@ void RemoteAccessFeaturePlugin::createRemoteAccessWindow(const ComputerControlIn
+ 
++	// the window of the next computer appears at the same place before this one is closed
++	connect(widget, &RemoteAccessWidget::computerRequested, this, [this, widget](const ComputerControlInterface::Pointer& computer) {
++		const auto newWidget = createRemoteAccessWindow(computer, widget->isViewOnly());
++		newWidget->replaceWindow(widget);
++		widget->close();
++	});
++
+ 	m_vncViews.append(qMakePair(widget, widget->vncView()));
++	return widget;
+ }
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.h b/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
+@@ -9,2 +9,3 @@
+ 
++class RemoteAccessWidget;
+ class VncView;
+@@ -112,3 +113,3 @@ private:
+ 	bool remoteAccess(const QString& hostAddress, bool viewOnly);
+-	void createRemoteAccessWindow(const ComputerControlInterface::Pointer& computerControlInterface, bool viewOnly);
++	RemoteAccessWidget* createRemoteAccessWindow(const ComputerControlInterface::Pointer& computerControlInterface, bool viewOnly);
+ 
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -15,2 +15,3 @@
+ #include <QScreen>
++#include <QToolButton>
+ 
+@@ -405,4 +406,17 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ 	m_vncView(new VncViewWidget(computerControlInterface, {}, this)),
+-	m_toolBar(new RemoteAccessWidgetToolBar(this, startViewOnly, showViewOnlyToggleButton))
++	m_toolBar(new RemoteAccessWidgetToolBar(this, startViewOnly, showViewOnlyToggleButton)),
++	m_previousButton(createNeighborButton(-1)),
++	m_nextButton(createNeighborButton(1))
+ {
++	m_hideNeighborButtonsTimer.setSingleShot(true);
++	connect(&m_hideNeighborButtonsTimer, &QTimer::timeout, this, [this]() {
++		if (m_previousButton->underMouse() || m_nextButton->underMouse())
++		{
++			m_hideNeighborButtonsTimer.start(NeighborButtonsHideDelay);
++			return;
++		}
++		m_previousButton->hide();
++		m_nextButton->hide();
++	});
++
+ 	const auto openOnMasterScreen = VeyonCore::config().showFeatureWindowsOnSameScreen();
+@@ -444,2 +458,5 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ 	m_imageCheckTimer.start(ImageCheckInterval);
++
++	updateNeighborButtons();
++	m_hideNeighborButtonsTimer.start(NeighborButtonsStartDelay);
+ }
+@@ -509,2 +526,11 @@ bool RemoteAccessWidget::eventFilter(QObject* object, QEvent* event)
+ 
++	if (object == m_vncView && event->type() == QEvent::MouseMove)
++	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
++		showNeighborButtonsNear(int(static_cast<QMouseEvent*>(event)->position().x()));
++#else
++		showNeighborButtonsNear(static_cast<QMouseEvent*>(event)->x());
++#endif
++	}
++
+ 	if (object == m_vncView && event->type() == QEvent::FocusOut)
+@@ -599,2 +625,4 @@ void RemoteAccessWidget::resizeEvent(QResizeEvent* event)
+ 	m_toolBar->setFixedSize(width(), m_toolBar->height());
++	m_previousButton->move(0, (height() - m_previousButton->height()) / 2);
++	m_nextButton->move(width() - m_nextButton->width(), (height() - m_nextButton->height()) / 2);
+ 
+@@ -657,2 +685,9 @@ void RemoteAccessWidgetToolBar::leaveFullScreen()
+ 
++void RemoteAccessWidgetToolBar::enterFullScreen()
++{
++	m_fullScreenButton->setChecked(true);
++}
++
++
++
+ void RemoteAccessWidgetToolBar::switchMode(bool viewOnly)
+@@ -750,2 +785,105 @@ void RemoteAccessWidget::slowDownThumbnails(bool slowDown)
+ 
++QToolButton* RemoteAccessWidget::createNeighborButton(int direction)
++{
++	auto button = new QToolButton(this);
++	button->setText(direction < 0 ? QStringLiteral("\u2039") : QStringLiteral("\u203a"));
++	button->setFixedSize(26, 64);
++	button->setFocusPolicy(Qt::NoFocus);
++	button->setCursor(Qt::PointingHandCursor);
++	button->setAccessibleName(direction < 0 ? tr("Previous computer") : tr("Next computer"));
++	button->setStyleSheet(QStringLiteral(
++		"QToolButton { background: rgba(15, 23, 42, 150); color: white; border: none; border-radius: 6px; font-size: 26px; padding: 0px 0px 4px 0px; }"
++		"QToolButton:hover { background: rgb(37, 99, 235); }"
++		"QToolTip { color: black; background: white; }"));
++	connect(button, &QToolButton::clicked, this, [this, direction]() {
++		const auto computer = neighbor(direction);
++		if (computer)
++		{
++			Q_EMIT computerRequested(computer);
++		}
++	});
++	return button;
++}
++
++
++
++// next connected computer in the same order as in Veyon Master
++ComputerControlInterface::Pointer RemoteAccessWidget::neighbor(int direction) const
++{
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master == nullptr)
++	{
++		return {};
++	}
++
++	auto computers = master->filteredComputerControlInterfaces();
++	computers.removeLocalHostInterfaces();
++	for (auto i = computers.indexOf(m_computerControlInterface); i >= 0;)
++	{
++		i += direction;
++		if (i < 0 || i >= computers.size())
++		{
++			break;
++		}
++		if (computers[i]->state() == ComputerControlInterface::State::Connected)
++		{
++			return computers[i];
++		}
++	}
++	return {};
++}
++
++
++
++void RemoteAccessWidget::updateNeighborButtons()
++{
++	const auto update = [this](QToolButton* button, int direction, const QString& text) {
++		const auto computer = neighbor(direction);
++		if (computer)
++		{
++			const auto user = computer->userFullName().isEmpty() ? VeyonCore::stripDomain(computer->userLoginName()) : computer->userFullName();
++			const auto name = computer->computer().displayName();
++			button->setToolTip(text.arg(user.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, user)).toHtmlEscaped());
++			button->raise();
++		}
++		button->setVisible(computer.isNull() == false);
++	};
++	update(m_previousButton, -1, tr("Previous computer: %1"));
++	update(m_nextButton, 1, tr("Next computer: %1"));
++}
++
++
++
++void RemoteAccessWidget::showNeighborButtonsNear(int x)
++{
++	if (x < NeighborButtonsDistance || x > width() - NeighborButtonsDistance)
++	{
++		if (m_previousButton->isHidden() && m_nextButton->isHidden())
++		{
++			updateNeighborButtons();
++		}
++		m_hideNeighborButtonsTimer.start(NeighborButtonsHideDelay);
++	}
++}
++
++
++
++void RemoteAccessWidget::replaceWindow(RemoteAccessWidget* window)
++{
++	if (window->isFullScreen())
++	{
++		m_toolBar->enterFullScreen();
++	}
++	else if (window->isMaximized())
++	{
++		showMaximized();
++	}
++	else
++	{
++		move(window->pos());
++	}
++}
++
++
++
+ void RemoteAccessWidget::showAgain(bool viewOnly)
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -20,2 +20,4 @@ class ToolButton;
+ 
++class QToolButton;
++
+ class RemoteAccessWidgetToolBar : public QWidget
+@@ -41,2 +43,3 @@ public:
+ 	void leaveFullScreen();
++	void enterFullScreen();
+ 	void switchMode(bool viewOnly);
+@@ -88,2 +91,7 @@ public:
+ 
++	bool isViewOnly() const
++	{
++		return m_viewOnly;
++	}
++
+ 	VncView* vncView() const;
+@@ -105,2 +113,4 @@ public:
+ 	void refresh();
++	// takes over the place of another window, e.g. in full screen
++	void replaceWindow(RemoteAccessWidget* window);
+ 
+@@ -126,2 +136,8 @@ private:
+ 
++	// small buttons at the left and the right edge for the computers before and after this one
++	QToolButton* createNeighborButton(int direction);
++	ComputerControlInterface::Pointer neighbor(int direction) const;
++	void updateNeighborButtons();
++	void showNeighborButtonsNear(int x);
++
+ 	ComputerControlInterface::Pointer m_computerControlInterface;
+@@ -130,2 +146,9 @@ private:
+ 
++	QToolButton* m_previousButton;
++	QToolButton* m_nextButton;
++	QTimer m_hideNeighborButtonsTimer;
++	static constexpr int NeighborButtonsHideDelay = 1500;
++	static constexpr int NeighborButtonsStartDelay = 5000;
++	static constexpr int NeighborButtonsDistance = 100;
++
+ 	static constexpr int AppearDelay = 500;
+@@ -144,2 +167,3 @@ Q_SIGNALS:
+ 	void screenChangedInRemoteAccessWidget(int newScreen);
++	void computerRequested(ComputerControlInterface::Pointer computer);
+ };

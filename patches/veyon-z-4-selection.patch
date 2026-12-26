@@ -1,0 +1,485 @@
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -423,3 +423,3 @@ QImage ComputerControlListModel::computerDecorationRole(const ComputerControlInt
+ 	// keep the picture if the connection is lost for a moment only, e.g. while a user signs in
+-	if (controlInterface->isReconnecting() && visibilityMode() != VisibilityMode::Hidden)
++	if (controlInterface->isReconnecting() && controlInterface->lastPicture().isNull() == false && visibilityMode() != VisibilityMode::Hidden)
+ 	{
+@@ -438,3 +438,3 @@ QImage ComputerControlListModel::computerDecorationRole(const ComputerControlInt
+ 		painter.setPen(Qt::white);
+-		painter.drawText(image.rect(), Qt::AlignCenter, tr("Reconnecting..."));
++		painter.drawText(image.rect(), Qt::AlignCenter, controlInterface->transitionText());
+ 		return image;
+@@ -608,3 +608,3 @@ QString ComputerControlListModel::computerStateDescription(const ComputerControl
+ 	{
+-		return tr("Reconnecting, e.g. because a user signs in or out");
++		return controlInterface->transitionText();
+ 	}
+diff --git a/master/src/ComputerItemDelegate.cpp b/master/src/ComputerItemDelegate.cpp
+--- a/master/src/ComputerItemDelegate.cpp
++++ b/master/src/ComputerItemDelegate.cpp
+@@ -281,5 +281,5 @@ QString ComputerItemDelegate::subtitle(const ComputerControlInterface::Pointer&
+ {
+-	if (controlInterface->isReconnecting() && controlInterface->state() != ComputerControlInterface::State::Connected)
++	if (controlInterface->isReconnecting())
+ 	{
+-		return tr("Reconnecting...");
++		return controlInterface->transitionText();
+ 	}
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -15,2 +15,3 @@
+ #include "FeatureManager.h"
++#include "HelpRequest.h"
+ #include "BuiltinFeatures.h"
+@@ -18,2 +19,3 @@
+ #include "Ribbon.h"
++#include "StudentName.h"
+ #include "VeyonConfiguration.h"
+@@ -235,2 +237,14 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
++	if (std::none_of(computerControlInterfaces.begin(), computerControlInterfaces.end(), [](const ComputerControlInterface::Pointer& computer) {
++			return computer->state() == ComputerControlInterface::State::Connected;
++		}))
++	{
++		addFeatureToMenu(m_featureMenu, Ribbon::findFeature(*master(), QStringLiteral("PowerOn")), computerControlInterfaces);
++		if (m_menuComputers.isEmpty())
++		{
++			addSortMenu();
++		}
++		return;
++	}
++
+ 	auto isFirstPage = true;
+@@ -305,2 +319,52 @@ void ComputerMonitoringWidget::addSortMenu()
+ 
++// hides everything which is for the whole class or can't be done with the computers at the moment
++bool ComputerMonitoringWidget::isUsefulFor(const ComputerControlInterfaceList& computers, const Feature& feature) const
++{
++	const auto name = feature.name();
++
++	static const QStringList classFeatures{QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), QStringLiteral("ClearHelpRequests"),
++										   QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"),
++										   QStringLiteral("SaveAttendance"), QStringLiteral("EditWebsiteLists")};
++	if (classFeatures.contains(name))
++	{
++		return false;
++	}
++
++	// presenting is for the class, and the computer is being controlled already
++	static const QStringList notWhileControlling{QStringLiteral("Demo"), QStringLiteral("RemoteView"), QStringLiteral("RemoteControl")};
++	if (m_menuComputers.isEmpty() == false && notWhileControlling.contains(name))
++	{
++		return false;
++	}
++
++	const auto isConnected = [](const ComputerControlInterface::Pointer& computer) {
++		return computer->state() == ComputerControlInterface::State::Connected;
++	};
++	if (name == QLatin1String("PowerOn"))
++	{
++		return std::all_of(computers.begin(), computers.end(), isConnected) == false;
++	}
++	if (std::none_of(computers.begin(), computers.end(), isConnected))
++	{
++		return false;
++	}
++
++	if (name == QLatin1String("FinishHelpRequest"))
++	{
++		return std::any_of(computers.begin(), computers.end(), [](const ComputerControlInterface::Pointer& computer) { return HelpRequest::isActive(computer); });
++	}
++	if (name == QLatin1String("SignOutStudents"))
++	{
++		return std::any_of(computers.begin(), computers.end(), [](const ComputerControlInterface::Pointer& computer) { return StudentName::get(computer).isEmpty() == false; });
++	}
++	if (name == QLatin1String("EndExam"))
++	{
++		return isFeatureOrRelatedFeatureActive(computers, Ribbon::findFeature(*master(), QStringLiteral("ExamMode")).uid());
++	}
++
++	return true;
++}
++
++
++
+ void ComputerMonitoringWidget::addFeatureToMenu(QMenu* menu, const Feature& feature, const ComputerControlInterfaceList& computerControlInterfaces)
+@@ -309,3 +373,3 @@ void ComputerMonitoringWidget::addFeatureToMenu(QMenu* menu, const Feature& feat
+ 	if (feature.isValid() == false || feature.uid() == monitoringModeUid || Ribbon::isSetting(feature.name()) ||
+-		feature.name() == QLatin1String("ClearHelpRequests") || feature.name() == QLatin1String("OpenHandInFolder"))
++		isUsefulFor(computerControlInterfaces, feature) == false)
+ 	{
+diff --git a/master/src/ComputerMonitoringWidget.h b/master/src/ComputerMonitoringWidget.h
+--- a/master/src/ComputerMonitoringWidget.h
++++ b/master/src/ComputerMonitoringWidget.h
+@@ -53,2 +53,3 @@ private:
+ 	void populateFeatureMenu(const ComputerControlInterfaceList& computerControlInterfaces);
++	bool isUsefulFor(const ComputerControlInterfaceList& computers, const Feature& feature) const;
+ 	void addSortMenu();
+diff --git a/master/src/FeatureGroupButton.cpp b/master/src/FeatureGroupButton.cpp
+--- a/master/src/FeatureGroupButton.cpp
++++ b/master/src/FeatureGroupButton.cpp
+@@ -160,3 +160,3 @@ void FeatureGroupButton::updateCheckMarks(QMenu* menu)
+ 
+-	auto computers = m_master.filteredComputerControlInterfaces();
++	auto computers = m_master.commandComputerControlInterfaces();
+ 	computers.removeLocalHostInterfaces();
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -263,2 +263,4 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 	new TitleBarShortcuts(m_ribbon, this);
++	connect(ui->computerMonitoringWidget->selectionModel(), &QItemSelectionModel::selectionChanged,
++			m_ribbon, &Ribbon::scheduleSelectionUpdate);
+ }
+@@ -351,4 +353,18 @@ ComputerControlInterfaceList MainWindow::selectedComputerControlInterfaces() con
+ 
++void MainWindow::clearComputerSelection()
++{
++	ui->computerMonitoringWidget->clearSelection();
++}
++
++
++
+ void MainWindow::closeEvent(QCloseEvent* event)
+ {
++	// all computers count here
++	if (selectedComputerControlInterfaces().isEmpty() == false)
++	{
++		clearComputerSelection();
++		m_master.updateCurrentMode();
++	}
++
+ 	if (m_master.currentMode() != VeyonCore::builtinFeatures().monitoringMode().feature().uid())
+@@ -444,2 +460,6 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
+ 		break;
++	case Qt::Key_Escape:
++		clearComputerSelection();
++		event->accept();
++		break;
+ 	case Qt::Key_F11:
+@@ -456,3 +476,3 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
+ 
+-// connects to all computers anew without interrupting active features
++// connects to all computers which are not connected, all others are left alone
+ void MainWindow::refreshComputers()
+@@ -463,3 +483,11 @@ void MainWindow::refreshComputers()
+ 	{
+-		if (controlInterface->vncConnection())
++		if (controlInterface->state() == ComputerControlInterface::State::Connected)
++		{
++			// no new connection is needed for a missing picture
++			if (ComputerControlInterface::isMostlyBlack(controlInterface->scaledFramebuffer()))
++			{
++				controlInterface->redrawScreen();
++			}
++		}
++		else if (controlInterface->vncConnection())
+ 		{
+diff --git a/master/src/MainWindow.h b/master/src/MainWindow.h
+--- a/master/src/MainWindow.h
++++ b/master/src/MainWindow.h
+@@ -35,2 +35,3 @@ public:
+ 	ComputerControlInterfaceList selectedComputerControlInterfaces() const;
++	void clearComputerSelection();
+ 	void showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos);
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -115,2 +115,15 @@ Ribbon::Ribbon(VeyonMaster& master, QWidget* parent) :
+ 
++	m_selectionTimer.setSingleShot(true);
++	m_selectionTimer.setInterval(SelectionUpdateDelay);
++	connect(&m_selectionTimer, &QTimer::timeout, this, [this]() {
++		const auto mode = m_master.currentMode();
++		m_master.updateCurrentMode();
++		if (m_master.currentMode() != mode)
++		{
++			reloadMenus();
++		}
++		updateTarget();
++		updateStates();
++	});
++
+ 	connect(&m_stateTimer, &QTimer::timeout, this, &Ribbon::updateStates);
+@@ -785,3 +798,3 @@ void Ribbon::run(const QString& command)
+ 		// switch it off if it's active on all computers
+-		auto computers = m_master.filteredComputerControlInterfaces();
++		auto computers = m_master.commandComputerControlInterfaces();
+ 		computers.removeLocalHostInterfaces();
+@@ -1011,4 +1024,8 @@ void Ribbon::adoptMode(const ComputerControlInterfaceList& computers)
+ 
+-	const auto isActiveSomewhere = [&computers](Feature::Uid uid) {
+-		return std::any_of(computers.begin(), computers.end(), [uid](const ComputerControlInterface::Pointer& computer) { return computer->activeFeatures().contains(uid); });
++	const auto demo = findFeature(QStringLiteral("Demo")).uid();
++	const auto visibleComputers = m_master.filteredComputerControlInterfaces();
++	const auto isActiveSomewhere = [&computers, &visibleComputers, demo](Feature::Uid uid) {
++		// a demo can be stopped even if other computers are selected
++		const auto& candidates = uid == demo ? visibleComputers : computers;
++		return std::any_of(candidates.begin(), candidates.end(), [uid](const ComputerControlInterface::Pointer& computer) { return computer->activeFeatures().contains(uid); });
+ 	};
+@@ -1057,3 +1074,3 @@ void Ribbon::updateStates()
+ {
+-	auto computers = m_master.filteredComputerControlInterfaces();
++	auto computers = m_master.commandComputerControlInterfaces();
+ 	computers.removeLocalHostInterfaces();
+@@ -1283,2 +1300,8 @@ void Ribbon::updateGroupMenu()
+ 
++	if (m_master.selectedComputerControlInterfaces().isEmpty() == false)
++	{
++		menu->addAction(tr("Clear selection (Esc)"), this, [this]() { m_master.clearComputerSelection(); });
++		menu->addSeparator();
++	}
++
+ 	addGroup(tr("Everyone"), -1);
+@@ -1301,10 +1324,6 @@ void Ribbon::setGroup(int index)
+ 
+-	const auto active = m_currentGroup >= 0;
+-	m_groupButton->setText(active ? QStringLiteral("%1 (%2)").arg(m_groups[m_currentGroup].name).arg(m_groups[m_currentGroup].computers.size()) :
+-									tr("Everyone"));
+-	// make sure that nobody overlooks that only some computers are addressed
+-	m_groupButton->setStyleSheet(active ? QStringLiteral("QToolButton { background: palette(highlight); color: palette(highlighted-text); font-weight: bold; }") : QString{});
+-
+-	m_master.setComputerFilter(active ? std::optional(m_groups[m_currentGroup].computers) : std::nullopt);
++	m_master.clearComputerSelection();
++	m_master.setComputerFilter(m_currentGroup >= 0 ? std::optional(m_groups[m_currentGroup].computers) : std::nullopt);
+ 
++	updateTarget();
+ 	reloadMenus();
+@@ -1315,2 +1334,34 @@ void Ribbon::setGroup(int index)
+ 
++// makes sure that nobody overlooks that only some computers are addressed
++void Ribbon::updateTarget()
++{
++	const auto selected = m_master.selectedComputerControlInterfaces();
++
++	auto text = tr("Everyone");
++	if (selected.size() == 1)
++	{
++		text = tr("Only %1").arg(selected.constFirst()->computer().displayName());
++	}
++	else if (selected.isEmpty() == false)
++	{
++		text = tr("%1 selected computers").arg(selected.size());
++	}
++	else if (m_currentGroup >= 0)
++	{
++		text = QStringLiteral("%1 (%2)").arg(m_groups[m_currentGroup].name).arg(m_groups[m_currentGroup].computers.size());
++	}
++	m_groupButton->setText(text);
++	m_groupButton->setStyleSheet(selected.isEmpty() == false || m_currentGroup >= 0 ?
++									 QStringLiteral("QToolButton { background: palette(highlight); color: palette(highlighted-text); font-weight: bold; }") : QString{});
++}
++
++
++
++void Ribbon::scheduleSelectionUpdate()
++{
++	m_selectionTimer.start();
++}
++
++
++
+ void Ribbon::editGroups(bool fromSelection)
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -57,2 +57,5 @@ public:
+ 
++	// shows who receives the commands after other computers have been selected
++	void scheduleSelectionUpdate();
++
+ Q_SIGNALS:
+@@ -126,2 +129,3 @@ private:
+ 	void updateGroupMenu();
++	void updateTarget();
+ 	void setGroup(int index);
+@@ -141,2 +145,4 @@ private:
+ 	QElapsedTimer m_modeTimer;
++	QTimer m_selectionTimer;
++	static constexpr int SelectionUpdateDelay = 50;
+ 	// computers report what is active a moment later
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -157,3 +157,4 @@ ComputerControlInterfaceList VeyonMaster::selectedComputerControlInterfaces() co
+ {
+-	return m_mainWindow->selectedComputerControlInterfaces();
++	// nothing can be selected while the window is being created
++	return m_mainWindow ? m_mainWindow->selectedComputerControlInterfaces() : ComputerControlInterfaceList{};
+ }
+@@ -192,3 +193,53 @@ void VeyonMaster::setComputerFilter(const std::optional<QSet<QUuid>>& computers)
+ 
+-	// other computers may be in a different mode, e.g. locked
++	updateCurrentMode();
++}
++
++
++
++ComputerControlInterfaceList VeyonMaster::commandComputerControlInterfaces() const
++{
++	const auto selected = selectedComputerControlInterfaces();
++	const auto visible = filteredComputerControlInterfaces();
++
++	// same order as on the screen
++	ComputerControlInterfaceList computers;
++	for (const auto& computer : visible)
++	{
++		if (selected.contains(computer))
++		{
++			computers.append(computer);
++		}
++	}
++	return computers.isEmpty() ? visible : computers;
++}
++
++
++
++void VeyonMaster::clearComputerSelection()
++{
++	if (m_mainWindow)
++	{
++		m_mainWindow->clearComputerSelection();
++	}
++}
++
++
++
++bool VeyonMaster::isDemo(Feature::Uid mode) const
++{
++	const auto features = allFeatures();
++	const auto feature = std::find_if(features.begin(), features.end(), [](const Feature& f) { return f.name() == QLatin1String("Demo"); });
++	if (feature == features.end())
++	{
++		return false;
++	}
++	const auto demoFeatures = subFeatures(feature->uid());
++	return mode == feature->uid() || std::any_of(demoFeatures.begin(), demoFeatures.end(), [mode](const Feature& f) { return f.uid() == mode; });
++}
++
++
++
++// other computers may be in a different mode, e.g. locked
++void VeyonMaster::updateCurrentMode()
++{
+ 	const auto monitoringMode = VeyonCore::builtinFeatures().monitoringMode().feature().uid();
+@@ -196,7 +247,10 @@ void VeyonMaster::setComputerFilter(const std::optional<QSet<QUuid>>& computers)
+ 
+-	const auto controlInterfaces = filteredComputerControlInterfaces();
++	const auto controlInterfaces = commandComputerControlInterfaces();
++	const auto visibleControlInterfaces = filteredComputerControlInterfaces();
+ 	for (const auto& feature : allFeatures())
+ 	{
++		// a demo can be stopped at any time
++		const auto& computers = isDemo(feature.uid()) ? visibleControlInterfaces : controlInterfaces;
+ 		if (feature.testFlag(Feature::Flag::Mode) && feature.uid() != monitoringMode &&
+-			std::any_of(controlInterfaces.begin(), controlInterfaces.end(), [&feature](const ComputerControlInterface::Pointer& controlInterface) {
++			std::any_of(computers.begin(), computers.end(), [&feature](const ComputerControlInterface::Pointer& controlInterface) {
+ 				return controlInterface->state() == ComputerControlInterface::State::Connected &&
+@@ -215,3 +269,10 @@ void VeyonMaster::runFeature(const Feature& feature)
+ {
+-	const auto computerControlInterfaces = filteredComputerControlInterfaces();
++	auto computerControlInterfaces = commandComputerControlInterfaces();
++
++	// the screen of the selected computer is shown on all others, and the attendance is for the whole class
++	if (feature.name().startsWith(QLatin1String("ShareUserScreen")) || feature.name() == QLatin1String("SaveAttendance") ||
++		(isDemo(feature.uid()) && isDemo(m_currentMode)))
++	{
++		computerControlInterfaces = filteredComputerControlInterfaces();
++	}
+ 
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -78,2 +78,7 @@ public:
+ 
++	// computers which receive the commands of the ribbon: the selected ones or all if none is selected
++	ComputerControlInterfaceList commandComputerControlInterfaces() const;
++	void clearComputerSelection();
++	void updateCurrentMode();
++
+ 	void showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos) override;
+@@ -92,2 +97,3 @@ public Q_SLOTS:
+ 	void enforceDesignatedMode(const QModelIndex& index);
++	bool isDemo(Feature::Uid mode) const;
+ 	void stopAllFeatures(const ComputerControlInterfaceList& computerControlInterfaces);
+diff --git a/plugins/powercontrol/PowerControlFeaturePlugin.cpp b/plugins/powercontrol/PowerControlFeaturePlugin.cpp
+--- a/plugins/powercontrol/PowerControlFeaturePlugin.cpp
++++ b/plugins/powercontrol/PowerControlFeaturePlugin.cpp
+@@ -156,2 +156,14 @@ bool PowerControlFeaturePlugin::controlFeature(Feature::Uid featureUid,
+ 
++	// the other ways of turning off a computer depend on the student or happen later
++	const auto powerAction = featureUid == m_rebootFeature.uid() ? ComputerControlInterface::PowerAction::Restarting :
++		featureUid == m_powerDownFeature.uid() || featureUid == m_powerDownNowFeature.uid() ? ComputerControlInterface::PowerAction::TurningOff :
++		ComputerControlInterface::PowerAction::None;
++	if (powerAction != ComputerControlInterface::PowerAction::None && VeyonCore::component() == VeyonCore::Component::Master)
++	{
++		for (const auto& controlInterface : computerControlInterfaces)
++		{
++			controlInterface->setPowerAction(powerAction);
++		}
++	}
++
+ 	return true;
+@@ -169,6 +181,3 @@ bool PowerControlFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
+-	const auto executeOnAllComputers =
+-		computerControlInterfaces.size() >= master.filteredComputerControlInterfaces().size();
+-
+-	if (confirmFeatureExecution(feature, executeOnAllComputers, master.mainWindow()) == false)
++	if (confirmFeatureExecution(feature, master.describeComputers(computerControlInterfaces), master.mainWindow()) == false)
+ 	{
+@@ -310,3 +319,3 @@ bool PowerControlFeaturePlugin::eventFilter(QObject* watched, QEvent* event)
+ 
+-bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent)
++bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, const QString& computers, QWidget* parent)
+ {
+@@ -320,3 +329,3 @@ bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature,
+ 		return QMessageBox::question(parent, tr("Confirm reboot"),
+-									 all ? tr("Do you really want to reboot <b>ALL</b> computers?") : tr("Do you really want to reboot the selected computers?")) ==
++									 tr("Do you really want to restart %1?").arg(computers)) ==
+ 			QMessageBox::Yes;
+@@ -330,3 +339,3 @@ bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature,
+ 		return QMessageBox::question(parent, tr("Confirm power down"),
+-									 all ? tr("Do you really want to power down <b>ALL</b> computers?") : tr("Do you really want to power down the selected computers?")) ==
++									 tr("Do you really want to turn off %1?").arg(computers)) ==
+ 			QMessageBox::Yes;
+diff --git a/plugins/powercontrol/PowerControlFeaturePlugin.h b/plugins/powercontrol/PowerControlFeaturePlugin.h
+--- a/plugins/powercontrol/PowerControlFeaturePlugin.h
++++ b/plugins/powercontrol/PowerControlFeaturePlugin.h
+@@ -93,3 +93,3 @@ protected:
+ private:
+-	bool confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent);
++	bool confirmFeatureExecution(const Feature& feature, const QString& computers, QWidget* parent);
+ 	static bool broadcastWOLPacket(QString macAddress);
+diff --git a/plugins/usersessioncontrol/UserSessionControlPlugin.cpp b/plugins/usersessioncontrol/UserSessionControlPlugin.cpp
+--- a/plugins/usersessioncontrol/UserSessionControlPlugin.cpp
++++ b/plugins/usersessioncontrol/UserSessionControlPlugin.cpp
+@@ -102,6 +102,3 @@ bool UserSessionControlPlugin::startFeature(VeyonMasterInterface& master, const
+ 	{
+-		const auto executeOnAllComputers =
+-			computerControlInterfaces.size() >= master.filteredComputerControlInterfaces().size();
+-
+-		if (confirmFeatureExecution(feature, executeOnAllComputers, master.mainWindow()) == false)
++		if (confirmFeatureExecution(feature, master.describeComputers(computerControlInterfaces), master.mainWindow()) == false)
+ 		{
+@@ -150,3 +147,3 @@ bool UserSessionControlPlugin::handleFeatureMessage(VeyonServerInterface& server
+ 
+-bool UserSessionControlPlugin::confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent)
++bool UserSessionControlPlugin::confirmFeatureExecution(const Feature& feature, const QString& computers, QWidget* parent)
+ {
+@@ -160,3 +157,3 @@ bool UserSessionControlPlugin::confirmFeatureExecution(const Feature& feature, b
+ 		return QMessageBox::question(parent, tr("Confirm user logoff"),
+-									 all ? tr("Do you really want to log off <b>ALL</b> users?") : tr("Do you really want to log off the selected users?")) ==
++									 tr("Do you really want to sign out the users of %1?").arg(computers)) ==
+ 			QMessageBox::Yes;
+diff --git a/plugins/usersessioncontrol/UserSessionControlPlugin.h b/plugins/usersessioncontrol/UserSessionControlPlugin.h
+--- a/plugins/usersessioncontrol/UserSessionControlPlugin.h
++++ b/plugins/usersessioncontrol/UserSessionControlPlugin.h
+@@ -72,3 +72,3 @@ public:
+ private:
+-	bool confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent);
++	bool confirmFeatureExecution(const Feature& feature, const QString& computers, QWidget* parent);
+ 

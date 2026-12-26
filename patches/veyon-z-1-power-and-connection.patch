@@ -1,0 +1,277 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -8,2 +8,7 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Secure exams in Microsoft Edge**: the taskbar, the start menu, Task Manager, keys like Windows or Alt+Tab and all other programs are blocked until the exam ends.
++- **Selected computers**: if computers are selected, all buttons (restart, turn off, lock, send files and so on) apply to them only. If none is selected, they apply to everyone. The top right corner always shows who gets the command, *Esc* clears the selection.
++- Small arrows at the left and the right edge while viewing or controlling a computer open the computer **before or after** this one.
++- **Send files** shows how far each computer is, in the same order as in Veyon Master.
++- **Turn in files** saves the files of every day in their own folder, for example *2026-12-26*.
++- **Send files**: a file which is exactly the same on a computer already is skipped. If it is different, it is replaced.
+ 
+@@ -11,4 +16,10 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - Chat: **closing the window** closes the chat for everybody and keeps the messages. **Clear history** deletes the messages for everybody and keeps the chat open. *End chat* is not needed anymore.
++- Chat: the window comes to the front on the computers of the students as soon as there is a new message.
+ - *Approved sites only*: the list of approved websites replaces the page with the error in the same tab, also in private windows. It is shown in every new tab as well.
+ - *Block Internet*: students see the page with the lock in the same tab, also in new tabs, private windows and instead of pages which do not load.
++- A computer without a connection does not stop the files of all others anymore, and no incomplete files are left.
++- Computers which are turned off or restarted show *Turning off...* or *Restarting...* instead of connecting and reconnecting several times.
++- **Refresh** connects only to the computers which are not connected. All others stay as they are.
++- Right click on computers and *Actions*: only what makes sense for these computers is shown, for example only *Power on* if they are off.
++- *Send files* says who gets the files, for example only one student after a right click.
+ - **Windows Update** clicks on *Check for updates* of Windows on the computers. Windows does the rest.
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -47,2 +47,4 @@ ComputerControlInterface::ComputerControlInterface(const Computer& computer, int
+ 
++	connect(&m_powerActionTimer, &QTimer::timeout, this, &ComputerControlInterface::checkPowerAction);
++
+ 	m_serverVersionQueryTimer.setInterval(ServerVersionQueryTimeout);
+@@ -135,2 +137,5 @@ void ComputerControlInterface::stop()
+ 	m_reconnectTimer.stop();
++	m_powerActionTimer.stop();
++	m_powerAction = PowerAction::None;
++	m_powerActionPicture = {};
+ 	m_lastPicture = {};
+@@ -143,2 +148,67 @@ void ComputerControlInterface::stop()
+ 
++void ComputerControlInterface::setPowerAction(PowerAction action)
++{
++	if (action != PowerAction::None && state() != State::Connected)
++	{
++		return;
++	}
++
++	m_powerAction = action;
++	if (action == PowerAction::None)
++	{
++		m_powerActionTimer.stop();
++		m_powerActionPicture = {};
++	}
++	else
++	{
++		m_powerActionPicture = m_newestPicture;
++		m_powerActionStarted.start();
++		m_powerActionConnected.start();
++		m_powerActionTimer.start(PowerActionCheckInterval);
++	}
++
++	Q_EMIT stateChanged();
++}
++
++
++
++void ComputerControlInterface::checkPowerAction()
++{
++	const auto connected = state() == State::Connected;
++	const auto wasOff = m_powerActionConnected.hasExpired(PowerOffTime);
++
++	const auto finished = m_powerAction == PowerAction::Restarting ?
++		(connected && wasOff) || m_powerActionStarted.hasExpired(RestartTimeout) :
++		connected == false && wasOff;
++
++	// e.g. a program does not let Windows shut down
++	const auto stillOn = connected && wasOff == false && m_powerActionStarted.hasExpired(PowerActionTimeout);
++
++	if (finished || stillOn)
++	{
++		m_reconnectTimer.stop();
++		m_lastPicture = {};
++		setPowerAction(PowerAction::None);
++	}
++	else if (connected)
++	{
++		m_powerActionConnected.start();
++	}
++}
++
++
++
++QString ComputerControlInterface::transitionText() const
++{
++	switch (m_powerAction)
++	{
++	case PowerAction::TurningOff: return tr("Turning off...");
++	case PowerAction::Restarting: return tr("Restarting...");
++	default: break;
++	}
++	return tr("Reconnecting...");
++}
++
++
++
+ bool ComputerControlInterface::isMostlyBlack(const QImage& image)
+@@ -394,3 +464,3 @@ void ComputerControlInterface::sendFeatureMessage(const FeatureMessage& featureM
+ 
+-int ComputerControlInterface::messageQueueSize()
++int ComputerControlInterface::messageQueueSize() const
+ {
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -98,5 +98,16 @@ public:
+ 	{
+-		return m_lastPicture.isNull() == false;
++		return m_lastPicture.isNull() == false || m_powerAction != PowerAction::None;
+ 	}
+ 
++	// While a computer is turned off or restarted, Windows closes the session first, so that the connection is lost and
++	// established again several times. This is not shown.
++	enum class PowerAction {
++		None,
++		TurningOff,
++		Restarting
++	};
++	void setPowerAction(PowerAction action);
++	// e.g. "Restarting..."
++	QString transitionText() const;
++
+ 	// last picture before the connection was lost
+@@ -104,3 +115,3 @@ public:
+ 	{
+-		return m_lastPicture;
++		return m_lastPicture.isNull() ? m_powerActionPicture : m_lastPicture;
+ 	}
+@@ -168,3 +179,3 @@ public:
+ 	bool isMessageQueueEmpty();
+-	int messageQueueSize();
++	int messageQueueSize() const;
+ 
+@@ -244,2 +255,14 @@ private:
+ 	QTimer m_reconnectTimer{this};
++
++	void checkPowerAction();
++	static constexpr int PowerActionCheckInterval = 2000;
++	static constexpr int PowerActionTimeout = 90000;
++	static constexpr int RestartTimeout = 300000;
++	// a computer which has not been available for such a long time is really off
++	static constexpr int PowerOffTime = 12000;
++	PowerAction m_powerAction{PowerAction::None};
++	QImage m_powerActionPicture{};
++	QTimer m_powerActionTimer{this};
++	QElapsedTimer m_powerActionStarted;
++	QElapsedTimer m_powerActionConnected;
+ 	int m_timestamp{0};
+diff --git a/core/src/VeyonMasterInterface.h b/core/src/VeyonMasterInterface.h
+--- a/core/src/VeyonMasterInterface.h
++++ b/core/src/VeyonMasterInterface.h
+@@ -33,2 +33,22 @@ public:
+ 
++	// text for questions, e.g. "237-05, 237-06" or "ALL 32 computers"
++	QString describeComputers(const ComputerControlInterfaceList& computers) const
++	{
++		static constexpr auto MaximumNames = 8;
++		if (computers.size() > 1 && computers.size() >= filteredComputerControlInterfaces().size())
++		{
++			return tr("<b>ALL</b> %1 computers").arg(computers.size());
++		}
++		if (computers.size() > MaximumNames)
++		{
++			return tr("%1 selected computers").arg(computers.size());
++		}
++		QStringList names;
++		for (const auto& computer : computers)
++		{
++			names.append(computer->computer().displayName().toHtmlEscaped());
++		}
++		return QStringLiteral("<b>%1</b>").arg(names.join(QStringLiteral(", ")));
++	}
++
+ 	// menu with everything that can be done with a computer
+diff --git a/core/src/VncConnection.cpp b/core/src/VncConnection.cpp
+--- a/core/src/VncConnection.cpp
++++ b/core/src/VncConnection.cpp
+@@ -563,2 +563,5 @@ void VncConnection::establishConnection()
+ 
++			// everything which could not be sent before the connection has been lost is outdated
++			discardEvents();
++
+ 			setState(State::Connected);
+@@ -967,2 +970,11 @@ void VncConnection::sendEvents()
+ 
++void VncConnection::discardEvents()
++{
++	QMutexLocker lock(&m_eventQueueMutex);
++	qDeleteAll(m_eventQueue);
++	m_eventQueue.clear();
++}
++
++
++
+ void VncConnection::deleteLaterInOwnerThread()
+diff --git a/core/src/VncConnection.h b/core/src/VncConnection.h
+--- a/core/src/VncConnection.h
++++ b/core/src/VncConnection.h
+@@ -200,2 +200,3 @@ private:
+ 	void sendEvents();
++	void discardEvents();
+ 
+diff --git a/plugins/platform/windows/WindowsCoreFunctions.cpp b/plugins/platform/windows/WindowsCoreFunctions.cpp
+--- a/plugins/platform/windows/WindowsCoreFunctions.cpp
++++ b/plugins/platform/windows/WindowsCoreFunctions.cpp
+@@ -214,3 +214,17 @@ void WindowsCoreFunctions::raiseWindow(QWidget* widget, bool stayOnTop)
+ 
+-		SetWindowPos(windowHandle, stayOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
++		if (stayOnTop)
++		{
++			SetWindowPos(windowHandle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
++		}
++		else if (GetWindowLongPtr(windowHandle, GWL_EXSTYLE) & WS_EX_TOPMOST)
++		{
++			SetWindowPos(windowHandle, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
++		}
++		else
++		{
++			// Windows does not let programs in the background put their windows in front of the program which is
++			// being used, unless the window is one which stays on top for a moment
++			SetWindowPos(windowHandle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++			SetWindowPos(windowHandle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++		}
+ 	}
+@@ -676,3 +690,4 @@ SmartHandle WindowsCoreFunctions::runProgramInSession(const QString& program,
+ 
+-	STARTUPINFO si{};
++	STARTUPINFOEX startupInfo{};
++	auto& si = startupInfo.StartupInfo;
+ 	si.cb = sizeof(STARTUPINFO);
+@@ -714,6 +729,32 @@ SmartHandle WindowsCoreFunctions::runProgramInSession(const QString& program,
+ 		si.hStdInput = stdinRead.get();
+-		si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+-		si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+ 	}
+ 
++	// Pass on the pipe only. All other handles (above all the sockets of the server) would stay open in the new
++	// program and in everything started by it (e.g. a browser), so a restarted server could not use its ports.
++	QByteArray attributeListBuffer;
++	HANDLE inheritedHandles[] = {si.hStdInput};
++	DWORD creationFlags = CREATE_UNICODE_ENVIRONMENT | NORMAL_PRIORITY_CLASS;
++	if (stdInData.isEmpty() == false)
++	{
++		SIZE_T attributeListSize = 0;
++		InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeListSize);
++		attributeListBuffer.resize(qsizetype(attributeListSize));
++		const auto attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeListBuffer.data());
++		if (InitializeProcThreadAttributeList(attributeList, 1, 0, &attributeListSize))
++		{
++			startupInfo.lpAttributeList = attributeList;
++			if (UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles, sizeof(inheritedHandles), nullptr, nullptr))
++			{
++				si.cb = sizeof(startupInfo);
++				creationFlags |= EXTENDED_STARTUPINFO_PRESENT;
++			}
++		}
++	}
++	const auto attributeListGuard = qScopeGuard([&startupInfo]() {
++		if (startupInfo.lpAttributeList)
++		{
++			DeleteProcThreadAttributeList(startupInfo.lpAttributeList);
++		}
++	});
++
+ 	const auto commandLine = toWCharArray(QStringLiteral("\"%1\" %2").arg(program, parameters.join(QLatin1Char(' '))));
+@@ -728,3 +769,3 @@ SmartHandle WindowsCoreFunctions::runProgramInSession(const QString& program,
+ 			stdInData.isEmpty() == false,									 // handles are inheritable when we need to pass data via stdin
+-			CREATE_UNICODE_ENVIRONMENT | NORMAL_PRIORITY_CLASS,				 // creation flags
++			creationFlags,													 // creation flags
+ 			fullEnvironment ? fullEnvironment.get() : userEnvironment.get(), // pointer to new environment block

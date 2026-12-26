@@ -1,0 +1,974 @@
+diff --git a/plugins/filetransfer/FileTransferController.cpp b/plugins/filetransfer/FileTransferController.cpp
+--- a/plugins/filetransfer/FileTransferController.cpp
++++ b/plugins/filetransfer/FileTransferController.cpp
+@@ -3,4 +3,6 @@
+ 
++#include <QCryptographicHash>
+ #include <QDirIterator>
+ #include <QFileInfo>
++#include <QtConcurrent>
+ 
+@@ -119,2 +121,23 @@ void FileTransferController::start()
+ 		m_fileState = FileStateOpen;
++
++		m_sentSize = 0;
++		m_completed = false;
++		m_totalSize = 0;
++		for (const auto& file : std::as_const(m_files))
++		{
++			m_totalSize += QFileInfo(file).size();
++		}
++		m_failedComputers.clear();
++		m_activities.clear();
++		m_oldComputers.clear();
++		m_identicalFiles.clear();
++		m_identicalComputers.clear();
++		for (const auto& computer : std::as_const(m_interfaces))
++		{
++			if (computer->state() != ComputerControlInterface::State::Connected)
++			{
++				m_failedComputers[computer.data()] = ComputerState::NotConnected;
++			}
++		}
++
+ 		m_processTimer.start();
+@@ -168,4 +191,115 @@ bool FileTransferController::isRunning() const
+ 
++FileTransferController::ComputerState FileTransferController::computerState(const ComputerControlInterface::Pointer& computer) const
++{
++	const auto failed = m_failedComputers.constFind(computer.data());
++	if (failed != m_failedComputers.constEnd())
++	{
++		return *failed;
++	}
++	if (m_completed)
++	{
++		return m_identicalFiles.value(computer.data()) >= m_files.count() ? ComputerState::AlreadyThere : ComputerState::Done;
++	}
++	if (isRunning() && m_fileState == FileStateComparing && m_awaitedComputers.contains(computer.data()))
++	{
++		return ComputerState::Comparing;
++	}
++	return m_sentSize > 0 ? (computerProgress(computer) >= 100 ? ComputerState::Done : ComputerState::Sending) : ComputerState::Waiting;
++}
++
++
++
++int FileTransferController::computerProgress(const ComputerControlInterface::Pointer& computer) const
++{
++	if (m_totalSize <= 0)
++	{
++		return m_completed ? 100 : 0;
++	}
++	// everything which is still waiting for this computer
++	const auto waiting = qint64(computer->messageQueueSize()) * ChunkSize;
++	return int(std::clamp<qint64>((m_sentSize - waiting) * 100 / m_totalSize, 0, 100));
++}
++
++
++
++// a computer which has been away misses parts of the files even if it is connected again
++void FileTransferController::updateComputerStates()
++{
++	for (const auto& computer : std::as_const(m_interfaces))
++	{
++		if (m_failedComputers.contains(computer.data()))
++		{
++			continue;
++		}
++
++		// a computer which does not take anything anymore (e.g. without Wi-Fi) must not stop all others
++		auto& activity = m_activities[computer.data()];
++		const auto queueSize = computer->messageQueueSize();
++		if (queueSize == 0 || queueSize < activity.queueSize || activity.timer.isValid() == false)
++		{
++			activity.timer.start();
++		}
++		activity.queueSize = queueSize;
++
++		if (computer->state() != ComputerControlInterface::State::Connected || activity.timer.hasExpired(StalledTimeout))
++		{
++			m_failedComputers[computer.data()] = ComputerState::ConnectionLost;
++			cleanUpWhenConnectedAgain(computer);
++			m_awaitedComputers.remove(computer.data());
++			m_sameSizeComputers.remove(computer.data());
++		}
++	}
++}
++
++
++
++// the program which has received the first part of the file deletes it when it's closed
++void FileTransferController::cleanUpWhenConnectedAgain(const ComputerControlInterface::Pointer& computer)
++{
++	auto context = new QObject(this);
++	connect(computer.data(), &ComputerControlInterface::stateChanged, context, [this, context, computer = computer.toWeakRef()]() {
++		const auto connectedComputer = computer.toStrongRef();
++		if (connectedComputer && connectedComputer->state() == ComputerControlInterface::State::Connected)
++		{
++			context->deleteLater();
++			if (isRunning() == false || m_failedComputers.contains(connectedComputer.data()))
++			{
++				m_plugin->sendStopWorkerMessage({connectedComputer});
++			}
++		}
++	});
++}
++
++
++
++ComputerControlInterfaceList FileTransferController::activeInterfaces() const
++{
++	ComputerControlInterfaceList interfaces;
++	for (const auto& computer : m_interfaces)
++	{
++		if (m_failedComputers.contains(computer.data()) == false)
++		{
++			interfaces.append(computer);
++		}
++	}
++	return interfaces;
++}
++
++
++
++ComputerControlInterfaceList FileTransferController::receivingInterfaces() const
++{
++	auto interfaces = activeInterfaces();
++	interfaces.removeIf([this](const ComputerControlInterface::Pointer& computer) {
++		return m_identicalComputers.contains(computer.data());
++	});
++	return interfaces;
++}
++
++
++
+ void FileTransferController::process()
+ {
++	updateComputerStates();
++
+ 	switch (m_fileState)
+@@ -173,2 +307,57 @@ void FileTransferController::process()
+ 	case FileStateOpen:
++		checkFile();
++		m_fileState = FileStateChecking;
++		break;
++
++	case FileStateChecking:
++		if (m_awaitedComputers.isEmpty() == false && m_checkTimer.hasExpired(CheckTimeout) == false)
++		{
++			break;
++		}
++		// do not ask computers with an older version again
++		m_oldComputers.unite(m_awaitedComputers);
++		if (m_sameSizeComputers.isEmpty() == false)
++		{
++			m_currentFileHash = QtConcurrent::run(&FileTransferController::fileHash, m_files.value(m_currentFileIndex));
++		}
++		m_fileState = FileStateHashing;
++		break;
++
++	case FileStateHashing:
++		if (m_sameSizeComputers.isEmpty() == false)
++		{
++			if (m_currentFileHash.isFinished() == false)
++			{
++				break;
++			}
++			const auto hash = m_currentFileHash.result();
++			ComputerControlInterfaceList computers;
++			for (const auto& computer : activeInterfaces())
++			{
++				if (hash.isEmpty() == false && m_sameSizeComputers.contains(computer.data()))
++				{
++					computers.append(computer);
++				}
++			}
++			m_awaitedComputers.clear();
++			for (const auto& computer : std::as_const(computers))
++			{
++				m_awaitedComputers.insert(computer.data());
++			}
++			const auto file = m_files.value(m_currentFileIndex);
++			m_plugin->sendCheckMessage(m_currentTransferId, currentTargetFileName(), QFileInfo(file).size(), hash, computers, m_destinationDirectory);
++			m_checkTimer.start();
++			m_fileState = FileStateComparing;
++			break;
++		}
++		m_awaitedComputers.clear();
++		m_fileState = FileStateComparing;
++		break;
++
++	case FileStateComparing:
++		if (m_awaitedComputers.isEmpty() == false &&
++			m_checkTimer.hasExpired(CompareTimeout + QFileInfo(m_files.value(m_currentFileIndex)).size() / CompareBytesPerMillisecond) == false)
++		{
++			break;
++		}
+ 		if (openFile())
+@@ -203,3 +392,3 @@ void FileTransferController::process()
+ 			{
+-				m_plugin->sendOpenTransferFolderMessage(m_interfaces);
++				m_plugin->sendOpenTransferFolderMessage(activeInterfaces());
+ 			}
+@@ -209,2 +398,3 @@ void FileTransferController::process()
+ 			m_processTimer.stop();
++			m_completed = true;
+ 			Q_EMIT finished();
+@@ -223,2 +413,61 @@ void FileTransferController::process()
+ 
++// asks the computers for a file with the same name and size
++void FileTransferController::checkFile()
++{
++	m_currentTransferId = QUuid::createUuid();
++	m_awaitedComputers.clear();
++	m_sameSizeComputers.clear();
++	m_identicalComputers.clear();
++
++	ComputerControlInterfaceList computers;
++	for (const auto& computer : activeInterfaces())
++	{
++		if (m_oldComputers.contains(computer.data()) == false)
++		{
++			computers.append(computer);
++			m_awaitedComputers.insert(computer.data());
++		}
++	}
++
++	m_checkTimer.start();
++	m_plugin->sendCheckMessage(m_currentTransferId, currentTargetFileName(), QFileInfo(m_files.value(m_currentFileIndex)).size(), {},
++							   computers, m_destinationDirectory);
++}
++
++
++
++void FileTransferController::handleCheckResult(const ComputerControlInterface::Pointer& computer, QUuid transferId, const QByteArray& hash, bool identical)
++{
++	if (isRunning() == false || transferId != m_currentTransferId ||
++		m_fileState != (hash.isEmpty() ? FileStateChecking : FileStateComparing) ||
++		m_awaitedComputers.remove(computer.data()) == false)
++	{
++		return;
++	}
++
++	if (identical)
++	{
++		if (hash.isEmpty())
++		{
++			m_sameSizeComputers.insert(computer.data());
++		}
++		else
++		{
++			m_identicalComputers.insert(computer.data());
++			++m_identicalFiles[computer.data()];
++		}
++	}
++}
++
++
++
++QByteArray FileTransferController::fileHash(const QString& fileName)
++{
++	QFile file(fileName);
++	QCryptographicHash hash(QCryptographicHash::Sha256);
++	return file.open(QFile::ReadOnly) && hash.addData(&file) ? hash.result() : QByteArray{};
++}
++
++
++
+ bool FileTransferController::openFile()
+@@ -230,2 +479,12 @@ bool FileTransferController::openFile()
+ 
++	if (receivingInterfaces().isEmpty())
++	{
++		if (m_flags.testFlag(OpenFilesInApplication))
++		{
++			m_plugin->sendFinishMessage(m_currentTransferId, currentTargetFileName(), true, activeInterfaces());
++		}
++		m_sentSize += QFileInfo(m_files.value(m_currentFileIndex)).size();
++		return false;
++	}
++
+ 	m_fileReadThread = new FileReadThread(m_files.value(m_currentFileIndex), this);
+@@ -246,6 +505,4 @@ bool FileTransferController::openFile()
+ 
+-	m_currentTransferId = QUuid::createUuid();
+-
+ 	m_plugin->sendStartMessage(m_currentTransferId, currentTargetFileName(),
+-							   m_flags.testFlag(OverwriteExistingFiles), m_interfaces,
++							   m_flags.testFlag(OverwriteExistingFiles), receivingInterfaces(),
+ 							   m_destinationDirectory);
+@@ -271,3 +528,5 @@ bool FileTransferController::transferFile()
+ 
+-	m_plugin->sendDataMessage(m_currentTransferId, m_fileReadThread->currentChunk(), m_interfaces);
++	const auto chunk = m_fileReadThread->currentChunk();
++	m_plugin->sendDataMessage(m_currentTransferId, chunk, receivingInterfaces());
++	m_sentSize += chunk.size();
+ 	Q_EMIT dataChunkSent();
+@@ -289,3 +548,5 @@ void FileTransferController::finishFile()
+ 		m_plugin->sendFinishMessage(m_currentTransferId, currentTargetFileName(),
+-									m_flags.testFlag(OpenFilesInApplication), m_interfaces);
++									m_flags.testFlag(OpenFilesInApplication),
++									// identical files are not saved again but opened nevertheless
++									m_flags.testFlag(OpenFilesInApplication) ? activeInterfaces() : receivingInterfaces());
+ 
+@@ -323,4 +584,4 @@ bool FileTransferController::isAnyQueueFull()
+ {
+-	return std::any_of(m_interfaces.cbegin(), m_interfaces.cend(), [](const ComputerControlInterface::Pointer& controlInterface) {
+-		return controlInterface->messageQueueSize() >= MaximumQueueSize;
++	return std::any_of(m_interfaces.cbegin(), m_interfaces.cend(), [this](const ComputerControlInterface::Pointer& computer) {
++		return m_failedComputers.contains(computer.data()) == false && computer->messageQueueSize() >= MaximumQueueSize;
+ 	});
+@@ -332,11 +593,5 @@ bool FileTransferController::allQueuesEmpty()
+ {
+-	for (const auto& controlInterface : std::as_const(m_interfaces))
+-	{
+-		if (controlInterface->isMessageQueueEmpty() == false)
+-		{
+-			return false;
+-		}
+-	}
+-
+-	return true;
++	return std::none_of(m_interfaces.cbegin(), m_interfaces.cend(), [this](const ComputerControlInterface::Pointer& computer) {
++		return m_failedComputers.contains(computer.data()) == false && computer->messageQueueSize() > 0;
++	});
+ }
+diff --git a/plugins/filetransfer/FileTransferController.h b/plugins/filetransfer/FileTransferController.h
+--- a/plugins/filetransfer/FileTransferController.h
++++ b/plugins/filetransfer/FileTransferController.h
+@@ -5,2 +5,5 @@
+ 
++#include <QElapsedTimer>
++#include <QFuture>
++#include <QSet>
+ #include <QTimer>
+@@ -50,2 +53,25 @@ public:
+ 
++	enum class ComputerState {
++		Waiting,
++		Comparing,
++		Sending,
++		Done,
++		AlreadyThere,
++		NotConnected,
++		ConnectionLost
++	};
++
++	// in the same order as in Veyon Master
++	const ComputerControlInterfaceList& interfaces() const
++	{
++		return m_interfaces;
++	}
++
++	ComputerState computerState(const ComputerControlInterface::Pointer& computer) const;
++	// percentage of the data which has been sent to a computer
++	int computerProgress(const ComputerControlInterface::Pointer& computer) const;
++
++	void handleCheckResult(const ComputerControlInterface::Pointer& computer, QUuid transferId, const QByteArray& hash, bool identical);
++	static QByteArray fileHash(const QString& fileName);
++
+ Q_SIGNALS:
+@@ -61,2 +87,5 @@ private:
+ 		FileStateOpen,
++		FileStateChecking,
++		FileStateHashing,
++		FileStateComparing,
+ 		FileStateTransferring,
+@@ -67,2 +96,3 @@ private:
+ 
++	void checkFile();
+ 	bool openFile();
+@@ -72,2 +102,7 @@ private:
+ 	void updateProgress();
++	void updateComputerStates();
++	void cleanUpWhenConnectedAgain(const ComputerControlInterface::Pointer& computer);
++	ComputerControlInterfaceList activeInterfaces() const;
++	// computers which do not have the current file yet
++	ComputerControlInterfaceList receivingInterfaces() const;
+ 
+@@ -82,2 +117,3 @@ private:
+ 	// needed only once as all computers share the same data
++	static constexpr int StalledTimeout = 30000;
+ 	static constexpr int MaximumQueueSize = 32;
+@@ -100,2 +136,25 @@ private:
+ 	QString m_destinationDirectory;
++
++	qint64 m_totalSize{0};
++	qint64 m_sentSize{0};
++	bool m_completed{false};
++	QHash<ComputerControlInterface*, ComputerState> m_failedComputers;
++
++	struct Activity {
++		int queueSize{0};
++		QElapsedTimer timer;
++	};
++	QHash<ComputerControlInterface*, Activity> m_activities;
++
++	// a file which is on a computer already is not sent again
++	static constexpr int CheckTimeout = 6000;
++	static constexpr int CompareTimeout = 60000;
++	static constexpr int CompareBytesPerMillisecond = 20000;
++	QSet<ComputerControlInterface*> m_awaitedComputers;
++	QSet<ComputerControlInterface*> m_sameSizeComputers;
++	QSet<ComputerControlInterface*> m_identicalComputers;
++	QSet<ComputerControlInterface*> m_oldComputers;
++	QHash<ComputerControlInterface*, int> m_identicalFiles;
++	QFuture<QByteArray> m_currentFileHash;
++	QElapsedTimer m_checkTimer;
+ };
+diff --git a/plugins/filetransfer/FileTransferDialog.cpp b/plugins/filetransfer/FileTransferDialog.cpp
+--- a/plugins/filetransfer/FileTransferDialog.cpp
++++ b/plugins/filetransfer/FileTransferDialog.cpp
+@@ -6,2 +6,4 @@
+ #include <QFileInfo>
++#include <QHeaderView>
++#include <QLabel>
+ #include <QMessageBox>
+@@ -10,3 +12,3 @@
+ #include <QSettings>
+-#include <QTimer>
++#include <QTreeWidget>
+ 
+@@ -15,2 +17,3 @@
+ #include "FileTransferListModel.h"
++#include "StudentName.h"
+ 
+@@ -36,2 +39,14 @@ QSettings* createSettings(QObject* parent)
+ 
++// e.g. "237-05 (Maria Rivera)"
++QString computerTitle(const ComputerControlInterface::Pointer& computer)
++{
++	auto user = StudentName::get(computer);
++	if (user.isEmpty())
++	{
++		user = computer->userFullName().isEmpty() ? VeyonCore::stripDomain(computer->userLoginName()) : computer->userFullName();
++	}
++	const auto name = computer->computerName();
++	return user.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, user);
++}
++
+ }
+@@ -44,3 +59,4 @@ FileTransferDialog::FileTransferDialog(FileTransferController* controller, const
+ 	m_listModel(new FileTransferListModel(m_controller, this)),
+-	m_sourceDirectory(sourceDirectory)
++	m_sourceDirectory(sourceDirectory),
++	m_computers(new QTreeWidget(this))
+ {
+@@ -60,4 +76,29 @@ FileTransferDialog::FileTransferDialog(FileTransferController* controller, const
+ 
++	// e.g. only one student after a right click
++	const auto& computers = m_controller->interfaces();
++	QStringList names;
++	for (const auto& computer : computers)
++	{
++		names.append(computerTitle(computer));
++	}
++	const auto recipients = new QLabel(computers.size() == 1 ? tr("Send to: %1").arg(names.constFirst()) :
++															   tr("Send to: %1 computers").arg(computers.size()), this);
++	recipients->setTextFormat(Qt::PlainText);
++	recipients->setToolTip(names.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")));
++	auto recipientsFont = recipients->font();
++	recipientsFont.setBold(true);
++	recipients->setFont(recipientsFont);
++	ui->mainLayout->insertWidget(0, recipients);
++
+ 	ui->fileListView->setModel(m_listModel);
+ 	ui->progressBar->hide();
++
++	m_computers->setHeaderLabels({tr("Computer"), tr("Status")});
++	m_computers->setRootIsDecorated(false);
++	m_computers->setUniformRowHeights(true);
++	m_computers->setSelectionMode(QAbstractItemView::NoSelection);
++	m_computers->setMinimumHeight(240);
++	m_computers->hide();
++	ui->mainLayout->insertWidget(ui->mainLayout->indexOf(ui->progressBar), m_computers, 1);
++	connect(&m_updateComputersTimer, &QTimer::timeout, this, &FileTransferDialog::updateComputers);
+ 	ui->statusLabel->clear();
+@@ -151,3 +192,4 @@ void FileTransferDialog::accept()
+ 
+-	FileTransferController::Flags flags(FileTransferController::Transfer);
++	// identical files are skipped, all others are replaced
++	FileTransferController::Flags flags(FileTransferController::OverwriteExistingFiles);
+ 
+@@ -166,7 +208,2 @@ void FileTransferDialog::accept()
+ 
+-	if (ui->overwriteExistingFiles->isChecked())
+-	{
+-		flags |= FileTransferController::OverwriteExistingFiles;
+-	}
+-
+ 	const auto destination = ui->destination->currentData().toString();
+@@ -183,2 +220,4 @@ void FileTransferDialog::accept()
+ 	m_controller->start();
++
++	showComputers();
+ }
+@@ -204,2 +243,11 @@ void FileTransferDialog::finish()
+ 
++	m_updateComputersTimer.stop();
++	updateComputers();
++
++	const auto& computers = m_controller->interfaces();
++	const auto missing = std::count_if(computers.begin(), computers.end(), [this](const ComputerControlInterface::Pointer& computer) {
++		const auto state = m_controller->computerState(computer);
++		return state != FileTransferController::ComputerState::Done && state != FileTransferController::ComputerState::AlreadyThere;
++	});
++
+ 	if (m_failed)
+@@ -208,2 +256,7 @@ void FileTransferDialog::finish()
+ 	}
++	else if (missing > 0)
++	{
++		ui->statusLabel->setText(missing == 1 ? tr("Done, but 1 computer has not received the files.") :
++												tr("Done, but %1 computers have not received the files.").arg(missing));
++	}
+ 	else
+@@ -302,2 +355,69 @@ void FileTransferDialog::saveSettings()
+ 
++// the options are not needed anymore while the files are being sent
++void FileTransferDialog::showComputers()
++{
++	m_computers->clear();
++	for (const auto& computer : m_controller->interfaces())
++	{
++		new QTreeWidgetItem(m_computers, {computerTitle(computer)});
++	}
++	m_computers->header()->resizeSection(0, 260);
++
++	ui->options->hide();
++	m_computers->show();
++	updateComputers();
++	if (m_controller->isRunning())
++	{
++		m_updateComputersTimer.start(UpdateComputersInterval);
++	}
++}
++
++
++
++void FileTransferDialog::updateComputers()
++{
++	using ComputerState = FileTransferController::ComputerState;
++
++	const auto& computers = m_controller->interfaces();
++	for (int i = 0; i < std::min(int(computers.size()), m_computers->topLevelItemCount()); ++i)
++	{
++		QString text;
++		QColor color;
++		switch (m_controller->computerState(computers[i]))
++		{
++		case ComputerState::Waiting:
++			text = tr("Waiting");
++			break;
++		case ComputerState::Comparing:
++			text = tr("Comparing with the file there");
++			break;
++		case ComputerState::Sending:
++			text = tr("Sending %1%").arg(m_controller->computerProgress(computers[i]));
++			color = QColor(37, 99, 235);
++			break;
++		case ComputerState::Done:
++			text = tr("Done");
++			color = QColor(22, 163, 74);
++			break;
++		case ComputerState::AlreadyThere:
++			text = tr("Already there");
++			color = QColor(22, 163, 74);
++			break;
++		case ComputerState::NotConnected:
++			text = tr("Not connected");
++			color = QColor(217, 119, 6);
++			break;
++		case ComputerState::ConnectionLost:
++			text = tr("Connection lost");
++			color = QColor(220, 38, 38);
++			break;
++		}
++		const auto item = m_computers->topLevelItem(i);
++		item->setText(1, text);
++		item->setForeground(1, color.isValid() ? QBrush(color) : palette().brush(QPalette::Text));
++	}
++}
++
++
++
+ void FileTransferDialog::updateProgress(int progress)
+diff --git a/plugins/filetransfer/FileTransferDialog.h b/plugins/filetransfer/FileTransferDialog.h
+--- a/plugins/filetransfer/FileTransferDialog.h
++++ b/plugins/filetransfer/FileTransferDialog.h
+@@ -6,2 +6,3 @@
+ #include <QDialog>
++#include <QTimer>
+ 
+@@ -13,2 +14,3 @@ class FileTransferController;
+ class FileTransferListModel;
++class QTreeWidget;
+ 
+@@ -47,2 +49,4 @@ private:
+ 	void updateProgress(int progress);
++	void showComputers();
++	void updateComputers();
+ 	void reportError(const QString& message);
+@@ -51,2 +55,3 @@ private:
+ 	static constexpr int LargeFileCount = 200;
++	static constexpr int UpdateComputersInterval = 300;
+ 
+@@ -58,2 +63,4 @@ private:
+ 	bool m_failed{false};
++	QTreeWidget* m_computers;
++	QTimer m_updateComputersTimer;
+ };
+diff --git a/plugins/filetransfer/FileTransferDialog.ui b/plugins/filetransfer/FileTransferDialog.ui
+--- a/plugins/filetransfer/FileTransferDialog.ui
++++ b/plugins/filetransfer/FileTransferDialog.ui
+@@ -129,12 +129,2 @@
+       </item>
+-      <item row="3" column="1">
+-       <widget class="QCheckBox" name="overwriteExistingFiles">
+-        <property name="toolTip">
+-         <string>If this is not checked, both files are kept and the new one gets a number.</string>
+-        </property>
+-        <property name="text">
+-         <string>Replace files with the same name</string>
+-        </property>
+-       </widget>
+-      </item>
+      </layout>
+diff --git a/plugins/filetransfer/FileTransferPlugin.cpp b/plugins/filetransfer/FileTransferPlugin.cpp
+--- a/plugins/filetransfer/FileTransferPlugin.cpp
++++ b/plugins/filetransfer/FileTransferPlugin.cpp
+@@ -199,2 +199,3 @@ FileTransferPlugin::~FileTransferPlugin()
+ {
++	removeIncompleteFile();
+ 	delete m_fileTransferController;
+@@ -293,2 +294,13 @@ bool FileTransferPlugin::handleFeatureMessage(ComputerControlInterface::Pointer
+ {
++	if (message.featureUid() == m_distributeFilesFeature.uid())
++	{
++		if (m_fileTransferController && message.command<FeatureCommand>() == FeatureCommand::CheckFile)
++		{
++			m_fileTransferController->handleCheckResult(computerControlInterface, message.argument(Argument::TransferId).toUuid(),
++														message.argument(Argument::FileHash).toByteArray(),
++														message.argument(Argument::Identical).toBool());
++		}
++		return true;
++	}
++
+ 	if (message.featureUid() == m_collectFilesFeature.uid())
+@@ -353,6 +365,13 @@ bool FileTransferPlugin::handleFeatureMessage(VeyonServerInterface& server,
+ {
+-	Q_UNUSED(messageContext)
+-
+ 	if (message.featureUid() == m_distributeFilesFeature.uid())
+ 	{
++		if (message.command<FeatureCommand>() == FeatureCommand::CheckFile)
++		{
++			m_fileCheckContexts[message.argument(Argument::TransferId).toUuid()] = messageContext;
++		}
++		else if (message.command<FeatureCommand>() == FeatureCommand::StopWorker)
++		{
++			m_fileCheckContexts.clear();
++		}
++
+ 		if (message.command<FeatureCommand>() == FeatureCommand::FinishFileTransfer)
+@@ -410,2 +429,7 @@ bool FileTransferPlugin::handleFeatureMessageFromWorker(VeyonServerInterface& se
+ {
++	if (message.featureUid() == m_distributeFilesFeature.uid() && message.command<FeatureCommand>() == FeatureCommand::CheckFile)
++	{
++		return server.sendFeatureMessageReply(m_fileCheckContexts.value(message.argument(Argument::TransferId).toUuid()), message);
++	}
++
+ 	if (message.featureUid() == m_collectFilesFeature.uid() &&
+@@ -429,3 +453,3 @@ bool FileTransferPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, cons
+ 	{
+-		return handleDistributeFilesMessage(message);
++		return handleDistributeFilesMessage(worker, message);
+ 	}
+@@ -442,2 +466,21 @@ bool FileTransferPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, cons
+ 
++void FileTransferPlugin::sendCheckMessage(QUuid transferId, const QString& fileName, qint64 fileSize, const QByteArray& fileHash,
++										  const ComputerControlInterfaceList& interfaces, const QString& destinationDirectory)
++{
++	FeatureMessage msg(m_distributeFilesFeature.uid(), FeatureCommand::CheckFile);
++	msg.addArgument(Argument::TransferId, transferId);
++	msg.addArgument(Argument::FileName, fileName);
++	msg.addArgument(Argument::FileSize, fileSize);
++	msg.addArgument(Argument::FileHash, fileHash);
++
++	if (destinationDirectory.isEmpty() == false)
++	{
++		msg.addArgument(Argument::DestinationDirectory, destinationDirectory);
++	}
++
++	sendFeatureMessage(msg, interfaces);
++}
++
++
++
+ void FileTransferPlugin::sendStartMessage(QUuid transferId, const QString& fileName,
+@@ -629,3 +672,98 @@ ConfigurationPage* FileTransferPlugin::createConfigurationPage()
+ 
+-bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& message)
++// e.g. if the connection has been lost, half of a file is of no use
++void FileTransferPlugin::removeIncompleteFile()
++{
++	if (m_currentFile.isOpen())
++	{
++		m_currentFile.close();
++		m_currentFile.setFileName({});
++		QFile::remove(m_currentFileName);
++	}
++	m_currentFileName.clear();
++	m_currentTransferId = QUuid();
++}
++
++
++
++// folder and path for a file which is sent by the teacher
++QPair<QString, QString> FileTransferPlugin::targetFile(const FeatureMessage& message, QString* error) const
++{
++	QString destDir;
++	if (message.hasArgument(Argument::DestinationDirectory))
++	{
++		const auto customDestinationDirectory = message.argument(Argument::DestinationDirectory).toString();
++		// the desktop is always fine
++		if (m_configuration.allowCustomDestinationDirectory() ||
++			customDestinationDirectory == QLatin1String("%DESKTOP%"))
++		{
++			if (hasControlCharacters(customDestinationDirectory))
++			{
++				vWarning() << "rejecting custom file transfer destination directory with control characters";
++				*error = tr("Could not receive the file because the destination directory is invalid.");
++				return {};
++			}
++
++			destDir = resolvePathToHome(VeyonCore::filesystem().expandPath(customDestinationDirectory));
++			vInfo() << "using custom file transfer destination directory from master" << destDir;
++		}
++		else
++		{
++			vInfo() << "ignoring custom file transfer destination directory due to configuration";
++		}
++	}
++	if (destDir.isEmpty())
++	{
++		destDir = destinationDirectory();
++	}
++
++	const auto fileName = Filesystem::safeJoin(destDir, message.argument(Argument::FileName).toString());
++	if (fileName.isEmpty())
++	{
++		*error = tr("Could not receive the file because its name is invalid.");
++	}
++	return {destDir, fileName};
++}
++
++
++
++// tells the teacher whether a file does not have to be sent since it's here already - the content is
++// compared in a second step for files of the same size only
++void FileTransferPlugin::checkFile(VeyonWorkerInterface& worker, const FeatureMessage& message)
++{
++	const auto size = message.argument(Argument::FileSize).toLongLong();
++	const auto hash = message.argument(Argument::FileHash).toByteArray();
++
++	QString error;
++	const auto [destDir, fileName] = targetFile(message, &error);
++
++	const QFileInfo fileInfo(fileName);
++	const auto identical = fileName.isEmpty() == false && fileInfo.isFile() && fileInfo.size() == size &&
++						   (hash.isEmpty() || FileTransferController::fileHash(fileName) == hash);
++
++	if (hash.isEmpty() == false && identical)
++	{
++		// may still have to be opened
++		m_identicalTransferId = message.argument(Argument::TransferId).toUuid();
++		m_identicalFileName = fileName;
++		m_currentDestinationDirectory = destDir;
++	}
++
++	worker.sendFeatureMessageReply(FeatureMessage{m_distributeFilesFeature.uid(), FeatureCommand::CheckFile}
++									   .addArgument(Argument::TransferId, message.argument(Argument::TransferId))
++									   .addArgument(Argument::FileHash, hash)
++									   .addArgument(Argument::Identical, identical));
++}
++
++
++
++QString FileTransferPlugin::numberedFileName(const QString& fileName, int number)
++{
++	const QFileInfo fileInfo(fileName);
++	const auto suffix = fileInfo.suffix().isEmpty() ? QString() : QLatin1Char('.') + fileInfo.suffix();
++	return QStringLiteral("%1/%2 (%3)%4").arg(fileInfo.absolutePath(), fileInfo.completeBaseName()).arg(number).arg(suffix);
++}
++
++
++
++bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& worker, const FeatureMessage& message)
+ {
+@@ -634,3 +772,3 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 	case FeatureCommand::StartFileTransfer:
+-		m_currentFile.close();
++		removeIncompleteFile();
+ 		m_currentFile.setFileName({});
+@@ -640,29 +778,8 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 		{
+-			QString destDir;
+-			if (message.hasArgument(Argument::DestinationDirectory))
+-			{
+-				const auto customDestinationDirectory = message.argument(Argument::DestinationDirectory).toString();
+-				// the desktop is always fine
+-				if (m_configuration.allowCustomDestinationDirectory() ||
+-					customDestinationDirectory == QLatin1String("%DESKTOP%"))
+-				{
+-					if (hasControlCharacters(customDestinationDirectory))
+-					{
+-						vWarning() << "rejecting custom file transfer destination directory with control characters";
+-						QMessageBox::critical(nullptr, tr("File transfer"),
+-											  tr("Could not receive the file because the destination directory is invalid."));
+-						return true;
+-					}
+-
+-					destDir = resolvePathToHome(VeyonCore::filesystem().expandPath(customDestinationDirectory));
+-					vInfo() << "using custom file transfer destination directory from master" << destDir;
+-				}
+-				else
+-				{
+-					vInfo() << "ignoring custom file transfer destination directory due to configuration";
+-				}
+-			}
+-			if (destDir.isEmpty())
++			QString error;
++			const auto [destDir, fileName] = targetFile(message, &error);
++			if (fileName.isEmpty())
+ 			{
+-				destDir = destinationDirectory();
++				QMessageBox::critical(nullptr, tr("File transfer"), error);
++				return true;
+ 			}
+@@ -676,9 +793,3 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 
+-			m_currentFileName = Filesystem::safeJoin(destDir, message.argument(Argument::FileName).toString());
+-			if (m_currentFileName.isEmpty())
+-			{
+-				QMessageBox::critical(nullptr, tr("File transfer"),
+-									  tr("Could not receive the file because its name is invalid."));
+-				return true;
+-			}
++			m_currentFileName = fileName;
+ 			m_currentDestinationDirectory = destDir;
+@@ -691,9 +802,15 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 			// keep the existing file and store the new one with a number
+-			const QFileInfo fileInfo(m_currentFileName);
+-			const auto suffix = fileInfo.suffix().isEmpty() ? QString() : QLatin1Char('.') + fileInfo.suffix();
+-			for (int i = 2; QFileInfo::exists(m_currentFileName) && i < 1000; ++i)
++			const auto fileName = m_currentFileName;
++			for (int i = 2; QFileInfo::exists(m_currentFileName) && i < MaximumFileNumber; ++i)
+ 			{
+-				m_currentFileName = QStringLiteral("%1/%2 (%3)%4").arg(fileInfo.absolutePath(), fileInfo.completeBaseName()).arg(i).arg(suffix);
++				m_currentFileName = numberedFileName(fileName, i);
+ 			}
+ 		}
++		// an existing file is replaced as soon as the new one is complete
++		m_replacedFileName.clear();
++		if (QFileInfo::exists(m_currentFileName) && message.argument(Argument::OverwriteExistingFile).toBool())
++		{
++			m_replacedFileName = m_currentFileName;
++			m_currentFileName += QStringLiteral(".part");
++		}
+ 		m_currentFile.setFileName(m_currentFileName);
+@@ -723,3 +840,10 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 		{
+-			m_currentFile.write(message.argument(Argument::DataChunk).toByteArray());
++			const auto chunk = message.argument(Argument::DataChunk).toByteArray();
++			if (m_currentFile.write(chunk) != chunk.size())
++			{
++				const auto fileName = m_currentFileName;
++				removeIncompleteFile();
++				QMessageBox::critical(nullptr, tr("File transfer"),
++									  tr("Could not save the file %1. Maybe there is no space left.").arg(fileName));
++			}
+ 		}
+@@ -747,3 +871,16 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 
++	case FeatureCommand::CheckFile:
++		checkFile(worker, message);
++		return true;
++
+ 	case FeatureCommand::FinishFileTransfer:
++		if (m_identicalTransferId.isNull() == false && message.argument(Argument::TransferId).toUuid() == m_identicalTransferId)
++		{
++			if (message.argument(Argument::OpenFileInApplication).toBool())
++			{
++				QDesktopServices::openUrl(QUrl::fromLocalFile(m_identicalFileName));
++			}
++			return true;
++		}
++
+ 		if (m_currentFile.isOpen() == false ||
+@@ -756,2 +893,18 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 		m_currentFile.close();
++		if (m_replacedFileName.isEmpty() == false)
++		{
++			if (QFile::remove(m_replacedFileName) == false || QFile::rename(m_currentFileName, m_replacedFileName) == false)
++			{
++				if (QFileInfo::exists(m_replacedFileName))
++				{
++					QFile::remove(m_currentFileName);
++				}
++				m_currentFile.setFileName({});
++				m_currentTransferId = QUuid();
++				QMessageBox::critical(nullptr, tr("File transfer"),
++									  tr("The file %1 could not be replaced by the new one of your teacher. Please close it, so that it can be sent again.").arg(QDir::toNativeSeparators(m_replacedFileName)));
++				return true;
++			}
++			m_currentFileName = m_replacedFileName;
++		}
+ 		if (message.argument(Argument::OpenFileInApplication).toBool())
+@@ -1007,3 +1160,5 @@ void FileTransferPlugin::shareFiles(const QStringList& files)
+ 	{
+-		VeyonCore::featureManager().startFeature(*master, m_distributeFilesFeature, master->filteredComputerControlInterfaces());
++		VeyonCore::featureManager().startFeature(*master, m_distributeFilesFeature,
++													  master->selectedComputerControlInterfaces().isEmpty() ?
++														  master->filteredComputerControlInterfaces() : master->selectedComputerControlInterfaces());
+ 	}
+@@ -1056,3 +1211,3 @@ bool FileTransferPlugin::sendDroppedFiles(const QVariantMap& arguments, const Co
+ 
+-	m_fileTransferController->setFlags({});
++	m_fileTransferController->setFlags(FileTransferController::OverwriteExistingFiles);
+ 	for (const auto& folder : std::as_const(folders))
+diff --git a/plugins/filetransfer/FileTransferPlugin.h b/plugins/filetransfer/FileTransferPlugin.h
+--- a/plugins/filetransfer/FileTransferPlugin.h
++++ b/plugins/filetransfer/FileTransferPlugin.h
+@@ -36,2 +36,3 @@ public:
+ 		SkipFileTransfer,
++		CheckFile,
+ 	};
+@@ -52,2 +53,4 @@ public:
+ 		DestinationDirectory,
++		FileHash,
++		Identical,
+ 	};
+@@ -117,2 +120,4 @@ public:
+ 
++	void sendCheckMessage(QUuid transferId, const QString& fileName, qint64 fileSize, const QByteArray& fileHash,
++						  const ComputerControlInterfaceList& interfaces, const QString& destinationDirectory);
+ 	void sendStartMessage(QUuid transferId, const QString& fileName,
+@@ -150,3 +155,7 @@ private:
+ 
+-	bool handleDistributeFilesMessage(const FeatureMessage& message);
++	void removeIncompleteFile();
++	QPair<QString, QString> targetFile(const FeatureMessage& message, QString* error) const;
++	void checkFile(VeyonWorkerInterface& worker, const FeatureMessage& message);
++	static QString numberedFileName(const QString& fileName, int number);
++	bool handleDistributeFilesMessage(VeyonWorkerInterface& worker, const FeatureMessage& message);
+ 	bool handleCollectFilesMessage(VeyonWorkerInterface& worker, const FeatureMessage& message);
+@@ -181,2 +190,7 @@ private:
+ 	QString m_currentFileName{};
++	QString m_replacedFileName{};
++	QUuid m_identicalTransferId{};
++	QString m_identicalFileName{};
++	QHash<QUuid, MessageContext> m_fileCheckContexts{};
++	static constexpr int MaximumFileNumber = 1000;
+ 	QString m_currentDestinationDirectory{};
