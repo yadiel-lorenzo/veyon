@@ -1,0 +1,55 @@
+name: "Android app"
+# Builds, signs and publishes the app of the teacher: android-app.zip contains its source, later
+# changes are patches in teacher-app/. The app downloads updates with the information in app.json.
+on:
+  push:
+    branches: [ "android-app" ]
+    paths: [ "android-app.zip", "teacher-app/**" ]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: android-app
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -f android-app.zip || { echo "::error::android-app.zip has not been uploaded yet"; exit 1; }
+          test -n "$SIGNING_KEY" || { echo "::error::The secret ANDROID_SIGNING_KEY is missing"; exit 1; }
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends aapt dalvik-exchange apksigner zipalign libandroid-23-java openjdk-21-jdk-headless patch unzip
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 PATH=/usr/lib/jvm/java-21-openjdk-amd64/bin:/usr/bin:/bin
+          unzip -q android-app.zip -d /tmp/app
+          for file in teacher-app/*.patch; do test -f "$file" || continue; patch -d /tmp/app -p1 --no-backup-if-mismatch < "$file"; done
+          printf '%s' "$SIGNING_KEY" | tr -d '[:space:]' | base64 -d > /tmp/app/signing.jks
+          cd /tmp/app
+          bash build.sh "$(tr -cd '0-9' < version)"
+          rm signing.jks
+          test -f Veyon-Teacher.apk
+      - name: Publish
+        run: |
+          set -euo pipefail
+          code=$(tr -cd '0-9' < /tmp/app/version)
+          version="0.$code"
+          sha=$(sha256sum /tmp/app/Veyon-Teacher.apk | cut -d ' ' -f 1)
+          gh release create "app-$version" /tmp/app/Veyon-Teacher.apk --target "$GITHUB_SHA" --latest=false --title "Veyon Teacher $version (Android)" --notes-file /tmp/app/news.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --depth 1 origin updates
+          git checkout -f -B updates FETCH_HEAD
+          jq -n --argjson code "$code" --arg version "$version" --arg sha256 "$sha" --rawfile notes /tmp/app/news.txt \
+            --arg url "https://github.com/$GH_REPO/releases/download/app-$version/Veyon-Teacher.apk" \
+            '{code: $code, version: $version, url: $url, sha256: $sha256, notes: $notes}' > app.json
+          cat app.json
+          git add app.json
+          git commit -m "Veyon Teacher $version"
+          git push origin updates
+          echo "::notice title=Published::Veyon Teacher $version"
