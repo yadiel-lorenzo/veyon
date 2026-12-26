@@ -1,0 +1,200 @@
+diff --git a/configurator/src/MasterConfigurationPage.cpp b/configurator/src/MasterConfigurationPage.cpp
+--- a/configurator/src/MasterConfigurationPage.cpp
++++ b/configurator/src/MasterConfigurationPage.cpp
+@@ -22,2 +22,5 @@ MasterConfigurationPage::MasterConfigurationPage() :
+ 
++	// Veyon Master does not open the list by itself
++	ui->autoOpenComputerSelectPanel->hide();
++
+ 	Configuration::UiMapping::setFlags(ui->advancedSettingsGroupBox, Configuration::Property::Flag::Advanced);
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -10,4 +10,6 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ - *Update PCs* is now called **Update Veyon**.
++- The list *Locations & computers* stays closed until you open it.
+ 
+ **Fixed**
++- Small pictures of the computers which are black or show only parts of the screen are loaded again automatically.
+ - The exam opens on computers where students have to sign in first. If the exam app of Windows does not open, Edge is used in full screen instead. You get a message if nobody has signed in on some computers.
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -38,2 +38,4 @@ ComputerControlInterface::ComputerControlInterface(const Computer& computer, int
+ 
++	connect(&m_pictureCheckTimer, &QTimer::timeout, this, &ComputerControlInterface::checkPicture);
++
+ 	connect(&m_statePollingTimer, &QTimer::timeout, this, [this]() {
+@@ -93,2 +95,6 @@ void ComputerControlInterface::start(QSize scaledFramebufferSize, UpdateMode upd
+ 		vncConnection->start();
++
++		m_pictureCheckDelay = 1;
++		m_pictureChecksToSkip = 0;
++		m_pictureCheckTimer.start(PictureCheckInterval);
+ 	}
+@@ -112,2 +118,3 @@ void ComputerControlInterface::stop()
+ 	m_connectionWatchdogTimer.stop();
++	m_pictureCheckTimer.stop();
+ 
+@@ -118,2 +125,61 @@ void ComputerControlInterface::stop()
+ 
++bool ComputerControlInterface::isMostlyBlack(const QImage& image)
++{
++	if (image.isNull() || image.depth() != 32)
++	{
++		return false;
++	}
++
++	const auto step = std::max(1, image.width() / 97);
++	auto black = 0;
++	auto all = 0;
++	for (int y = 0; y < image.height(); y += step)
++	{
++		const auto line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
++		for (int x = 0; x < image.width(); x += step)
++		{
++			black += (line[x] & 0xffffff) == 0 ? 1 : 0;
++			++all;
++		}
++	}
++
++	return black * 2 > all;
++}
++
++
++
++void ComputerControlInterface::redrawScreen()
++{
++	// see TeacherWatchPlugin
++	static constexpr auto RefreshScreenCommand = FeatureMessage::Command(2);
++	sendFeatureMessage(FeatureMessage{Feature::Uid("5ac0f7e2-1b9d-4836-a4e5-c20d8f63b719"), RefreshScreenCommand});
++}
++
++
++
++// Computers sometimes send a black picture at first, e.g. if their screen has been off, and only the
++// parts which change afterwards. Some screens are really black, so ask less and less often.
++void ComputerControlInterface::checkPicture()
++{
++	if (m_updateMode != UpdateMode::Monitoring || state() != State::Connected || hasValidFramebuffer() == false ||
++		--m_pictureChecksToSkip > 0)
++	{
++		return;
++	}
++
++	if (isMostlyBlack(scaledFramebuffer()))
++	{
++		redrawScreen();
++		m_pictureChecksToSkip = m_pictureCheckDelay;
++		m_pictureCheckDelay = std::min(m_pictureCheckDelay * 2, MaximumPictureCheckDelay);
++	}
++	else
++	{
++		m_pictureChecksToSkip = 0;
++		m_pictureCheckDelay = 1;
++	}
++}
++
++
++
+ QString ComputerControlInterface::computerName() const
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -79,2 +79,7 @@ public:
+ 
++	static bool isMostlyBlack(const QImage& image);
++
++	// makes the computer turn on its screen and send all of it again
++	void redrawScreen();
++
+ 	QSize screenSize() const;
+@@ -201,2 +206,6 @@ private:
+ 	static constexpr int UpdateIntervalDisabled = 5000;
++	static constexpr int PictureCheckInterval = 4000;
++	static constexpr int MaximumPictureCheckDelay = 32;
++
++	void checkPicture();
+ 
+@@ -221,2 +230,5 @@ private:
+ 	QTimer m_pingTimer{this};
++	QTimer m_pictureCheckTimer{this};
++	int m_pictureCheckDelay{1};
++	int m_pictureChecksToSkip{0};
+ 	QTimer m_connectionWatchdogTimer{this};
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -175,6 +175,4 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 
+-	if (VeyonCore::config().autoOpenComputerSelectPanel())
+-	{
+-		ui->computerSelectPanelButton->setChecked(true);
+-	}
++	// only shown when the teacher opens it, even if it was open the last time
++	ui->computerSelectPanelButton->setChecked(false);
+ 
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -594,5 +594,3 @@ void RemoteAccessWidget::refresh()
+ {
+-	// see TeacherWatchPlugin
+-	static constexpr auto RefreshScreenCommand = FeatureMessage::Command(2);
+-	m_computerControlInterface->sendFeatureMessage(FeatureMessage{Feature::Uid("5ac0f7e2-1b9d-4836-a4e5-c20d8f63b719"), RefreshScreenCommand});
++	m_computerControlInterface->redrawScreen();
+ 
+@@ -612,15 +610,6 @@ void RemoteAccessWidget::checkImage()
+ 
+-	const auto image = connection->image();
+-	const auto step = std::max(1, image.width() / 97);
+-	for (int y = 0; y < image.height(); y += step)
++	if (ComputerControlInterface::isMostlyBlack(connection->image()) == false)
+ 	{
+-		const auto line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+-		for (int x = 0; x < image.width(); x += step)
+-		{
+-			if ((line[x] & 0xffffff) != 0)
+-			{
+-				m_automaticRefreshs = 0;
+-				return;
+-			}
+-		}
++		m_automaticRefreshs = 0;
++		return;
+ 	}
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -240,2 +240,24 @@ void TeacherWatchPlugin::wakeScreen()
+ 	RedrawWindow(nullptr, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++
++	// Windows only reports parts of the screen which change. An invisible window (transparency 1 of 255)
++	// above everything makes it draw the whole screen again.
++	static HWND window = nullptr;
++	if (window == nullptr)
++	{
++		window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
++								 L"Static", nullptr, WS_POPUP | SS_WHITERECT,
++								 GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
++								 GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN),
++								 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
++		if (window)
++		{
++			SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
++			ShowWindow(window, SW_SHOWNOACTIVATE);
++			UpdateWindow(window);
++			QTimer::singleShot(RedrawWindowTime, QCoreApplication::instance(), []() {
++				DestroyWindow(window);
++				window = nullptr;
++			});
++		}
++	}
+ #endif
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.h b/plugins/teacherwatch/TeacherWatchPlugin.h
+--- a/plugins/teacherwatch/TeacherWatchPlugin.h
++++ b/plugins/teacherwatch/TeacherWatchPlugin.h
+@@ -111,2 +111,3 @@ private:
+ 	void keepAwake(bool awake);
++	static constexpr int RedrawWindowTime = 300;
+ 	static void wakeScreen();
