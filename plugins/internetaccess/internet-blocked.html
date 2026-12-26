@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Internet blocked</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;align-items:center;justify-content:center;overflow:hidden;color:#fff;text-align:center;
+ font-family:"Segoe UI",Inter,Arial,sans-serif;background:#1b1147}
+body:before{content:"";position:fixed;inset:0;background:
+ radial-gradient(60vmax 45vmax at 12% 8%,#6d3bf2aa,transparent 70%),
+ radial-gradient(55vmax 45vmax at 92% 96%,#0ea5e9aa,transparent 70%),
+ radial-gradient(40vmax 34vmax at 88% 6%,#ec489977,transparent 70%),
+ linear-gradient(150deg,#241663,#141033 60%,#0d1b45);transition:filter 1s}
+main{position:relative;padding:3vh 24px}
+svg{width:min(52vh,82vw);height:auto;display:block;margin:0 auto 2.5vh;overflow:visible}
+h1{margin:0;font-size:clamp(28px,5.4vh,60px);font-weight:700;letter-spacing:-.02em}
+p{margin:1.4vh auto 0;max-width:34em;font-size:clamp(16px,2.5vh,26px);line-height:1.45;text-wrap:balance;color:#d9d6ff}
+#lock{animation:float 5s ease-in-out infinite}
+#shackle{transition:transform .8s cubic-bezier(.3,1.5,.5,1);transform-origin:328px 210px}
+#spin{animation:spin 40s linear infinite;transform-origin:250px 240px}
+.star{animation:twinkle 3s ease-in-out infinite}.b{animation-delay:-1s}.c{animation-delay:-2s}
+.open #shackle{transform:translateY(-26px) rotate(18deg)}
+.open:before{filter:hue-rotate(-95deg)}
+@keyframes float{50%{transform:translateY(-10px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes twinkle{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+<svg viewBox="0 0 500 480" aria-hidden="true">
+<defs>
+<linearGradient id="body" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe27a"/><stop offset=".5" stop-color="#ffb02e"/><stop offset="1" stop-color="#f9731c"/></linearGradient>
+<linearGradient id="metal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f8fafc"/><stop offset=".45" stop-color="#b8c4dc"/><stop offset="1" stop-color="#e6ecf8"/></linearGradient>
+<linearGradient id="sea" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5cc8ff"/><stop offset="1" stop-color="#4b3fe0"/></linearGradient>
+<radialGradient id="glow"><stop offset="0" stop-color="#8b7bff" stop-opacity=".55"/><stop offset="1" stop-color="#8b7bff" stop-opacity="0"/></radialGradient>
+</defs>
+<circle cx="250" cy="240" r="245" fill="url(#glow)"/>
+<g id="spin" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="2">
+<circle cx="250" cy="240" r="218" stroke-dasharray="3 13" stroke-linecap="round"/>
+<circle cx="250" cy="22" r="8" fill="#ff7ac0" stroke="none"/><circle cx="61" cy="349" r="6" fill="#6ee7ff" stroke="none"/><circle cx="439" cy="349" r="10" fill="#ffd45e" stroke="none"/>
+</g>
+<circle cx="250" cy="240" r="172" fill="url(#sea)"/>
+<g fill="none" stroke="#fff" stroke-opacity=".38" stroke-width="3.5">
+<circle cx="250" cy="240" r="172"/><ellipse cx="250" cy="240" rx="78" ry="172"/><path d="M250 68v344M78 240h344M101 154h298M101 326h298"/>
+</g>
+<g id="lock">
+<ellipse cx="250" cy="402" rx="108" ry="14" fill="#0b0830" opacity=".35"/>
+<path id="shackle" d="M172 236v-46a78 78 0 0 1 156 0v46" fill="none" stroke="url(#metal)" stroke-width="30"/>
+<rect x="132" y="214" width="236" height="180" rx="40" fill="url(#body)"/>
+<path d="M172 226h156a28 28 0 0 1 28 28v8a26 26 0 0 0-26-22H170a26 26 0 0 0-26 22v-8a28 28 0 0 1 28-28z" fill="#fff" opacity=".45"/>
+<circle cx="250" cy="288" r="25" fill="#5b2412"/><path d="M240 296h20l9 52a7 7 0 0 1-7 8h-24a7 7 0 0 1-7-8z" fill="#5b2412"/>
+</g>
+<g fill="#fff">
+<path class="star" d="M60 96q4 18 22 22-18 4-22 22-4-18-22-22 18-4 22-22z"/>
+<path class="star b" d="M446 120q3 14 17 17-14 3-17 17-3-14-17-17 14-3 17-17z"/>
+<path class="star c" d="M420 402q3 12 15 15-12 3-15 15-3-12-15-15 12-3 15-15z"/>
+</g>
+</svg>
+<h1 id="title"></h1>
+<p id="text"></p>
+</main>
+<script>
+var es = (navigator.language || '').toLowerCase().indexOf('es') === 0;
+var texts = es ? {
+  blocked: ['Internet está bloqueado', 'Tu maestro bloqueó el acceso a Internet por el momento. Presta atención a la clase.'],
+  allowed: ['¡Ya hay Internet!', 'Puedes volver a usar Internet.']
+} : {
+  blocked: ['Internet is blocked', 'Your teacher has blocked Internet access for now. Please pay attention to the class.'],
+  allowed: ['Internet is back!', 'You can use the Internet again.']
+};
+function setInternetBlocked(blocked) {
+  var t = blocked ? texts.blocked : texts.allowed;
+  document.body.className = blocked ? '' : 'open';
+  document.title = document.getElementById('title').textContent = t[0];
+  document.getElementById('text').textContent = t[1];
+}
+setInternetBlocked(true);
+// Veyon writes the current state into this file
+setInterval(function () {
+  var script = document.createElement('script');
+  script.src = 'internet-state.js?' + Date.now();
+  script.onload = script.onerror = function () { script.remove(); };
+  document.head.appendChild(script);
+}, 3000);
+</script>
+</body>
+</html>

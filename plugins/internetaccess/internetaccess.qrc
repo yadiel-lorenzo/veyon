@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/internetaccess" >
+        <file>internet-blocked.html</file>
+    </qresource>
+</RCC>

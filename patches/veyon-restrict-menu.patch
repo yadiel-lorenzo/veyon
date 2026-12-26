@@ -1,0 +1,763 @@
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -8,2 +8,3 @@
+ 
++#include "LockArt.h"
+ #include "LockWidget.h"
+@@ -89,6 +90,7 @@ void LockWidget::paintEvent(QPaintEvent* event)
+ 	case BackgroundPixmap:
+-		p.fillRect(rect(), QColor(64, 64, 64));
+-		p.drawPixmap((width() - m_background.width()) / 2,
+-					 (height() - m_background.height()) / 2,
+-					 m_background);
++		p.fillRect(rect(), QColor(20, 16, 51));
++		for (const auto* screen : QGuiApplication::screens())
++		{
++			LockArt::paint(p, QRect(mapFromGlobal(screen->geometry().topLeft()), screen->geometry().size()));
++		}
+ 		break;
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -69,2 +69,3 @@ const QHash<QString, FeatureIcon>& featureIcons()
+ 		{QStringLiteral("RequestStudentNames"), {0xE77B, ThemeIcons::Blue}},
++		{QStringLiteral("CloseStudentRegister"), {0xE711, ThemeIcons::Orange}},
+ 		{QStringLiteral("SignOutStudents"), {0xE89B, ThemeIcons::Red}},
+diff --git a/master/src/FeatureGroupButton.cpp b/master/src/FeatureGroupButton.cpp
+--- a/master/src/FeatureGroupButton.cpp
++++ b/master/src/FeatureGroupButton.cpp
+@@ -2,2 +2,4 @@
+ 
++#include <algorithm>
++
+ #include <QMenu>
+@@ -5,2 +7,3 @@
+ 
++#include "ComputerControlInterface.h"
+ #include "Feature.h"
+@@ -140,2 +143,7 @@ void FeatureGroupButton::reload()
+ 
++	if (m_group.flat)
++	{
++		connect(newMenu, &QMenu::aboutToShow, this, [this, newMenu]() { updateCheckMarks(newMenu); });
++	}
++
+ 	setMenu(newMenu);
+@@ -145,2 +153,67 @@ void FeatureGroupButton::reload()
+ 
++// marks the current state of the connected computers in the menu
++void FeatureGroupButton::updateCheckMarks(QMenu* menu)
++{
++	// features which are in effect as long as none of the other features of the same menu section is active
++	static const QStringList defaultFeatures{QStringLiteral("AllowInternet"), QStringLiteral("AllWebsites"),
++											 QStringLiteral("AllowCamera"), QStringLiteral("AllowPrinting")};
++
++	auto computers = m_master.filteredComputerControlInterfaces();
++	computers.removeLocalHostInterfaces();
++	computers.erase(std::remove_if(computers.begin(), computers.end(), [](const ComputerControlInterface::Pointer& computer) {
++						return computer->state() != ComputerControlInterface::State::Connected;
++					}),
++					computers.end());
++
++	const auto computersWithFeature = [&computers](Feature::Uid uid) {
++		return std::count_if(computers.begin(), computers.end(), [uid](const ComputerControlInterface::Pointer& computer) {
++			return computer->activeFeatures().contains(uid);
++		});
++	};
++
++	for (const auto& name : m_group.features)
++	{
++		for (const auto& feature : m_master.features())
++		{
++			if (feature.name() != name)
++			{
++				continue;
++			}
++
++			const auto subFeatures = m_master.subFeatures(feature.uid());
++
++			auto remainingComputers = computers.size();
++			for (const auto& subFeature : subFeatures)
++			{
++				remainingComputers -= computersWithFeature(subFeature.uid());
++			}
++
++			for (const auto& subFeature : subFeatures)
++			{
++				auto action = menu->findChild<QAction*>(subFeature.uid().toString());
++				if (action == nullptr)
++				{
++					continue;
++				}
++
++				const auto count = defaultFeatures.contains(subFeature.name()) ? remainingComputers : computersWithFeature(subFeature.uid());
++
++				// text after a tab is shown at the right side of the menu
++				auto text = subFeature.displayName();
++				if (count > 0)
++				{
++					text += count == computers.size() ? QStringLiteral("\t\u2713") : QStringLiteral("\t\u2713 %1/%2").arg(count).arg(computers.size());
++				}
++				action->setText(text);
++
++				auto font = action->font();
++				font.setBold(count > 0);
++				action->setFont(font);
++			}
++		}
++	}
++}
++
++
++
+ void FeatureGroupButton::addFeature(QMenu* menu, const Feature& feature)
+diff --git a/master/src/FeatureGroupButton.h b/master/src/FeatureGroupButton.h
+--- a/master/src/FeatureGroupButton.h
++++ b/master/src/FeatureGroupButton.h
+@@ -36,2 +36,3 @@ private:
+ 	void addFeature(QMenu* menu, const Feature& feature);
++	void updateCheckMarks(QMenu* menu);
+ 
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -17,2 +17,3 @@
+ #include "ClassChatFeaturePlugin.h"
++#include "Configuration/Object.h"
+ #include "StudentName.h"
+@@ -25,2 +26,17 @@ using Command = ClassChatFeaturePlugin::Command;
+ 
++namespace {
++
++QString configurationGroup()
++{
++	return QStringLiteral("ClassChat");
++}
++
++QString teacherNameKey()
++{
++	return QStringLiteral("TeacherName");
++}
++
++}
++
++
+ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent) :
+@@ -32,2 +48,3 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 	m_input(new QLineEdit(this)),
++	m_teacherName(new QLineEdit(this)),
+ 	m_groupChat(new QCheckBox(tr("Students can see each other's class messages"), this))
+@@ -55,2 +72,16 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 
++	m_teacherName->setMaxLength(ClassChatFeaturePlugin::MaximumNameLength);
++	m_teacherName->setFixedWidth(230);
++	m_teacherName->setPlaceholderText(tr("Teacher"));
++	m_teacherName->setToolTip(tr("Students see this name in the chat."));
++	m_teacherName->setText(m_master.userConfigurationObject()->value(teacherNameKey(), configurationGroup(), QString{}).toString());
++
++	auto nameLabel = new QLabel(tr("My name in the chat:"), this);
++	nameLabel->setBuddy(m_teacherName);
++
++	auto headerLayout = new QHBoxLayout;
++	headerLayout->addWidget(m_title, 1);
++	headerLayout->addWidget(nameLabel);
++	headerLayout->addWidget(m_teacherName);
++
+ 	auto inputLayout = new QHBoxLayout;
+@@ -65,3 +96,3 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 	auto chatLayout = new QVBoxLayout;
+-	chatLayout->addWidget(m_title);
++	chatLayout->addLayout(headerLayout);
+ 	chatLayout->addWidget(m_history, 1);
+@@ -75,2 +106,3 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 	connect(m_conversations, &QListWidget::currentItemChanged, this, &ChatMasterWindow::showConversation);
++	connect(m_teacherName, &QLineEdit::editingFinished, this, &ChatMasterWindow::saveTeacherName);
+ 	connect(sendButton, &QPushButton::clicked, this, &ChatMasterWindow::send);
+@@ -239,2 +271,3 @@ void ChatMasterWindow::send()
+ 	message.addArgument(Argument::Text, text)
++		.addArgument(Argument::Sender, teacherName())
+ 		.addArgument(Argument::Channel, int(id.isNull() ? Channel::Class : Channel::Private))
+@@ -246,3 +279,3 @@ void ChatMasterWindow::send()
+ 
+-	append(id, tr("Me"), text);
++	append(id, teacherName().isEmpty() ? tr("Me") : teacherName(), text);
+ 	m_input->clear();
+@@ -252,2 +285,17 @@ void ChatMasterWindow::send()
+ 
++QString ChatMasterWindow::teacherName() const
++{
++	return ClassChatFeaturePlugin::sanitize(m_teacherName->text());
++}
++
++
++
++void ChatMasterWindow::saveTeacherName()
++{
++	m_master.userConfigurationObject()->setValue(teacherNameKey(), teacherName(), configurationGroup());
++	m_master.userConfigurationObject()->flushStore();
++}
++
++
++
+ void ChatMasterWindow::sendJoin()
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -39,2 +39,4 @@ private:
+ 	void send();
++	QString teacherName() const;
++	void saveTeacherName();
+ 	void sendJoin();
+@@ -63,2 +65,3 @@ private:
+ 	QLineEdit* m_input;
++	QLineEdit* m_teacherName;
+ 	QCheckBox* m_groupChat;
+diff --git a/plugins/classchat/ChatStudentWindow.cpp b/plugins/classchat/ChatStudentWindow.cpp
+--- a/plugins/classchat/ChatStudentWindow.cpp
++++ b/plugins/classchat/ChatStudentWindow.cpp
+@@ -80,3 +80,7 @@ void ChatStudentWindow::receive(const FeatureMessage& message)
+ 		const auto history = message.argument(Argument::Channel).toInt() == int(Channel::Class) ? m_classHistory : m_privateHistory;
+-		append(history, tr("Teacher"), text);
++		const auto teacherName = ClassChatFeaturePlugin::sanitize(message.argument(Argument::Sender).toString())
++									 .left(ClassChatFeaturePlugin::MaximumNameLength);
++		append(history, teacherName.isEmpty() ? tr("Teacher") : teacherName, text);
++
++		setWindowTitle(teacherName.isEmpty() ? tr("Chat with your teacher") : tr("Chat with %1").arg(teacherName));
+ 
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.h b/plugins/classchat/ClassChatFeaturePlugin.h
+--- a/plugins/classchat/ClassChatFeaturePlugin.h
++++ b/plugins/classchat/ClassChatFeaturePlugin.h
+@@ -41,2 +41,3 @@ public:
+ 	static constexpr int MaximumTextLength = 1000;
++	static constexpr int MaximumNameLength = 60;
+ 
+diff --git a/plugins/filetransfer/FileTransferController.cpp b/plugins/filetransfer/FileTransferController.cpp
+--- a/plugins/filetransfer/FileTransferController.cpp
++++ b/plugins/filetransfer/FileTransferController.cpp
+@@ -3,2 +3,3 @@
+ 
++#include <QDirIterator>
+ #include <QFileInfo>
+@@ -43,2 +44,3 @@ void FileTransferController::setFiles(const QStringList& files)
+ 	m_currentFileIndex = 0;
++	m_relativeFileNames.removeIf([this](QHash<QString, QString>::iterator it) { return m_files.contains(it.key()) == false; });
+ 	Q_EMIT filesChanged();
+@@ -48,2 +50,44 @@ void FileTransferController::setFiles(const QStringList& files)
+ 
++bool FileTransferController::addFolder(const QString& path)
++{
++	const QDir folder(path);
++	const auto folderName = folder.dirName();
++
++	auto files = m_files;
++	QHash<QString, QString> relativeFileNames;
++
++	QDirIterator it(path, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
++	while (it.hasNext())
++	{
++		const auto file = it.next();
++		const auto name = it.fileName();
++		// skip lock files of Office documents and files created by Windows Explorer
++		if (name.startsWith(QStringLiteral("~$")) || name.compare(QStringLiteral("desktop.ini"), Qt::CaseInsensitive) == 0 ||
++			name.compare(QStringLiteral("Thumbs.db"), Qt::CaseInsensitive) == 0)
++		{
++			continue;
++		}
++
++		const auto relativeFileName = folder.relativeFilePath(file);
++		relativeFileNames[file] = folderName.isEmpty() ? relativeFileName : folderName + QLatin1Char('/') + relativeFileName;
++		if (m_relativeFileNames.contains(file) == false)
++		{
++			files.removeAll(file);
++			files.append(file);
++		}
++	}
++
++	if (relativeFileNames.isEmpty())
++	{
++		return false;
++	}
++
++	m_relativeFileNames.insert(relativeFileNames);
++	setFiles(files);
++
++	return true;
++}
++
++
++
+ void FileTransferController::setInterfaces(const ComputerControlInterfaceList& interfaces)
+@@ -198,3 +242,3 @@ bool FileTransferController::openFile()
+ 
+-	m_plugin->sendStartMessage(m_currentTransferId, QFileInfo(m_files.value(m_currentFileIndex)).fileName(),
++	m_plugin->sendStartMessage(m_currentTransferId, currentTargetFileName(),
+ 							   m_flags.testFlag(OverwriteExistingFiles), m_interfaces,
+@@ -238,3 +282,3 @@ void FileTransferController::finishFile()
+ 
+-		m_plugin->sendFinishMessage(m_currentTransferId, QFileInfo(m_files.value(m_currentFileIndex)).fileName(),
++		m_plugin->sendFinishMessage(m_currentTransferId, currentTargetFileName(),
+ 									m_flags.testFlag(OpenFilesInApplication), m_interfaces);
+@@ -262,2 +306,11 @@ void FileTransferController::updateProgress()
+ 
++// name of the file relative to the destination directory
++QString FileTransferController::currentTargetFileName() const
++{
++	const auto file = m_files.value(m_currentFileIndex);
++	return m_relativeFileNames.value(file, QFileInfo(file).fileName());
++}
++
++
++
+ bool FileTransferController::allQueuesEmpty()
+diff --git a/plugins/filetransfer/FileTransferController.h b/plugins/filetransfer/FileTransferController.h
+--- a/plugins/filetransfer/FileTransferController.h
++++ b/plugins/filetransfer/FileTransferController.h
+@@ -39,2 +39,9 @@ public:
+ 
++	// adds all files of a folder and keeps its structure; returns false if there are no files in it
++	bool addFolder(const QString& path);
++	bool hasFolders() const
++	{
++		return m_relativeFileNames.isEmpty() == false;
++	}
++
+ 	int currentFileIndex() const;
+@@ -68,2 +75,4 @@ private:
+ 
++	QString currentTargetFileName() const;
++
+ 	static constexpr int ProcessInterval = 25;
+@@ -76,2 +85,3 @@ private:
+ 	QStringList m_files;
++	QHash<QString, QString> m_relativeFileNames;
+ 	Flags m_flags;
+diff --git a/plugins/filetransfer/FileTransferDialog.cpp b/plugins/filetransfer/FileTransferDialog.cpp
+--- a/plugins/filetransfer/FileTransferDialog.cpp
++++ b/plugins/filetransfer/FileTransferDialog.cpp
+@@ -39,3 +39,3 @@ QSettings* createSettings(QObject* parent)
+ 
+-FileTransferDialog::FileTransferDialog(FileTransferController* controller, QWidget* parent) :
++FileTransferDialog::FileTransferDialog(FileTransferController* controller, const QString& sourceDirectory, QWidget* parent) :
+ 	QDialog(parent),
+@@ -43,3 +43,4 @@ FileTransferDialog::FileTransferDialog(FileTransferController* controller, QWidg
+ 	m_controller(controller),
+-	m_listModel(new FileTransferListModel(m_controller, this))
++	m_listModel(new FileTransferListModel(m_controller, this)),
++	m_sourceDirectory(sourceDirectory)
+ {
+@@ -67,2 +68,4 @@ FileTransferDialog::FileTransferDialog(FileTransferController* controller, QWidg
+ 	connect(ui->addFilesButton, &QPushButton::clicked, this, &FileTransferDialog::browse);
++	connect(ui->addFolderButton, &QPushButton::clicked, this, &FileTransferDialog::browseFolder);
++	connect(m_controller, &FileTransferController::filesChanged, this, &FileTransferDialog::updateControls);
+ 
+@@ -108,3 +111,4 @@ void FileTransferDialog::dropEvent(QDropEvent* event)
+ 	{
+-		if (QFileInfo(url.toLocalFile()).isFile())
++		const QFileInfo fileInfo(url.toLocalFile());
++		if (fileInfo.isFile())
+ 		{
+@@ -112,2 +116,6 @@ void FileTransferDialog::dropEvent(QDropEvent* event)
+ 		}
++		else if (fileInfo.isDir())
++		{
++			addFolder(url.toLocalFile());
++		}
+ 	}
+@@ -122,2 +130,8 @@ void FileTransferDialog::accept()
+ {
++	if (m_controller->files().size() > LargeFileCount &&
++		QMessageBox::question(this, windowTitle(), tr("Do you really want to send %1 files?").arg(m_controller->files().size())) != QMessageBox::Yes)
++	{
++		return;
++	}
++
+ 	saveSettings();
+@@ -129,3 +143,4 @@ void FileTransferDialog::accept()
+ 	case OpenFile:
+-		flags |= FileTransferController::OpenFilesInApplication;
++		// do not open all files of a folder at once
++		flags |= m_controller->hasFolders() ? FileTransferController::OpenTransferFolder : FileTransferController::OpenFilesInApplication;
+ 		break;
+@@ -148,2 +163,3 @@ void FileTransferDialog::accept()
+ 	ui->addFilesButton->setDisabled(true);
++	ui->addFolderButton->setDisabled(true);
+ 	ui->buttonBox->setStandardButtons(QDialogButtonBox::Cancel);
+@@ -190,5 +206,30 @@ void FileTransferDialog::browse()
+ {
+-	const auto files = m_controller->files();
+-	addFiles(QFileDialog::getOpenFileNames(this, tr("Select files"),
+-										   files.isEmpty() ? QString() : QFileInfo(files.constFirst()).absolutePath()));
++	const auto files = QFileDialog::getOpenFileNames(this, tr("Select files"), m_sourceDirectory);
++	if (files.isEmpty() == false)
++	{
++		m_sourceDirectory = QFileInfo(files.constFirst()).absolutePath();
++		addFiles(files);
++	}
++}
++
++
++
++void FileTransferDialog::browseFolder()
++{
++	const auto folder = QFileDialog::getExistingDirectory(this, tr("Select a folder"), m_sourceDirectory);
++	if (folder.isEmpty() == false)
++	{
++		m_sourceDirectory = QFileInfo(folder).absolutePath();
++		addFolder(folder);
++	}
++}
++
++
++
++void FileTransferDialog::addFolder(const QString& path)
++{
++	if (m_controller->isRunning() == false && m_controller->addFolder(path) == false)
++	{
++		QMessageBox::information(this, windowTitle(), tr("There are no files in this folder."));
++	}
+ }
+@@ -214,4 +255,3 @@ void FileTransferDialog::updateControls()
+ 	const auto other = ui->destination->currentData().toString() == otherFolder();
+-	ui->otherDestination->setVisible(other);
+-	if (other)
++	if (other && ui->otherDestination->isHidden())
+ 	{
+@@ -219,2 +259,8 @@ void FileTransferDialog::updateControls()
+ 	}
++	ui->otherDestination->setVisible(other);
++
++	if (auto sendButton = ui->buttonBox->button(QDialogButtonBox::Ok))
++	{
++		sendButton->setEnabled(m_controller->files().isEmpty() == false);
++	}
+ }
+diff --git a/plugins/filetransfer/FileTransferDialog.h b/plugins/filetransfer/FileTransferDialog.h
+--- a/plugins/filetransfer/FileTransferDialog.h
++++ b/plugins/filetransfer/FileTransferDialog.h
+@@ -18,5 +18,10 @@ class FileTransferDialog : public QDialog
+ public:
+-	FileTransferDialog(FileTransferController* controller, QWidget* parent);
++	FileTransferDialog(FileTransferController* controller, const QString& sourceDirectory, QWidget* parent);
+ 	~FileTransferDialog() override;
+ 
++	const QString& sourceDirectory() const
++	{
++		return m_sourceDirectory;
++	}
++
+ protected:
+@@ -31,2 +36,4 @@ private:
+ 	void browse();
++	void browseFolder();
++	void addFolder(const QString& path);
+ 	void addFiles(const QStringList& files);
+@@ -40,2 +47,3 @@ private:
+ 	static constexpr int AutoCloseDelay = 1500;
++	static constexpr int LargeFileCount = 200;
+ 
+@@ -45,2 +53,3 @@ private:
+ 	FileTransferListModel* m_listModel;
++	QString m_sourceDirectory;
+ 	bool m_failed{false};
+diff --git a/plugins/filetransfer/FileTransferDialog.ui b/plugins/filetransfer/FileTransferDialog.ui
+--- a/plugins/filetransfer/FileTransferDialog.ui
++++ b/plugins/filetransfer/FileTransferDialog.ui
+@@ -41,3 +41,3 @@
+        <property name="text">
+-        <string>Files (you can also drag files here)</string>
++        <string>Files (you can also drag files and folders here)</string>
+        </property>
+@@ -62,2 +62,12 @@
+      </item>
++     <item>
++      <widget class="QPushButton" name="addFolderButton">
++       <property name="text">
++        <string>Add folder...</string>
++       </property>
++       <property name="autoDefault">
++        <bool>false</bool>
++       </property>
++      </widget>
++     </item>
+     </layout>
+diff --git a/plugins/filetransfer/FileTransferPlugin.cpp b/plugins/filetransfer/FileTransferPlugin.cpp
+--- a/plugins/filetransfer/FileTransferPlugin.cpp
++++ b/plugins/filetransfer/FileTransferPlugin.cpp
+@@ -247,17 +247,12 @@ bool FileTransferPlugin::startFeature(VeyonMasterInterface& master, const Featur
+ 		}
+-		const auto files = QFileDialog::getOpenFileNames(master.mainWindow(),
+-														 tr("Select one or more files to transfer"),
+-														 m_lastFileTransferSourceDirectory);
+-
+-		if (files.isEmpty() == false)
++		// files and folders are selected in the dialog
++		if (controlFeature(feature.uid(), Operation::Initialize,
++						   {{argToString(Argument::Files), QStringList{}}}, computerControlInterfaces))
+ 		{
+-			config.setLastFileTransferSourceDirectory(QFileInfo(files.first()).absolutePath());
+-
+-			if (controlFeature(feature.uid(), Operation::Initialize,
+-							   {{argToString(Argument::Files), files}}, computerControlInterfaces))
+-			{
+-				auto dialog = new FileTransferDialog(m_fileTransferController, master.mainWindow());
+-				connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
+-				dialog->open();
+-			}
++			auto dialog = new FileTransferDialog(m_fileTransferController, m_lastFileTransferSourceDirectory, master.mainWindow());
++			connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
++			connect(dialog, &QDialog::finished, &master, [dialog, &master]() {
++				FileTransferUserConfiguration(master.userConfigurationObject()).setLastFileTransferSourceDirectory(dialog->sourceDirectory());
++			});
++			dialog->open();
+ 		}
+@@ -674,2 +669,6 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 			}
++			m_currentDestinationDirectory = destDir;
++
++			// files of transferred folders
++			QDir().mkpath(QFileInfo(m_currentFileName).absolutePath());
+ 		}
+@@ -752,3 +751,3 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 	case FeatureCommand::OpenTransferFolder:
+-		QDesktopServices::openUrl(QUrl::fromLocalFile(m_currentFileName.isEmpty() ? destinationDirectory() : QFileInfo(m_currentFileName).absolutePath()));
++		QDesktopServices::openUrl(QUrl::fromLocalFile(m_currentDestinationDirectory.isEmpty() ? destinationDirectory() : m_currentDestinationDirectory));
+ 		return true;
+@@ -885,4 +884,5 @@ bool FileTransferPlugin::controlDistributeFilesFeature(Operation operation, cons
+ 	{
++		// in Veyon Master, files are added later in the dialog
+ 		auto files = arguments.value(argToString(Argument::Files)).toStringList();
+-		if (files.isEmpty())
++		if (files.isEmpty() && VeyonCore::component() != VeyonCore::Component::Master)
+ 		{
+diff --git a/plugins/filetransfer/FileTransferPlugin.h b/plugins/filetransfer/FileTransferPlugin.h
+--- a/plugins/filetransfer/FileTransferPlugin.h
++++ b/plugins/filetransfer/FileTransferPlugin.h
+@@ -174,2 +174,3 @@ private:
+ 	QString m_currentFileName{};
++	QString m_currentDestinationDirectory{};
+ 	QUuid m_currentTransferId{};
+diff --git a/plugins/internetaccess/CMakeLists.txt b/plugins/internetaccess/CMakeLists.txt
+--- a/plugins/internetaccess/CMakeLists.txt
++++ b/plugins/internetaccess/CMakeLists.txt
+@@ -8,3 +8,6 @@ build_veyon_plugin(internetaccess
+ 	InternetAccessFeaturePlugin.cpp
+-	InternetAccessFeaturePlugin.h)
++	InternetAccessFeaturePlugin.h
++	BlockedPage.cpp
++	BlockedPage.h
++	internetaccess.qrc)
+ 
+diff --git a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+--- a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
++++ b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+@@ -228,2 +228,10 @@ void InternetAccessFeaturePlugin::initServer()
+ 	m_enforceTimer.start(EnforceInterval);
++
++	for (const auto& restriction : std::as_const(m_restrictions))
++	{
++		if (restriction.type == Type::Internet)
++		{
++			m_blockedPage.setBlocked(restriction.active, false);
++		}
++	}
+ }
+@@ -297,2 +305,7 @@ void InternetAccessFeaturePlugin::apply(Restriction& restriction, bool block)
+ 
++	if (restriction.type == Type::Internet && VeyonCore::component() == VeyonCore::Component::Server)
++	{
++		m_blockedPage.setBlocked(restriction.active, true);
++	}
++
+ 	StateStore store;
+diff --git a/plugins/internetaccess/InternetAccessFeaturePlugin.h b/plugins/internetaccess/InternetAccessFeaturePlugin.h
+--- a/plugins/internetaccess/InternetAccessFeaturePlugin.h
++++ b/plugins/internetaccess/InternetAccessFeaturePlugin.h
+@@ -6,2 +6,3 @@
+ 
++#include "BlockedPage.h"
+ #include "FeatureProviderInterface.h"
+@@ -118,2 +119,3 @@ private:
+ 	QTimer m_enforceTimer;
++	BlockedPage m_blockedPage;
+ };
+diff --git a/plugins/studentregister/StudentRegisterFeaturePlugin.cpp b/plugins/studentregister/StudentRegisterFeaturePlugin.cpp
+--- a/plugins/studentregister/StudentRegisterFeaturePlugin.cpp
++++ b/plugins/studentregister/StudentRegisterFeaturePlugin.cpp
+@@ -72,3 +72,7 @@ StudentRegisterFeaturePlugin::StudentRegisterFeaturePlugin(QObject* parent) :
+ 						  Feature::Uid("0c6f1a0e-2f6d-4c1c-8a53-7e2b9d4f6a18"), m_registerFeature.uid(),
+-						  tr("Ask students for their names"), {}, {}),
++						  tr("Open register (ask for names)"), {}, {}),
++	m_closeRegisterFeature(QStringLiteral("CloseStudentRegister"),
++						   Feature::Flag::Action | Feature::Flag::Master,
++						   Feature::Uid("3e7b9d15-64a2-4c08-b7f1-8d2e5a0c6f94"), m_registerFeature.uid(),
++						   tr("Close register (keep names)"), {}, {}),
+ 	m_signOutFeature(QStringLiteral("SignOutStudents"),
+@@ -81,3 +85,3 @@ StudentRegisterFeaturePlugin::StudentRegisterFeaturePlugin(QObject* parent) :
+ 							tr("Save attendance list..."), {}, {}),
+-	m_features({m_registerFeature, m_requestNamesFeature, m_signOutFeature, m_saveAttendanceFeature})
++	m_features({m_registerFeature, m_requestNamesFeature, m_closeRegisterFeature, m_signOutFeature, m_saveAttendanceFeature})
+ {
+@@ -124,2 +128,8 @@ bool StudentRegisterFeaturePlugin::controlFeature(Feature::Uid featureUid, Opera
+ 
++	if (operation == Operation::Start && featureUid == m_closeRegisterFeature.uid())
++	{
++		sendFeatureMessage(FeatureMessage{m_registerFeature.uid(), Command::CloseRegister}, controlInterfaces);
++		return true;
++	}
++
+ 	if (operation == Operation::Start)
+@@ -187,2 +197,8 @@ bool StudentRegisterFeaturePlugin::handleFeatureMessage(VeyonServerInterface& se
+ 
++	case Command::CloseRegister:
++		// computers without a name keep showing the computer name
++		workerManager.discardPendingSessionWorkerMessages(m_registerFeature.uid());
++		workerManager.stopWorker(m_registerFeature.uid());
++		return true;
++
+ 	case Command::SignOut:
+diff --git a/plugins/studentregister/StudentRegisterFeaturePlugin.h b/plugins/studentregister/StudentRegisterFeaturePlugin.h
+--- a/plugins/studentregister/StudentRegisterFeaturePlugin.h
++++ b/plugins/studentregister/StudentRegisterFeaturePlugin.h
+@@ -100,3 +100,4 @@ private:
+ 		SignOut,
+-		NameChanged
++		NameChanged,
++		CloseRegister
+ 	};
+@@ -116,2 +117,3 @@ private:
+ 	const Feature m_requestNamesFeature;
++	const Feature m_closeRegisterFeature;
+ 	const Feature m_signOutFeature;
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -2,7 +2,14 @@
+ 
++#include <array>
++
+ #include <QDateTime>
++#include <QProcess>
+ #include <QRegularExpression>
+ #include <QSettings>
++#include <QThread>
+ 
+ #include "BrowserPolicy.h"
++#include "PlatformCoreFunctions.h"
++#include "PlatformUserFunctions.h"
++#include "VeyonCore.h"
+ 
+@@ -11,3 +18,2 @@
+ #include <windows.h>
+-#include <userenv.h>
+ #endif
+@@ -18,2 +24,5 @@ constexpr int MaximumWebsites = 900;
+ 
++// page which is shown while the Internet is blocked
++const auto blockedPage = QStringLiteral("file:///C:/ProgramData/VeyonPages/*");
++
+ struct Browser
+@@ -23,2 +32,3 @@ struct Browser
+ 	QString newTabPage;
++	QString executable;
+ };
+@@ -28,4 +38,4 @@ const QList<Browser>& browsers()
+ 	static const QList<Browser> list{
+-		{QStringLiteral("Edge"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Edge\\"), QStringLiteral("edge://newtab")},
+-		{QStringLiteral("Chrome"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Google\\Chrome\\"), QStringLiteral("chrome://newtab")},
++		{QStringLiteral("Edge"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Edge\\"), QStringLiteral("edge://newtab"), QStringLiteral("msedge.exe")},
++		{QStringLiteral("Chrome"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Google\\Chrome\\"), QStringLiteral("chrome://newtab"), QStringLiteral("chrome.exe")},
+ 	};
+@@ -95,2 +105,72 @@ bool writePolicy(const Browser& browser, const QString& policy, const QStringLis
+ }
++
++// returns the program files of all browsers with visible windows
++QStringList openBrowsers()
++{
++	QStringList programs;
++	EnumWindows([](HWND window, LPARAM param) -> BOOL {
++		if (IsWindowVisible(window) == FALSE || GetWindowTextLengthW(window) == 0)
++		{
++			return TRUE;
++		}
++
++		DWORD processId = 0;
++		GetWindowThreadProcessId(window, &processId);
++		const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
++		if (process)
++		{
++			std::array<wchar_t, 1024> path{};
++			auto size = DWORD(path.size());
++			if (QueryFullProcessImageNameW(process, 0, path.data(), &size))
++			{
++				const auto program = QString::fromWCharArray(path.data(), int(size));
++				auto& list = *reinterpret_cast<QStringList*>(param);
++				for (const auto& browser : browsers())
++				{
++					if (program.endsWith(QLatin1Char('\\') + browser.executable, Qt::CaseInsensitive) && list.contains(program) == false)
++					{
++						list.append(program);
++					}
++				}
++			}
++			CloseHandle(process);
++		}
++		return TRUE;
++	}, reinterpret_cast<LPARAM>(&programs));
++	return programs;
++}
++
++// browsers read their policies at startup only, so close them and open them again with the same tabs
++void restartBrowsers()
++{
++	const auto programs = openBrowsers();
++
++	const auto closeBrowsers = [](const QStringList& options) {
++		for (const auto& browser : browsers())
++		{
++			QProcess process;
++			process.start(QStringLiteral("taskkill"), options + QStringList{QStringLiteral("/IM"), browser.executable});
++			process.waitForFinished(5000);
++		}
++	};
++
++	if (programs.isEmpty() == false)
++	{
++		// let them save their state first
++		closeBrowsers({});
++		QThread::msleep(1500);
++	}
++	closeBrowsers({QStringLiteral("/F")});
++
++	auto& platform = VeyonCore::platform();
++	const auto user = platform.userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
++	for (const auto& program : programs)
++	{
++		if (platform.coreFunctions().runProgramAsUser(program, {QStringLiteral("--restore-last-session")}, user,
++													  platform.coreFunctions().activeDesktopName()) == false)
++		{
++			vWarning() << "could not restart" << program;
++		}
++	}
++}
+ #endif
+@@ -178,3 +258,3 @@ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+ 			blocked = QStringList{QStringLiteral("*")};
+-			allowed = websites + QStringList{browser.newTabPage};
++			allowed = websites + QStringList{browser.newTabPage, blockedPage};
+ 			break;
+@@ -209,4 +289,3 @@ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+ 
+-	// makes running browsers load their policies again
+-	RefreshPolicyEx(TRUE, RP_FORCE);
++	restartBrowsers();
+ 
+diff --git a/plugins/webcontrol/CMakeLists.txt b/plugins/webcontrol/CMakeLists.txt
+--- a/plugins/webcontrol/CMakeLists.txt
++++ b/plugins/webcontrol/CMakeLists.txt
+@@ -11,5 +11 @@ build_veyon_plugin(webcontrol
+ 	WebsiteListDialog.h)
+-
+-if(VEYON_BUILD_WINDOWS)
+-	target_link_libraries(webcontrol PRIVATE -luserenv)
+-endif()
