@@ -1,0 +1,946 @@
+diff --git a/configurator/CMakeLists.txt b/configurator/CMakeLists.txt
+--- a/configurator/CMakeLists.txt
++++ b/configurator/CMakeLists.txt
+@@ -28,2 +28,4 @@ build_veyon_application(veyon-configurator
+ 	src/MasterConfigurationPage.ui
++	src/RoomSetupDialog.cpp
++	src/RoomSetupDialog.h
+ 	src/ServiceConfigurationPage.cpp
+diff --git a/configurator/src/MainWindow.cpp b/configurator/src/MainWindow.cpp
+--- a/configurator/src/MainWindow.cpp
++++ b/configurator/src/MainWindow.cpp
+@@ -25,2 +25,3 @@
+ #include "PluginManager.h"
++#include "RoomSetupDialog.h"
+ #include "SetupPage.h"
+@@ -338,2 +339,3 @@ void MainWindow::addSetupPage()
+ 	connect(page, &SetupPage::pageRequested, this, &MainWindow::openPage);
++	connect(page, &SetupPage::roomSetupRequested, this, &MainWindow::setupRoom);
+ 	connect(page, &SetupPage::allSettingsRequested, this, [this]() {
+@@ -363,2 +365,17 @@ void MainWindow::addSetupPage()
+ 
++void MainWindow::setupRoom()
++{
++	RoomSetupDialog dialog(this);
++	if (dialog.exec() == QDialog::Accepted)
++	{
++		dialog.apply();
++		apply();
++		// shows the room and its computers in the other pages
++		reset(true);
++		QMessageBox::information(this, dialog.windowTitle(), tr("The room has been added. If Veyon Master is open, close it and open it again."));
++	}
++}
++
++
++
+ void MainWindow::openPage(const QString& className)
+diff --git a/configurator/src/MainWindow.h b/configurator/src/MainWindow.h
+--- a/configurator/src/MainWindow.h
++++ b/configurator/src/MainWindow.h
+@@ -26,2 +26,5 @@ protected:
+ 
++public:
++	void setupRoom();
++
+ private Q_SLOTS:
+diff --git a/configurator/src/SetupPage.cpp b/configurator/src/SetupPage.cpp
+--- a/configurator/src/SetupPage.cpp
++++ b/configurator/src/SetupPage.cpp
+@@ -16,2 +16,3 @@
+ #include "PlatformCoreFunctions.h"
++#include "RoomSetupDialog.h"
+ #include "SetupPage.h"
+@@ -29,2 +30,3 @@ SetupPage::SetupPage(QWidget* parent) :
+ 	m_computerName(new QLineEdit),
++	m_teacherName(new QLineEdit),
+ 	m_renameButton(new QPushButton(tr("Change name"))),
+@@ -42,3 +44,3 @@ SetupPage::SetupPage(QWidget* parent) :
+ 
+-	auto nameCard = addCard(tr("Name of this computer"), tr("For example 237-01. Windows has to be restarted afterwards."));
++	auto nameCard = addCard(tr("Name of this computer"), tr("For example 101-01. Windows has to be restarted afterwards."));
+ 	auto nameRow = new QHBoxLayout;
+@@ -64,7 +66,18 @@ SetupPage::SetupPage(QWidget* parent) :
+ 	auto roomsCard = addCard(tr("Rooms and computers"), tr("Only needed on the computer of the teacher."));
+-	auto roomsButton = new QPushButton(tr("Add rooms and computers..."));
++	auto roomSetupButton = new QPushButton(tr("Set up my room..."));
++	connect(roomSetupButton, &QPushButton::clicked, this, &SetupPage::roomSetupRequested);
++	auto roomsButton = new QPushButton(tr("Edit rooms and computers..."));
+ 	connect(roomsButton, &QPushButton::clicked, this, [this]() { Q_EMIT pageRequested(QStringLiteral("BuiltinDirectoryConfigurationPage")); });
+-	roomsCard->addWidget(roomsButton, 0, Qt::AlignLeft);
++	auto roomsRow = new QHBoxLayout;
++	roomsRow->addWidget(roomSetupButton);
++	roomsRow->addWidget(roomsButton);
++	roomsRow->addStretch();
++	roomsCard->addLayout(roomsRow);
+ 
+ 	auto masterCard = addCard(tr("Veyon Master"), {});
++	auto teacherRow = new QHBoxLayout;
++	teacherRow->addWidget(new QLabel(tr("Your name in the chat:")));
++	m_teacherName->setMaxLength(60);
++	teacherRow->addWidget(m_teacherName, 1);
++	masterCard->addLayout(teacherRow);
+ 	masterCard->addWidget(m_openRoom);
+@@ -129,2 +142,3 @@ void SetupPage::resetWidgets()
+ 	m_windowsLogin->setChecked(m_keyFile->isChecked() == false);
++	m_teacherName->setText(RoomSetupDialog::teacherName());
+ 	m_openRoom->setChecked(config.autoSelectCurrentLocation());
+@@ -144,2 +158,3 @@ void SetupPage::connectWidgetsToProperties()
+ 	});
++	connect(m_teacherName, &QLineEdit::textEdited, this, [](const QString& name) { RoomSetupDialog::setTeacherName(name); });
+ 	connect(m_openRoom, &QCheckBox::toggled, this, [&config](bool on) { config.setAutoSelectCurrentLocation(on); });
+diff --git a/configurator/src/SetupPage.h b/configurator/src/SetupPage.h
+--- a/configurator/src/SetupPage.h
++++ b/configurator/src/SetupPage.h
+@@ -31,2 +31,3 @@ Q_SIGNALS:
+ 	void allSettingsRequested();
++	void roomSetupRequested();
+ 
+@@ -40,2 +41,3 @@ private:
+ 	QLineEdit* m_computerName;
++	QLineEdit* m_teacherName;
+ 	QPushButton* m_renameButton;
+diff --git a/configurator/src/main.cpp b/configurator/src/main.cpp
+--- a/configurator/src/main.cpp
++++ b/configurator/src/main.cpp
+@@ -4,3 +4,5 @@
+ #include <QApplication>
++#include <QFileInfo>
+ #include <QMessageBox>
++#include <QTimer>
+ 
+@@ -9,2 +11,3 @@
+ #include "PlatformCoreFunctions.h"
++#include "RoomSetupDialog.h"
+ #include "VeyonConfiguration.h"
+@@ -54,2 +57,9 @@ int main(int argc, char** argv)
+ 
++	// computers of students do not have Veyon Master and do not need any rooms
++	const auto hasMaster = QFileInfo::exists(QCoreApplication::applicationDirPath() + QStringLiteral("/veyon-master.exe"));
++	if (app.arguments().contains(QStringLiteral("-setup-room")) || (hasMaster && RoomSetupDialog::hasRooms() == false))
++	{
++		QTimer::singleShot(0, mainWindow, &MainWindow::setupRoom);
++	}
++
+ 	return core.exec();
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -2,3 +2,3 @@
+ 
+-Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are at the top.
++Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at the top.
+ 
+@@ -6,2 +6,9 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ 
++**New**
++- **Set up my room**: enter your name, the room and the number of computers. Veyon adds all of them to the list. It opens by itself after the installation.
++- **Check for updates** in *About Veyon*.
++- **Apps and websites**: a window with all saved apps and websites. Select some of them and send them to the students.
++- *Open website* can use a private window of Edge (InPrivate). It is remembered for saved websites.
++- Right click > **Sort by**: computer number, user name, last name, turned on first or asking for help first.
++
+ **Better**
+@@ -11,2 +18,3 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ - The list *Locations & computers* stays closed until you open it.
++- *Esc* leaves the full screen when you view or control a computer. In a window it is sent to the computer.
+ 
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -94,2 +94,3 @@ const QHash<QString, FeaturePicture>& featurePictures()
+ 		{QStringLiteral("EndExam"), {Picture::Exam, Badge::Stop}},
++		{QStringLiteral("AppsAndWebsites"), {Picture::Apps, Badge::ArrowRight}},
+ 		{QStringLiteral("StartApp"), {Picture::Apps, Badge::Play}},
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -9,2 +9,3 @@
+ #include "FeatureManager.h"
++#include "HelpRequest.h"
+ #include "PlatformSessionFunctions.h"
+@@ -34,2 +35,8 @@ ComputerControlListModel::ComputerControlListModel(VeyonMaster* masterCore, QObj
+ 
++	// the setting of Veyon Configurator is used until the teacher chooses something else
++	const auto configuredSortBy = sortOrder() == SortOrder::UserName ? SortBy::UserName :
++								  sortOrder() == SortOrder::LastPartOfUserName ? SortBy::LastName : SortBy::ComputerName;
++	const auto sortBy = m_master->userConfigurationObject()->value(QStringLiteral("SortBy"), QStringLiteral("UI"), int(configuredSortBy)).toInt();
++	m_sortBy = sortBy >= 0 && sortBy <= int(SortBy::HelpRequest) ? SortBy(sortBy) : SortBy::ComputerName;
++
+ 	connect(&m_master->computerManager(), &ComputerManager::computerSelectionReset,
+@@ -520,33 +527,54 @@ QString ComputerControlListModel::computerDisplayRole(const ComputerControlInter
+ 
++// text for sorting, computers of the second group are always at the end
+ QString ComputerControlListModel::computerSortRole(const ComputerControlInterface::Pointer& controlInterface) const
+ {
+-	switch (sortOrder())
+-	{
+-	case SortOrder::ComputerAndUserName:
+-		return controlInterface->computer().location() + controlInterface->computerName() +
+-			controlInterface->computer().hostName() + controlInterface->userLoginName();
++	const auto computer = controlInterface->computer().location() + QLatin1Char(' ') + controlInterface->computerName() +
++						  QLatin1Char(' ') + controlInterface->computer().hostName();
++	const auto sortKey = [&computer](bool firstGroup, const QString& text) {
++		return (firstGroup ? QStringLiteral("a ") : QStringLiteral("b ")) + text + QLatin1Char(' ') + computer;
++	};
+ 
+-	case SortOrder::ComputerName:
+-		return controlInterface->computer().location() + controlInterface->computerName() +
+-			controlInterface->computer().hostName();
++	switch (m_sortBy)
++	{
++	case SortBy::ComputerName:
++		break;
+ 
+-	case SortOrder::UserName:
+-		if (controlInterface->userFullName().isEmpty() == false)
++	case SortBy::UserName:
++	case SortBy::LastName:
++	{
++		// the name in the student register is shown instead of the one of the user
++		auto name = StudentName::get(controlInterface);
++		if (name.isEmpty())
+ 		{
+-			return controlInterface->userFullName();
++			name = controlInterface->userFullName();
+ 		}
+-
+-		return controlInterface->userLoginName();
+-
+-	case SortOrder::LastPartOfUserName:
+-		const QStringList parts = controlInterface->userFullName().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+-		if (parts.isEmpty() == false)
++		if (name.isEmpty())
++		{
++			name = VeyonCore::stripDomain(controlInterface->userLoginName());
++		}
++		name = name.simplified();
++		if (m_sortBy == SortBy::LastName)
+ 		{
+-			return parts.constLast();
++			name = name.section(QLatin1Char(' '), -1) + QLatin1Char(' ') + name;
+ 		}
++		return sortKey(name.trimmed().isEmpty() == false, name);
++	}
++
++	case SortBy::PoweredOn:
++		return sortKey(controlInterface->state() == ComputerControlInterface::State::Connected, {});
+ 
+-		return controlInterface->userLoginName();
++	case SortBy::HelpRequest:
++		return sortKey(HelpRequest::isActive(controlInterface), {});
+ 	}
+ 
+-	return {};
++	return computer;
++}
++
++
++
++void ComputerControlListModel::setSortBy(SortBy sortBy)
++{
++	m_sortBy = sortBy;
++	m_master->userConfigurationObject()->setValue(QStringLiteral("SortBy"), int(sortBy), QStringLiteral("UI"));
++	m_master->userConfigurationObject()->flushStore();
+ }
+diff --git a/master/src/ComputerControlListModel.h b/master/src/ComputerControlListModel.h
+--- a/master/src/ComputerControlListModel.h
++++ b/master/src/ComputerControlListModel.h
+@@ -23,2 +23,18 @@ public:
+ 
++	enum class SortBy {
++		ComputerName,
++		UserName,
++		LastName,
++		PoweredOn,
++		HelpRequest
++	};
++	Q_ENUM(SortBy)
++
++	SortBy sortBy() const
++	{
++		return m_sortBy;
++	}
++
++	void setSortBy(SortBy sortBy);
++
+ 	void updateComputerScreenSize();
+@@ -80,2 +96,3 @@ private:
+ 	QSize m_computerScreenSize{};
++	SortBy m_sortBy{SortBy::ComputerName};
+ 
+diff --git a/master/src/ComputerMonitoringModel.cpp b/master/src/ComputerMonitoringModel.cpp
+--- a/master/src/ComputerMonitoringModel.cpp
++++ b/master/src/ComputerMonitoringModel.cpp
+@@ -18,2 +18,6 @@ ComputerMonitoringModel::ComputerMonitoringModel(QObject* parent) :
+ 
++	// 2 is less than 10
++	m_collator.setNumericMode(true);
++	m_collator.setCaseSensitivity(Qt::CaseInsensitive);
++
+ 	setFilterCaseSensitivity(Qt::CaseInsensitive);
+@@ -108 +112,8 @@ bool ComputerMonitoringModel::filterAcceptsRow(int sourceRow, const QModelIndex&
+ }
++
++
++
++bool ComputerMonitoringModel::lessThan(const QModelIndex& left, const QModelIndex& right) const
++{
++	return m_collator.compare(left.data(sortRole()).toString(), right.data(sortRole()).toString()) < 0;
++}
+diff --git a/master/src/ComputerMonitoringModel.h b/master/src/ComputerMonitoringModel.h
+--- a/master/src/ComputerMonitoringModel.h
++++ b/master/src/ComputerMonitoringModel.h
+@@ -7,2 +7,3 @@
+ 
++#include <QCollator>
+ #include <QSet>
+@@ -51,4 +52,6 @@ protected:
+ 	bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
++	bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
+ 
+ private:
++	QCollator m_collator;
+ 	int m_stateRole{-1};
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -3,2 +3,3 @@
+ 
++#include <QActionGroup>
+ #include <QApplication>
+@@ -250,2 +251,35 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 	}
++
++	addSortMenu();
++}
++
++
++
++void ComputerMonitoringWidget::addSortMenu()
++{
++	using SortBy = ComputerControlListModel::SortBy;
++
++	auto& model = master()->computerControlListModel();
++
++	m_featureMenu->addSeparator();
++	auto menu = m_featureMenu->addMenu(tr("Sort by"));
++	auto group = new QActionGroup(menu);
++	for (const auto& [sortBy, title] : {std::pair{SortBy::ComputerName, tr("Computer number")},
++										std::pair{SortBy::UserName, tr("User name")},
++										std::pair{SortBy::LastName, tr("Last name")},
++										std::pair{SortBy::PoweredOn, tr("Turned on first")},
++										std::pair{SortBy::HelpRequest, tr("Asking for help first")}})
++	{
++		const auto action = menu->addAction(title, this, [this, &model, sortBy = sortBy]() {
++			model.setSortBy(sortBy);
++			dataModel()->invalidate();
++			if (useCustomComputerPositions())
++			{
++				alignComputers();
++			}
++		});
++		action->setCheckable(true);
++		action->setChecked(model.sortBy() == sortBy);
++		group->addAction(action);
++	}
+ }
+diff --git a/master/src/ComputerMonitoringWidget.h b/master/src/ComputerMonitoringWidget.h
+--- a/master/src/ComputerMonitoringWidget.h
++++ b/master/src/ComputerMonitoringWidget.h
+@@ -51,2 +51,3 @@ private:
+ 	void populateFeatureMenu(const ComputerControlInterfaceList& computerControlInterfaces);
++	void addSortMenu();
+ 	void addFeatureToMenu(QMenu* menu, const Feature& feature, const ComputerControlInterfaceList& computerControlInterfaces);
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -10,4 +10,6 @@
+ #include <QKeyEvent>
++#include <QDialogButtonBox>
+ #include <QMenu>
+ #include <QMessageBox>
++#include <QPushButton>
+ #include <QSplitter>
+@@ -34,2 +36,3 @@
+ #include "ToolButton.h"
++#include "UpdateChecker.h"
+ #include "UserConfig.h"
+@@ -464,3 +467,17 @@ void MainWindow::showAboutDialog()
+ {
+-	AboutDialog(this).exec();
++	AboutDialog dialog(this);
++
++	const auto updateChecker = findChild<UpdateChecker*>();
++	const auto buttonBox = dialog.findChild<QDialogButtonBox*>();
++	if (updateChecker && buttonBox)
++	{
++		const auto button = buttonBox->addButton(tr("Check for updates"), QDialogButtonBox::ActionRole);
++		connect(button, &QPushButton::clicked, &dialog, [&dialog, updateChecker]() {
++			// the result is shown above the main window
++			dialog.accept();
++			updateChecker->checkNow();
++		});
++	}
++
++	dialog.exec();
+ }
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -132,3 +132,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		 {QStringLiteral("ClassChat"), studentChatCommand(), QStringLiteral("TextMessage"), {}, QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
+-		  QStringLiteral("OpenWebsite"), QStringLiteral("StartApp")}},
++		  QStringLiteral("AppsAndWebsites"), QStringLiteral("OpenWebsite"), QStringLiteral("StartApp")}},
+ 		{tr("Restrict"),
+@@ -206,3 +206,3 @@ QList<Ribbon::CommandMenu> Ribbon::commandMenus()
+ 		{QStringLiteral("MenuPrograms"), tr("Programs"), ThemeIcons::picture(Picture::Apps),
+-		 {QStringLiteral("OpenWebsite"), QStringLiteral("StartApp"), {}, QStringLiteral("ClosePrograms")}},
++		 {QStringLiteral("AppsAndWebsites"), {}, QStringLiteral("OpenWebsite"), QStringLiteral("StartApp"), {}, QStringLiteral("ClosePrograms")}},
+ 		{QStringLiteral("MenuChat"), tr("Messages"), ThemeIcons::picture(Picture::Callout),
+diff --git a/master/src/UpdateChecker.cpp b/master/src/UpdateChecker.cpp
+--- a/master/src/UpdateChecker.cpp
++++ b/master/src/UpdateChecker.cpp
+@@ -69,2 +69,5 @@ UpdateChecker::UpdateChecker(QWidget* mainWindow) :
+ 	connect(&m_update, &SoftwareUpdate::checked, this, [this](const SoftwareUpdate::Info& info, const QString& error) {
++		const auto tellResult = m_tellResult;
++		m_tellResult = false;
++
+ 		if (error.isEmpty() == false)
+@@ -73,2 +76,6 @@ UpdateChecker::UpdateChecker(QWidget* mainWindow) :
+ 			vInfo() << "could not check for updates:" << error;
++			if (tellResult)
++			{
++				QMessageBox::warning(m_mainWindow, tr("Update"), tr("Could not look for a new version. Check the Internet connection.\n\n%1").arg(error));
++			}
+ 		}
+@@ -78,2 +85,6 @@ UpdateChecker::UpdateChecker(QWidget* mainWindow) :
+ 		}
++		else if (tellResult)
++		{
++			QMessageBox::information(m_mainWindow, tr("Update"), tr("You have the newest version (%1).").arg(SoftwareUpdate::currentVersion().toString()));
++		}
+ 	});
+@@ -112,2 +123,10 @@ void UpdateChecker::start()
+ 
++void UpdateChecker::checkNow()
++{
++	m_tellResult = true;
++	m_update.check();
++}
++
++
++
+ void UpdateChecker::offer(const SoftwareUpdate::Info& info)
+diff --git a/master/src/UpdateChecker.h b/master/src/UpdateChecker.h
+--- a/master/src/UpdateChecker.h
++++ b/master/src/UpdateChecker.h
+@@ -20,2 +20,5 @@ public:
+ 
++	// also tells if there is nothing new
++	void checkNow();
++
+ private:
+@@ -33,2 +36,3 @@ private:
+ 	bool m_canceled{false};
++	bool m_tellResult{false};
+ };
+diff --git a/master/src/main.cpp b/master/src/main.cpp
+--- a/master/src/main.cpp
++++ b/master/src/main.cpp
+@@ -4,2 +4,4 @@
+ #include <QApplication>
++#include <QJsonArray>
++#include <QMessageBox>
+ #include <QSplashScreen>
+@@ -8,3 +10,5 @@
+ #include "MainWindow.h"
++#include "PlatformCoreFunctions.h"
+ #include "UpdateChecker.h"
++#include "VeyonConfiguration.h"
+ #include "VeyonMaster.h"
+@@ -45,4 +49,17 @@ int main(int argc, char** argv)
+ 
++	auto updateChecker = new UpdateChecker(masterCore.mainWindow());
+ #ifdef Q_OS_WIN
+-	(new UpdateChecker(masterCore.mainWindow()))->start();
++	updateChecker->start();
++
++	if (VeyonCore::config().value(QStringLiteral("NetworkObjects"), QStringLiteral("BuiltinDirectory"), QJsonArray{}).toJsonArray().isEmpty() &&
++		masterCore.allComputerControlInterfaces().isEmpty() &&
++		QMessageBox::question(masterCore.mainWindow(), MainWindow::tr("Welcome to Veyon"),
++							  MainWindow::tr("There are no computers in the list yet. Do you want to set up your room now?")) == QMessageBox::Yes)
++	{
++		VeyonCore::platform().coreFunctions().runProgramAsAdmin(QCoreApplication::applicationDirPath() + QStringLiteral("/veyon-configurator.exe"),
++																{QStringLiteral("-setup-room")});
++		return 0;
++	}
++#else
++	Q_UNUSED(updateChecker)
+ #endif
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -21,2 +21,3 @@
+ #include "StudentName.h"
++#include "VeyonConfiguration.h"
+ #include "VeyonMasterInterface.h"
+@@ -100,3 +101,8 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	m_teacherName->setToolTip(tr("Students see this name in the chat."));
++	// the name which has been entered in Veyon Configurator is used until it is changed here
+ 	m_teacherName->setText(m_master.userConfigurationObject()->value(teacherNameKey(), configurationGroup(), QString{}).toString());
++	if (m_teacherName->text().isEmpty())
++	{
++		m_teacherName->setText(VeyonCore::config().value(teacherNameKey(), QStringLiteral("Master"), QString{}).toString());
++	}
+ 
+diff --git a/plugins/desktopservices/CMakeLists.txt b/plugins/desktopservices/CMakeLists.txt
+--- a/plugins/desktopservices/CMakeLists.txt
++++ b/plugins/desktopservices/CMakeLists.txt
+@@ -9,2 +9,4 @@ build_veyon_plugin(desktopservices
+ 	DesktopServicesFeaturePlugin.cpp
++	LaunchDialog.cpp
++	LaunchDialog.h
+ 	StartAppDialog.cpp
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+@@ -6,4 +6,6 @@
+ #include <QDesktopServices>
++#include <QFileInfo>
+ #include <QKeyEvent>
+ #include <QMenu>
++#include <QProcess>
+ #include <QToolButton>
+@@ -15,2 +17,3 @@
+ #include "FeatureWorkerManager.h"
++#include "LaunchDialog.h"
+ #include "ObjectManager.h"
+@@ -42,3 +45,10 @@ DesktopServicesFeaturePlugin::DesktopServicesFeaturePlugin(QObject* parent) :
+ 						 QStringLiteral(":/desktopservices/internet-web-browser.png")),
+-	m_features({m_startAppFeature, m_openWebsiteFeature})
++	m_launchFeature(QStringLiteral("AppsAndWebsites"),
++					Feature::Flag::Action | Feature::Flag::Master,
++					Feature::Uid("c1a7e5f4-92d3-4b0e-8a6c-3f5d7e9b1c28"),
++					Feature::Uid(),
++					tr("Apps and websites"), {},
++					tr("Show all saved apps and websites and open them on the computers."),
++					QStringLiteral(":/desktopservices/preferences-desktop-launch-feedback.png")),
++	m_features({m_startAppFeature, m_openWebsiteFeature, m_launchFeature})
+ {
+@@ -112,2 +122,6 @@ bool DesktopServicesFeaturePlugin::startFeature(VeyonMasterInterface& master, co
+ 	}
++	else if (feature == m_launchFeature)
++	{
++		showLaunchDialog(master, computerControlInterfaces);
++	}
+ 	else if (m_predefinedAppsFeatures.contains(feature))
+@@ -255,5 +269,7 @@ void DesktopServicesFeaturePlugin::updateFeatures()
+ 
+-	m_features = FeatureList({m_startAppFeature, m_openWebsiteFeature}) +
++	m_features = FeatureList({m_startAppFeature, m_openWebsiteFeature, m_launchFeature}) +
+ 		m_predefinedAppsFeatures + m_predefinedWebsitesFeatures;
+ 
++	updateLaunchDialog();
++
+ 	auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
+@@ -277,2 +293,119 @@ void DesktopServicesFeaturePlugin::updateFeatures()
+ 
++void DesktopServicesFeaturePlugin::saveItem(DesktopServiceObject::Type type, const QString& name, const QString& path,
++											VeyonMasterInterface& master)
++{
++	DesktopServicesConfiguration userConfig(master.userConfigurationObject());
++
++	const auto isApplication = type == DesktopServiceObject::Type::Application;
++	ObjectManager<DesktopServiceObject> objectManager(isApplication ? userConfig.predefinedApplications() : userConfig.predefinedWebsites());
++	objectManager.add(DesktopServiceObject(type, name, path));
++	if (isApplication)
++	{
++		userConfig.setPredefinedApplications(objectManager.objects());
++	}
++	else
++	{
++		userConfig.setPredefinedWebsites(objectManager.objects());
++	}
++	userConfig.flushStore();
++
++	updateFeatures();
++}
++
++
++
++void DesktopServicesFeaturePlugin::showLaunchDialog(VeyonMasterInterface& master,
++													const ComputerControlInterfaceList& computerControlInterfaces)
++{
++	static const auto viewKey = QStringLiteral("LaunchDialogLargeIcons");
++	static const auto viewParentKey = QStringLiteral("UI");
++
++	m_launchComputers = computerControlInterfaces;
++	m_launchComputers.removeLocalHostInterfaces();
++	const auto target = m_launchComputers.size() == 1 ? m_launchComputers.first()->computer().displayName() :
++														tr("%1 computers").arg(m_launchComputers.size());
++
++	delete m_launchDialog;
++	m_launchDialog = new LaunchDialog(target, master.mainWindow());
++	m_launchDialog->setAttribute(Qt::WA_DeleteOnClose);
++	m_launchDialog->setView(master.userConfigurationObject()->value(viewKey, viewParentKey, false).toBool());
++
++	connect(m_launchDialog, &LaunchDialog::viewChanged, this, [&master](bool largeIcons) {
++		master.userConfigurationObject()->setValue(viewKey, largeIcons, viewParentKey);
++		master.userConfigurationObject()->flushStore();
++	});
++	connect(m_launchDialog, &LaunchDialog::addApplicationRequested, this, [this, &master]() {
++		StartAppDialog dialog(m_launchDialog);
++		dialog.setAddMode();
++		if (dialog.exec() == QDialog::Accepted)
++		{
++			saveItem(DesktopServiceObject::Type::Application, dialog.presetName(), dialog.apps(), master);
++		}
++	});
++	connect(m_launchDialog, &LaunchDialog::addWebsiteRequested, this, [this, &master]() {
++		OpenWebsiteDialog dialog(m_launchDialog);
++		dialog.setAddMode();
++		if (dialog.exec() == QDialog::Accepted)
++		{
++			saveItem(DesktopServiceObject::Type::Website, dialog.presetName(), dialog.website(), master);
++		}
++	});
++	connect(m_launchDialog, &LaunchDialog::sendRequested, this, [this, target](const QList<QUuid>& items) {
++		QStringList applications;
++		QStringList websites;
++		for (const auto& item : items)
++		{
++			const auto isWebsite = std::any_of(m_predefinedWebsitesFeatures.begin(), m_predefinedWebsitesFeatures.end(),
++											   [&item](const Feature& feature) { return feature.uid() == item; });
++			(isWebsite ? websites : applications) += predefinedServicePath(item).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
++		}
++		if (applications.isEmpty() == false)
++		{
++			controlFeature(m_startAppFeature.uid(), Operation::Start, {{argToString(Argument::Applications), applications}}, m_launchComputers);
++		}
++		if (websites.isEmpty() == false)
++		{
++			controlFeature(m_openWebsiteFeature.uid(), Operation::Start, {{argToString(Argument::WebsiteUrls), websites}}, m_launchComputers);
++		}
++		m_launchDialog->setStatus(tr("Sent to %1").arg(target));
++	});
++	connect(m_launchDialog, &LaunchDialog::removeRequested, this, [this](const QList<QUuid>& items) {
++		for (const auto& item : items)
++		{
++			if (removeItem(m_startAppFeature.uid(), item) == false)
++			{
++				removeItem(m_openWebsiteFeature.uid(), item);
++			}
++		}
++	});
++
++	updateLaunchDialog();
++	m_launchDialog->show();
++}
++
++
++
++void DesktopServicesFeaturePlugin::updateLaunchDialog()
++{
++	if (m_launchDialog.isNull())
++	{
++		return;
++	}
++
++	QList<LaunchDialog::Item> items;
++	for (const auto* objects : {&m_predefinedApps, &m_predefinedWebsites})
++	{
++		const auto isWebsite = objects == &m_predefinedWebsites;
++		const auto configured = isWebsite ? m_configuration.predefinedWebsites() : m_configuration.predefinedApplications();
++		for (const auto& value : *objects)
++		{
++			const DesktopServiceObject object(value.toObject());
++			items.append({object.uid(), object.name(), object.path(), isWebsite, configured.contains(value) == false});
++		}
++	}
++	m_launchDialog->setItems(items);
++}
++
++
++
+ void DesktopServicesFeaturePlugin::openMenu(const QString& objectName)
+@@ -318,11 +451,3 @@ void DesktopServicesFeaturePlugin::startApp(const QString& app, const QString& s
+ 	{
+-		DesktopServicesConfiguration userConfig(master.userConfigurationObject());
+-
+-		ObjectManager<DesktopServiceObject> objectManager(userConfig.predefinedApplications());
+-		objectManager.add(DesktopServiceObject(DesktopServiceObject::Type::Application,
+-											   saveItemName, app));
+-		userConfig.setPredefinedApplications(objectManager.objects());
+-		userConfig.flushStore();
+-
+-		updateFeatures();
++		saveItem(DesktopServiceObject::Type::Application, saveItemName, app, master);
+ 	}
+@@ -358,11 +483,3 @@ void DesktopServicesFeaturePlugin::openWebsite(const QString& website, const QSt
+ 	{
+-		DesktopServicesConfiguration userConfig(master.userConfigurationObject());
+-
+-		ObjectManager<DesktopServiceObject> objectManager(userConfig.predefinedWebsites());
+-		objectManager.add(DesktopServiceObject(DesktopServiceObject::Type::Website,
+-											   saveItemName, website));
+-		userConfig.setPredefinedWebsites(objectManager.objects());
+-		userConfig.flushStore();
+-
+-		updateFeatures();
++		saveItem(DesktopServiceObject::Type::Website, saveItemName, website, master);
+ 	}
+@@ -406,8 +523,32 @@ void DesktopServicesFeaturePlugin::runApplicationAsUser(const QString& commandLi
+ 
++bool DesktopServicesFeaturePlugin::openPrivateWindow(const QUrl& url)
++{
++	if (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))
++	{
++		return false;
++	}
++
++	for (const auto* variable : {"ProgramFiles(x86)", "ProgramFiles"})
++	{
++		const auto edge = qEnvironmentVariable(variable) + QStringLiteral("/Microsoft/Edge/Application/msedge.exe");
++		if (QFileInfo::exists(edge))
++		{
++			return QProcess::startDetached(edge, {QStringLiteral("--inprivate"), url.toString(QUrl::FullyEncoded)});
++		}
++	}
++
++	return false;
++}
++
++
++
+ bool DesktopServicesFeaturePlugin::openWebsite(const QString& urlString)
+ {
+-	QUrl url(urlString, QUrl::TolerantMode);
++	const auto isPrivate = urlString.startsWith(OpenWebsiteDialog::privatePrefix());
++	const auto address = isPrivate ? urlString.mid(OpenWebsiteDialog::privatePrefix().size()) : urlString;
++
++	QUrl url(address, QUrl::TolerantMode);
+ 	if (url.scheme().isEmpty())
+ 	{
+-		url = QUrl(QStringLiteral("http://") + urlString, QUrl::TolerantMode);
++		url = QUrl(QStringLiteral("http://") + address, QUrl::TolerantMode);
+ 	}
+@@ -420,2 +561,7 @@ bool DesktopServicesFeaturePlugin::openWebsite(const QString& urlString)
+ 
++	if (isPrivate && openPrivateWindow(url))
++	{
++		return true;
++	}
++
+ 	if (QDesktopServices::openUrl(url) == false)
+@@ -513,3 +659,3 @@ void DesktopServicesFeaturePlugin::updatePredefinedWebsiteFeatures()
+ 														websiteObject.name(), {},
+-														tr("Open website \"%1\"").arg(websiteObject.path())));
++														tr("Open website \"%1\"").arg(QString(websiteObject.path()).remove(OpenWebsiteDialog::privatePrefix()))));
+ 		}
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.h b/plugins/desktopservices/DesktopServicesFeaturePlugin.h
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.h
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.h
+@@ -5,2 +5,4 @@
+ 
++#include <QPointer>
++
+ #include "ConfigurationPagePluginInterface.h"
+@@ -10,2 +12,4 @@
+ 
++class LaunchDialog;
++
+ class DesktopServicesFeaturePlugin : public QObject, PluginInterface, FeatureProviderInterface, ConfigurationPagePluginInterface
+@@ -99,4 +103,10 @@ private:
+ 
++	void saveItem(DesktopServiceObject::Type type, const QString& name, const QString& path, VeyonMasterInterface& master);
++
++	void showLaunchDialog(VeyonMasterInterface& master, const ComputerControlInterfaceList& computerControlInterfaces);
++	void updateLaunchDialog();
++
+ 	void runApplicationAsUser(const QString& commandLine);
+ 	bool openWebsite(const QString& urlString);
++	static bool openPrivateWindow(const QUrl& url);
+ 
+@@ -117,2 +127,6 @@ private:
+ 	const Feature m_openWebsiteFeature;
++	const Feature m_launchFeature;
++
++	QPointer<LaunchDialog> m_launchDialog;
++	ComputerControlInterfaceList m_launchComputers;
+ 
+diff --git a/plugins/desktopservices/OpenWebsiteDialog.cpp b/plugins/desktopservices/OpenWebsiteDialog.cpp
+--- a/plugins/desktopservices/OpenWebsiteDialog.cpp
++++ b/plugins/desktopservices/OpenWebsiteDialog.cpp
+@@ -18,2 +18,3 @@ OpenWebsiteDialog::OpenWebsiteDialog(QWidget* parent) :
+ 	ui->setupUi(this);
++	ui->privateCheckBox->setChecked(s_private);
+ 
+@@ -37,2 +38,12 @@ OpenWebsiteDialog::~OpenWebsiteDialog()
+ 
++void OpenWebsiteDialog::setAddMode()
++{
++	setWindowTitle(tr("Add website"));
++	ui->rememberCheckBox->setChecked(true);
++	ui->rememberCheckBox->hide();
++	ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Add"));
++}
++
++
++
+ void OpenWebsiteDialog::validate()
+@@ -52,3 +63,4 @@ void OpenWebsiteDialog::accept()
+ {
+-	m_website = ui->websiteLineEdit->text();
++	s_private = ui->privateCheckBox->isChecked();
++	m_website = (s_private ? privatePrefix() : QString{}) + ui->websiteLineEdit->text().trimmed();
+ 	m_remember = ui->rememberCheckBox->isChecked();
+diff --git a/plugins/desktopservices/OpenWebsiteDialog.h b/plugins/desktopservices/OpenWebsiteDialog.h
+--- a/plugins/desktopservices/OpenWebsiteDialog.h
++++ b/plugins/desktopservices/OpenWebsiteDialog.h
+@@ -18,2 +18,8 @@ public:
+ 
++	// addresses with this prefix are opened in a private window
++	static QString privatePrefix()
++	{
++		return QStringLiteral("inprivate:");
++	}
++
+ 	const QString& website() const
+@@ -33,2 +39,5 @@ public:
+ 
++	// only saves the entry
++	void setAddMode();
++
+ private:
+@@ -38,2 +47,3 @@ private:
+ 	Ui::OpenWebsiteDialog* ui;
++	static inline bool s_private{false};
+ 	QString m_website;
+diff --git a/plugins/desktopservices/OpenWebsiteDialog.ui b/plugins/desktopservices/OpenWebsiteDialog.ui
+--- a/plugins/desktopservices/OpenWebsiteDialog.ui
++++ b/plugins/desktopservices/OpenWebsiteDialog.ui
+@@ -31,13 +31,10 @@
+    <item row="2" column="0" colspan="2">
+-    <spacer name="verticalSpacer">
+-     <property name="orientation">
+-      <enum>Qt::Vertical</enum>
++    <widget class="QCheckBox" name="privateCheckBox">
++     <property name="toolTip">
++      <string>Nothing the student does there is saved, e.g. logins and history.</string>
+      </property>
+-     <property name="sizeHint" stdset="0">
+-      <size>
+-       <width>20</width>
+-       <height>10</height>
+-      </size>
++     <property name="text">
++      <string>Open in a private window of Microsoft Edge (InPrivate)</string>
+      </property>
+-    </spacer>
++    </widget>
+    </item>
+@@ -88,2 +85,3 @@
+   <tabstop>websiteLineEdit</tabstop>
++  <tabstop>privateCheckBox</tabstop>
+   <tabstop>rememberCheckBox</tabstop>
+diff --git a/plugins/desktopservices/StartAppDialog.cpp b/plugins/desktopservices/StartAppDialog.cpp
+--- a/plugins/desktopservices/StartAppDialog.cpp
++++ b/plugins/desktopservices/StartAppDialog.cpp
+@@ -44,2 +44,12 @@ StartAppDialog::~StartAppDialog()
+ 
++void StartAppDialog::setAddMode()
++{
++	setWindowTitle(tr("Add app"));
++	ui->rememberCheckBox->setChecked(true);
++	ui->rememberCheckBox->hide();
++	ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("Add"));
++}
++
++
++
+ void StartAppDialog::validate()
+diff --git a/plugins/desktopservices/StartAppDialog.h b/plugins/desktopservices/StartAppDialog.h
+--- a/plugins/desktopservices/StartAppDialog.h
++++ b/plugins/desktopservices/StartAppDialog.h
+@@ -33,2 +33,5 @@ public:
+ 
++	// only saves the entry
++	void setAddMode();
++
+ private:
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -44,3 +44,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	m_screenshotButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Camera), tr("Screenshot"))),
+-	m_fullScreenButton(new ToolButton(QPixmap(QStringLiteral(":/core/view-fullscreen.png")), tr("Fullscreen"), tr("Window"))),
++	m_fullScreenButton(new ToolButton(QPixmap(QStringLiteral(":/core/view-fullscreen.png")), tr("Fullscreen"), tr("Window"), tr("Press Esc to leave the full screen"))),
+ 	m_exitButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/application-exit.png")), tr("Exit"))),
+@@ -409,4 +409,39 @@ VncView* RemoteAccessWidget::vncView() const
+ 
++// leaves the full screen, in a window the key is sent to the computer as usual
++bool RemoteAccessWidget::handleEscapeKey(QEvent* event)
++{
++	if ((event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) ||
++		static_cast<QKeyEvent*>(event)->key() != Qt::Key_Escape)
++	{
++		return false;
++	}
++
++	if (event->type() == QEvent::KeyRelease)
++	{
++		const auto handled = m_escapeHandled;
++		if (static_cast<QKeyEvent*>(event)->isAutoRepeat() == false)
++		{
++			m_escapeHandled = false;
++		}
++		return handled;
++	}
++
++	if (isFullScreen())
++	{
++		m_escapeHandled = true;
++		m_toolBar->leaveFullScreen();
++		toggleFullScreen(false);
++	}
++	return m_escapeHandled;
++}
++
++
++
+ bool RemoteAccessWidget::eventFilter(QObject* object, QEvent* event)
+ {
++	if (object == m_vncView && handleEscapeKey(event))
++	{
++		return true;
++	}
++
+ 	if (event->type() == QEvent::KeyRelease &&
+@@ -560,2 +595,9 @@ void RemoteAccessWidget::updateSize()
+ 
++void RemoteAccessWidgetToolBar::leaveFullScreen()
++{
++	m_fullScreenButton->setChecked(false);
++}
++
++
++
+ void RemoteAccessWidget::toggleFullScreen(bool _on)
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -39,2 +39,5 @@ protected:
+ 
++public:
++	void leaveFullScreen();
++
+ private:
+@@ -91,2 +94,3 @@ protected:
+ 	bool eventFilter(QObject* object, QEvent* event) override;
++	bool handleEscapeKey(QEvent* event);
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+@@ -100,2 +104,3 @@ protected:
+ private:
++	bool m_escapeHandled{false};
+ 	void updateSize();
