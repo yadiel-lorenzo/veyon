@@ -1,0 +1,20 @@
+name: "Build Windows installer"
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "internet-access-control" ]
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-latest
+    container: registry.gitlab.com/veyon/ci-mingw-w64:main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: git config --global --add safe.directory $GITHUB_WORKSPACE
+      - run: .ci/windows/build.sh x86_64 create-windows-installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyon-windows-installer
+          path: veyon-*win*
