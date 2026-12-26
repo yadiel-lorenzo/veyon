@@ -2,30 +2,27 @@ name: "Test on Windows"
 on:
   push:
     branches: [ "windows-test" ]
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
-env:
-  INSTALLER_RUN: "51914178233"
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: veyon-windows-installer
-          path: installer
-          run-id: ${{ env.INSTALLER_RUN }}
-          github-token: ${{ github.token }}
+      - name: Get the newest installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $id = gh run list -R $env:GITHUB_REPOSITORY -w build-windows.yml -b internet-access-control -s success -L 1 --json databaseId -q '.[0].databaseId'
+          Write-Host "::notice title=Installer::build $id"
+          gh run download $id -R $env:GITHUB_REPOSITORY -n veyon-windows-installer -D installer
       - name: Test
         shell: pwsh
-        run: |
-          # the first window is the splash screen
-          $s = (Get-Content test/windows-test.ps1 -Raw).Replace('$h = $m.MainWindowHandle', '$m.Refresh(); $h = $m.MainWindowHandle; Say "window: $($m.MainWindowTitle)"')
-          Set-Content test/run.ps1 $s
-          ./test/run.ps1
+        run: ./test/windows-test.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
