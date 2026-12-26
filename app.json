@@ -1,7 +1,7 @@
 {
-  "code": 7,
-  "version": "0.7",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.7/Veyon-Teacher.apk",
-  "sha256": "6ddfdb4bf583f25a910481a01c24760667ce6eac578ee86b52acd7d402177c04",
-  "notes": "- The app stays connected for 15 minutes when you open another app.\n- Help: students who ask for help are red. The phone makes a sound and vibrates, and you can see their screen or mark them as helped.\n"
+  "code": 8,
+  "version": "0.8",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.8/Veyon-Teacher.apk",
+  "sha256": "a7fbf77c01fdec469acf839133ae61e6e60cbd125c5e9d1d624f7195fa79a980",
+  "notes": "- The app stays connected in the background until you tap Disconnect in its notification or close it.\n"
 }
