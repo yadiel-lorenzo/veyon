@@ -1,0 +1,343 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,3 +11,4 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - Chat: **closing the window** closes the chat for everybody and keeps the messages. **Clear history** deletes the messages for everybody and keeps the chat open. *End chat* is not needed anymore.
+-- *Approved sites only*: the list of approved websites is also shown in every new tab.
++- *Approved sites only*: the list of approved websites replaces the page with the error in the same tab, also in private windows. It is shown in every new tab as well.
++- *Block Internet*: students see the page with the lock in the same tab, also in new tabs, private windows and instead of pages which do not load.
+ - **Windows Update** clicks on *Check for updates* of Windows on the computers. Windows does the rest.
+diff --git a/plugins/exam/ExamLockdown.h b/plugins/exam/ExamLockdown.h
+--- a/plugins/exam/ExamLockdown.h
++++ b/plugins/exam/ExamLockdown.h
+@@ -32,3 +32,3 @@ private:
+ 
+-	static constexpr int CheckInterval = 250;
++	static constexpr int CheckInterval = 500;
+ 	static constexpr int CloseShellInterval = 5000;
+diff --git a/plugins/internetaccess/BlockedPage.cpp b/plugins/internetaccess/BlockedPage.cpp
+--- a/plugins/internetaccess/BlockedPage.cpp
++++ b/plugins/internetaccess/BlockedPage.cpp
+@@ -56,3 +56,3 @@ QList<BrowserWindow> browserWindows()
+ 				const auto program = QString::fromWCharArray(path.data(), int(size));
+-				for (const auto& name : {QStringLiteral("\\msedge.exe"), QStringLiteral("\\chrome.exe"), QStringLiteral("\\firefox.exe")})
++				for (const auto& name : {QStringLiteral("\\firefox.exe")})
+ 				{
+@@ -94,2 +94,3 @@ void BlockedPage::setBlocked(bool blocked)
+ 		m_timer.stop();
++		m_guard.setRules(BrowserPolicy::Unrestricted, {});
+ 		// pages which are still open tell that the Internet can be used again
+@@ -115,2 +116,4 @@ void BlockedPage::setBlocked(bool blocked)
+ 	m_timer.start(CheckInterval);
++
++	m_guard.setRules(BrowserPolicy::ApprovedOnly, {});
+ #else
+diff --git a/plugins/internetaccess/BlockedPage.h b/plugins/internetaccess/BlockedPage.h
+--- a/plugins/internetaccess/BlockedPage.h
++++ b/plugins/internetaccess/BlockedPage.h
+@@ -8,2 +8,4 @@
+ 
++#include "../webcontrol/WebsiteGuard.h"
++
+ // Shows a page with a lock in the browser if a student opens a browser window while the Internet
+@@ -27,2 +29,5 @@ private:
+ 
++	// Edge and Chrome, other browsers get a new tab
++	WebsiteGuard m_guard{WebsiteGuard::Page::InternetBlocked};
++
+ 	QTimer m_timer;
+diff --git a/plugins/internetaccess/CMakeLists.txt b/plugins/internetaccess/CMakeLists.txt
+--- a/plugins/internetaccess/CMakeLists.txt
++++ b/plugins/internetaccess/CMakeLists.txt
+@@ -13,6 +13,13 @@ build_veyon_plugin(internetaccess
+ 	BlockedPage.h
++	../webcontrol/BrowserPolicy.cpp
++	../webcontrol/BrowserPolicy.h
++	../webcontrol/WebsiteGuard.cpp
++	../webcontrol/WebsiteGuard.h
+ 	internetaccess.qrc)
+ 
++# both have local functions with the same names
++set_source_files_properties(BlockedPage.cpp ../webcontrol/BrowserPolicy.cpp ../webcontrol/WebsiteGuard.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
++
+ if(VEYON_BUILD_WINDOWS)
+-	target_link_libraries(internetaccess PRIVATE -lsetupapi -lcfgmgr32 -lole32 -luuid)
++	target_link_libraries(internetaccess PRIVATE -lsetupapi -lcfgmgr32 -luserenv -lole32 -loleaut32 -luuid)
+ endif()
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -105,3 +105,3 @@ private:
+ 	BrowserPolicy::Mode m_mode{BrowserPolicy::Unrestricted};
+-	WebsiteGuard m_websiteGuard;
++	WebsiteGuard m_websiteGuard{WebsiteGuard::Page::ApprovedWebsites};
+ };
+diff --git a/plugins/webcontrol/WebsiteGuard.cpp b/plugins/webcontrol/WebsiteGuard.cpp
+--- a/plugins/webcontrol/WebsiteGuard.cpp
++++ b/plugins/webcontrol/WebsiteGuard.cpp
+@@ -73,3 +73,4 @@ struct BrowserWindow
+ 	QString address;
+-	QHash<QString, qint64> listShown;
++	bool showList{false};
++	int listAttempts{0};
+ 	bool opened{false};
+@@ -148,7 +149,7 @@ ComPointer<IUIAutomationElement> findAddressBar(IUIAutomation* automation, HWND
+ // returns false if the address bar does not exist any longer
+-bool readAddress(IUIAutomationElement* addressBar, QString& address, bool& typing)
++bool readAddress(IUIAutomationElement* addressBar, QString& address, bool& typing, bool& hidden)
+ {
+ 	BOOL focused = FALSE;
+-	BOOL hidden = FALSE;
+-	if (FAILED(addressBar->get_CurrentHasKeyboardFocus(&focused)) || FAILED(addressBar->get_CurrentIsOffscreen(&hidden)))
++	BOOL offscreen = FALSE;
++	if (FAILED(addressBar->get_CurrentHasKeyboardFocus(&focused)) || FAILED(addressBar->get_CurrentIsOffscreen(&offscreen)))
+ 	{
+@@ -157,4 +158,4 @@ bool readAddress(IUIAutomationElement* addressBar, QString& address, bool& typin
+ 	typing = focused;
++	hidden = offscreen;
+ 
+-	// e.g. exams in full screen
+ 	if (hidden)
+@@ -185,2 +186,7 @@ QString windowTitle(HWND window)
+ 
++bool isOwnPage(const QString& address)
++{
++	return address.contains(QStringLiteral("VeyonPages"), Qt::CaseInsensitive);
++}
++
+ bool isNewTab(const QString& address)
+@@ -189,3 +195,12 @@ bool isNewTab(const QString& address)
+ 	return text.isEmpty() || text.startsWith(QStringLiteral("edge://newtab")) || text.startsWith(QStringLiteral("chrome://newtab")) ||
+-		   text.startsWith(QStringLiteral("chrome://new-tab-page"));
++		   text.startsWith(QStringLiteral("chrome://new-tab-page")) ||
++		   // the content of new tabs of Edge, which is shown as a blocked page
++		   text.contains(QStringLiteral("ntp.msn.com"));
++}
++
++// the fallback must not open a normal window next to a private one
++bool isPrivateWindow(HWND window)
++{
++	const auto title = windowTitle(window);
++	return title.contains(QStringLiteral("InPrivate"), Qt::CaseInsensitive) || title.contains(QStringLiteral("Incognito"), Qt::CaseInsensitive);
+ }
+@@ -209,4 +224,5 @@ bool openInCurrentTab(HWND window, IUIAutomationElement* addressBar, const QStri
+ 	auto focused = false;
+-	if (written == false || readAddress(addressBar, address, focused) == false || focused == false ||
+-		address.contains(QStringLiteral("approved-websites.html")) == false || GetForegroundWindow() != window)
++	auto hidden = false;
++	if (written == false || readAddress(addressBar, address, focused, hidden) == false || focused == false || hidden ||
++		isOwnPage(address) == false || GetForegroundWindow() != window)
+ 	{
+@@ -243,4 +259,5 @@ void reload(HWND window)
+ 
+-WebsiteGuard::WebsiteGuard(QObject* parent) :
+-	QThread(parent)
++WebsiteGuard::WebsiteGuard(Page page, QObject* parent) :
++	QThread(parent),
++	m_page(page)
+ {
+@@ -260,15 +277,20 @@ void WebsiteGuard::setRules(BrowserPolicy::Mode mode, const QStringList& website
+ {
++	if (m_page == Page::ApprovedWebsites && writeList(mode, websites) == false)
+ 	{
+-		QMutexLocker locker(&m_mutex);
+-		m_mode = mode;
+-		m_websites = websites;
++		vWarning() << "could not write" << listFile();
+ 	}
+ 
+-	if (writeList(mode, websites) == false)
++	auto startNow = false;
+ 	{
+-		vWarning() << "could not write" << listFile();
++		QMutexLocker locker(&m_mutex);
++		m_mode = mode;
++		m_websites = websites;
++		// the thread only runs while there is something to do
++		startNow = mode != BrowserPolicy::Unrestricted && m_active == false;
++		m_active = m_active || startNow;
+ 	}
+ 
+-	if (mode != BrowserPolicy::Unrestricted && isRunning() == false)
++	if (startNow)
+ 	{
++		wait(StopTimeout);
+ 		start();
+@@ -279,2 +301,9 @@ void WebsiteGuard::setRules(BrowserPolicy::Mode mode, const QStringList& website
+ 
++QString WebsiteGuard::pageUrl() const
++{
++	return QStringLiteral("file:///") + (m_page == Page::ApprovedWebsites ? listFile() : directory() + QStringLiteral("/internet-blocked.html"));
++}
++
++
++
+ bool WebsiteGuard::writeList(BrowserPolicy::Mode mode, const QStringList& websites)
+@@ -308,5 +337,10 @@ bool WebsiteGuard::writeList(BrowserPolicy::Mode mode, const QStringList& websit
+ // opens the page as a new tab in the browser which is used by the student already
+-void WebsiteGuard::showList(const QString& browser)
++void WebsiteGuard::showPage(const QString& browser, bool privateWindow)
+ {
+-	QMetaObject::invokeMethod(VeyonCore::instance(), [browser]() {
++	QMetaObject::invokeMethod(VeyonCore::instance(), [browser, privateWindow, url = pageUrl()]() {
++		QStringList arguments{url};
++		if (privateWindow)
++		{
++			arguments.prepend(browser.endsWith(QStringLiteral("chrome.exe"), Qt::CaseInsensitive) ? QStringLiteral("--incognito") : QStringLiteral("--inprivate"));
++		}
+ 		auto& platform = VeyonCore::platform();
+@@ -314,6 +348,6 @@ void WebsiteGuard::showList(const QString& browser)
+ 		if (user.isEmpty() ||
+-			platform.coreFunctions().runProgramAsUser(browser, {QStringLiteral("file:///") + listFile()}, user,
++			platform.coreFunctions().runProgramAsUser(browser, arguments, user,
+ 													  platform.coreFunctions().activeDesktopName()) == false)
+ 		{
+-			vWarning() << "could not show" << listFile() << "in" << browser;
++			vWarning() << "could not show" << url << "in" << browser;
+ 		}
+@@ -339,3 +373,2 @@ void WebsiteGuard::run()
+ 		auto previousMode = BrowserPolicy::Unrestricted;
+-		qint64 lastList = 0;
+ 
+@@ -346,5 +379,11 @@ void WebsiteGuard::run()
+ 			const auto websites = m_websites;
++			m_active = mode != BrowserPolicy::Unrestricted;
+ 			m_mutex.unlock();
+ 
+-			const auto windows = mode == BrowserPolicy::Unrestricted ? QHash<HWND, QString>{} : browserWindows();
++			if (mode == BrowserPolicy::Unrestricted)
++			{
++				break;
++			}
++
++			const auto windows = browserWindows();
+ 
+@@ -398,3 +437,4 @@ void WebsiteGuard::run()
+ 				auto typing = false;
+-				if (readAddress(browser.addressBar.get(), address, typing) == false)
++				auto hidden = false;
++				if (readAddress(browser.addressBar.get(), address, typing, hidden) == false)
+ 				{
+@@ -405,25 +445,47 @@ void WebsiteGuard::run()
+ 
+-				const auto isList = address.contains(QStringLiteral("approved-websites.html"));
++				// e.g. exams in full screen
++				if (hidden)
++				{
++					continue;
++				}
+ 
+-				// every new tab shows the list
++				const auto isList = isOwnPage(address);
+ 				const auto newTab = isNewTab(address);
+-				const auto newTabOpened = newTab && browser.newTab == false;
+-				browser.newTab = newTab;
+-				if (mode == BrowserPolicy::ApprovedOnly && newTabOpened && (detectOpening || browser.opened) &&
+-					openInCurrentTab(window, browser.addressBar.get(), QStringLiteral("file:///") + listFile()))
++
++				if (mode != BrowserPolicy::ApprovedOnly || isList)
+ 				{
+-					browser.opened = false;
+-					lastList = now;
+-					continue;
++					browser.showList = false;
+ 				}
++				else if (newTab ? (browser.newTab == false && (detectOpening || browser.opened)) :
++								  // the home page of a browser which has just been opened
++								  (browser.opened && typing == false && BrowserPolicy::isAllowed(address, mode, websites) == false))
++				{
++					browser.showList = true;
++					browser.listAttempts = 0;
++				}
++				else if (browser.showList && newTab == false && (typing || BrowserPolicy::isAllowed(address, mode, websites)))
++				{
++					// the student has opened something else in the meantime
++					browser.showList = false;
++				}
++				browser.newTab = newTab;
++				browser.opened = false;
+ 
+-				if (browser.opened)
++				// replaces the empty tab or the page which is blocked, so that no other tabs or windows are opened
++				if (browser.showList)
+ 				{
+-					browser.opened = false;
+-					if (isList == false && now - lastList > ReloadInterval)
++					if (GetForegroundWindow() != window)
+ 					{
+-						lastList = now;
+-						showList(browser.program);
+ 						continue;
+ 					}
++					if (openInCurrentTab(window, browser.addressBar.get(), pageUrl()))
++					{
++						browser.showList = false;
++					}
++					else if (++browser.listAttempts >= MaximumListAttempts)
++					{
++						browser.showList = false;
++						showPage(browser.program, isPrivateWindow(window));
++					}
++					continue;
+ 				}
+@@ -449,10 +511,8 @@ void WebsiteGuard::run()
+ 				// the title of a blocked page is the name of the website
+-				if (browser.reloads > 0 && BrowserPolicy::isTitleOfBlockedPage(windowTitle(window), address))
++				if ((browser.reloads > 0 || m_page == Page::InternetBlocked) && BrowserPolicy::isTitleOfBlockedPage(windowTitle(window), address))
+ 				{
+-					if (mode == BrowserPolicy::ApprovedOnly && now - browser.listShown.value(address) > ListInterval &&
+-						now - lastList > ReloadInterval)
++					if (mode == BrowserPolicy::ApprovedOnly)
+ 					{
+-						browser.listShown[address] = now;
+-						lastList = now;
+-						showList(browser.program);
++						browser.showList = true;
++						browser.listAttempts = 0;
+ 					}
+@@ -461,3 +521,3 @@ void WebsiteGuard::run()
+ 
+-				if (browser.reloads < MaximumReloads && now - browser.lastReload >= ReloadInterval)
++				if (m_page == Page::ApprovedWebsites && browser.reloads < MaximumReloads && now - browser.lastReload >= ReloadInterval)
+ 				{
+@@ -469,3 +529,3 @@ void WebsiteGuard::run()
+ 
+-			msleep(mode == BrowserPolicy::ApprovedOnly ? NewTabCheckInterval : CheckInterval);
++			msleep(CheckInterval);
+ 		}
+diff --git a/plugins/webcontrol/WebsiteGuard.h b/plugins/webcontrol/WebsiteGuard.h
+--- a/plugins/webcontrol/WebsiteGuard.h
++++ b/plugins/webcontrol/WebsiteGuard.h
+@@ -17,3 +17,10 @@ class WebsiteGuard : public QThread
+ public:
+-	explicit WebsiteGuard(QObject* parent = nullptr);
++	enum class Page {
++		// used if only approved websites can be opened
++		ApprovedWebsites,
++		// used if the Internet is blocked, pages which are open already are left alone then
++		InternetBlocked
++	};
++
++	explicit WebsiteGuard(Page page, QObject* parent = nullptr);
+ 	~WebsiteGuard() override;
+@@ -27,13 +34,15 @@ private:
+ 	static bool writeList(BrowserPolicy::Mode mode, const QStringList& websites);
+-	static void showList(const QString& browser);
++	QString pageUrl() const;
++	void showPage(const QString& browser, bool privateWindow);
+ 
+-	static constexpr auto CheckInterval = 1500;
+-	// show the list before the student starts to write in a new tab
+-	static constexpr auto NewTabCheckInterval = 400;
++	static constexpr auto CheckInterval = 1000;
+ 	static constexpr auto ReloadInterval = 4000;
+ 	static constexpr auto MaximumReloads = 8;
+-	static constexpr auto ListInterval = 60000;
++	static constexpr auto MaximumListAttempts = 10;
+ 	static constexpr auto StopTimeout = 5000;
+ 
++	const Page m_page;
++
+ 	QMutex m_mutex;
++	bool m_active{false};
+ 	BrowserPolicy::Mode m_mode{BrowserPolicy::Unrestricted};
