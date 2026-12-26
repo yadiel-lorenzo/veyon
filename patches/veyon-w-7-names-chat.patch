@@ -1,0 +1,256 @@
+diff --git a/plugins/handin/HandInFeaturePlugin.cpp b/plugins/handin/HandInFeaturePlugin.cpp
+--- a/plugins/handin/HandInFeaturePlugin.cpp
++++ b/plugins/handin/HandInFeaturePlugin.cpp
+@@ -160,2 +160,6 @@ bool HandInFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, con
+ 		m_contexts.append(messageContext);
++		if (message.argument(Argument::Enabled).toBool())
++		{
++			m_askForName = message.hasArgument(Argument::AskForName) == false || message.argument(Argument::AskForName).toBool();
++		}
+ 		// another teacher may be connected as well
+@@ -173,3 +177,3 @@ bool HandInFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, con
+ 			{
+-				showStudentWindow(server);
++				showStudentWindow(server, m_askForName);
+ 			}
+@@ -233,3 +237,3 @@ bool HandInFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& s
+ 		{
+-			showStudentWindow(server);
++			showStudentWindow(server, m_askForName);
+ 		}
+@@ -242,3 +246,3 @@ bool HandInFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& s
+ 		m_sharedFiles = message.argument(Argument::Files).toStringList();
+-		showStudentWindow(server);
++		showStudentWindow(server, m_enabled == false || m_askForName);
+ 		return true;
+diff --git a/plugins/handin/HandInFeaturePlugin.h b/plugins/handin/HandInFeaturePlugin.h
+--- a/plugins/handin/HandInFeaturePlugin.h
++++ b/plugins/handin/HandInFeaturePlugin.h
+@@ -31,3 +31,4 @@ public:
+ 		Files,
+-		Shared
++		Shared,
++		AskForName
+ 	};
+@@ -159,3 +160,3 @@ private:
+ 	HandInReceiver* receiver();
+-	void showStudentWindow(VeyonServerInterface& server, bool askForName = true);
++	void showStudentWindow(VeyonServerInterface& server, bool askForName);
+ 	static bool isStudentRegistered();
+@@ -188,2 +189,3 @@ private:
+ 	bool m_enabled{false};
++	bool m_askForName{true};
+ 	bool m_waitingForRegistration{false};
+diff --git a/plugins/handin/HandInReceiver.cpp b/plugins/handin/HandInReceiver.cpp
+--- a/plugins/handin/HandInReceiver.cpp
++++ b/plugins/handin/HandInReceiver.cpp
+@@ -61,2 +61,18 @@ void HandInReceiver::setFolder(const QString& folder)
+ 
++HandInReceiver::NameSource HandInReceiver::nameSource() const
++{
++	const auto source = m_master.userConfigurationObject()->value(QStringLiteral("NameSource"), configurationGroup(), 0).toInt();
++	return NameSource(qBound(0, source, int(NameSource::Computer)));
++}
++
++
++
++void HandInReceiver::setNameSource(NameSource source)
++{
++	m_master.userConfigurationObject()->setValue(QStringLiteral("NameSource"), int(source), configurationGroup());
++	m_master.userConfigurationObject()->flushStore();
++}
++
++
++
+ void HandInReceiver::start(const QString& folder, const ComputerControlInterfaceList& computers)
+@@ -98,3 +114,4 @@ void HandInReceiver::sendState(const ComputerControlInterface::Pointer& computer
+ 	computer->sendFeatureMessage(FeatureMessage{HandInFeaturePlugin::handInFeatureUid(), Command::Join}
+-									 .addArgument(Argument::Enabled, m_active && m_computers.contains(computer->computer().networkObjectUid())));
++									 .addArgument(Argument::Enabled, m_active && m_computers.contains(computer->computer().networkObjectUid()))
++									 .addArgument(Argument::AskForName, nameSource() == NameSource::StudentRegister));
+ }
+@@ -245,3 +262,3 @@ void HandInReceiver::startTransfer(const ComputerControlInterface::Pointer& comp
+ 	transfer.computer = computer;
+-	transfer.student = studentName(computer);
++	transfer.student = senderName(computer, m_active && m_computers.contains(computer->computer().networkObjectUid()));
+ 	// e.g. "Maria Rivera - essay.docx"
+@@ -378,2 +395,22 @@ QString HandInReceiver::studentName(const ComputerControlInterface::Pointer& com
+ 
++QString HandInReceiver::senderName(const ComputerControlInterface::Pointer& computer, bool handedIn) const
++{
++	const auto source = handedIn ? nameSource() : NameSource::StudentRegister;
++
++	if (source == NameSource::Computer)
++	{
++		return computer->computer().displayName();
++	}
++
++	if (source == NameSource::LoggedOnUser)
++	{
++		const auto user = computer->userFullName().isEmpty() ? VeyonCore::stripDomain(computer->userLoginName()) : computer->userFullName();
++		return user.isEmpty() ? computer->computer().displayName() : user;
++	}
++
++	return studentName(computer);
++}
++
++
++
+ // removes everything but the name of the file
+diff --git a/plugins/handin/HandInReceiver.h b/plugins/handin/HandInReceiver.h
+--- a/plugins/handin/HandInReceiver.h
++++ b/plugins/handin/HandInReceiver.h
+@@ -22,2 +22,9 @@ class HandInReceiver : public QObject
+ public:
++	// name which is added to the names of the files
++	enum class NameSource {
++		StudentRegister,
++		LoggedOnUser,
++		Computer
++	};
++
+ 	struct ReceivedFile
+@@ -37,2 +44,5 @@ public:
+ 
++	NameSource nameSource() const;
++	void setNameSource(NameSource source);
++
+ 	bool isActive() const
+@@ -93,2 +103,3 @@ private:
+ 	static QString studentName(const ComputerControlInterface::Pointer& computer);
++	QString senderName(const ComputerControlInterface::Pointer& computer, bool handedIn) const;
+ 	static QString fileName(const QString& path);
+diff --git a/plugins/handin/ReceivedFilesWindow.cpp b/plugins/handin/ReceivedFilesWindow.cpp
+--- a/plugins/handin/ReceivedFilesWindow.cpp
++++ b/plugins/handin/ReceivedFilesWindow.cpp
+@@ -2,2 +2,3 @@
+ 
++#include <QComboBox>
+ #include <QDesktopServices>
+@@ -23,2 +24,3 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 	m_folder(new QLineEdit(QDir::toNativeSeparators(receiver->folder()), this)),
++	m_nameSource(new QComboBox(this)),
+ 	m_list(new QTreeWidget(this)),
+@@ -31,3 +33,3 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 
+-	auto hint = new QLabel(tr("Students click the Veyon icon next to the clock and choose \"Hand in files\". Their names are added to the file names."), this);
++	auto hint = new QLabel(tr("Students click the Veyon icon next to the clock and choose \"Hand in files\". The name which you choose below is added to the file names."), this);
+ 	hint->setWordWrap(true);
+@@ -47,2 +49,11 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 
++	m_nameSource->addItems({tr("Name from the register (students are asked)"), tr("Windows user name (who is signed in)"), tr("Computer name")});
++	m_nameSource->setCurrentIndex(int(receiver->nameSource()));
++	connect(m_nameSource, &QComboBox::activated, this, [this](int index) { m_receiver->setNameSource(HandInReceiver::NameSource(index)); });
++
++	auto nameLayout = new QHBoxLayout;
++	nameLayout->addWidget(new QLabel(tr("Name the files with:"), this));
++	nameLayout->addWidget(m_nameSource);
++	nameLayout->addStretch(1);
++
+ 	m_list->setHeaderLabels({tr("Student"), tr("File"), tr("Size"), tr("Time")});
+@@ -90,2 +101,3 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 	layout->addLayout(folderLayout);
++	layout->addLayout(nameLayout);
+ 	layout->addWidget(m_list, 1);
+@@ -150,2 +162,4 @@ void ReceivedFilesWindow::updateSummary()
+ 	m_startButton->setEnabled(active || m_computers.isEmpty() == false);
++	// students may have been asked already
++	m_nameSource->setEnabled(active == false);
+ 
+diff --git a/plugins/handin/ReceivedFilesWindow.h b/plugins/handin/ReceivedFilesWindow.h
+--- a/plugins/handin/ReceivedFilesWindow.h
++++ b/plugins/handin/ReceivedFilesWindow.h
+@@ -8,2 +8,3 @@
+ 
++class QComboBox;
+ class QLabel;
+@@ -31,2 +32,3 @@ private:
+ 	QLineEdit* m_folder;
++	QComboBox* m_nameSource;
+ 	QTreeWidget* m_list;
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -13,2 +13,3 @@
+ #include <QPushButton>
++#include <QScreen>
+ #include <QTime>
+@@ -167,3 +168,21 @@ void ChatMasterWindow::setClass(const ComputerControlInterfaceList& participants
+ 
+-void ChatMasterWindow::open(const ComputerControlInterfaceList& participants)
++void ChatMasterWindow::setStaysInFront(bool enabled)
++{
++	if (windowFlags().testFlag(Qt::WindowStaysOnTopHint) != enabled)
++	{
++		const auto visible = isVisible();
++		// this hides the window
++		setWindowFlag(Qt::WindowStaysOnTopHint, enabled);
++		if (visible)
++		{
++			setAttribute(Qt::WA_ShowWithoutActivating);
++			show();
++			setAttribute(Qt::WA_ShowWithoutActivating, false);
++		}
++	}
++}
++
++
++
++void ChatMasterWindow::open(const ComputerControlInterfaceList& participants, QWidget* remoteWindow)
+ {
+@@ -187,2 +206,13 @@ void ChatMasterWindow::open(const ComputerControlInterfaceList& participants)
+ 
++	setStaysInFront(remoteWindow != nullptr);
++	if (remoteWindow)
++	{
++		connect(remoteWindow, &QObject::destroyed, this, [this]() { setStaysInFront(false); });
++
++		// do not cover more than necessary of the remote computer
++		const auto area = remoteWindow->screen()->availableGeometry();
++		resize(minimumSizeHint().expandedTo(QSize(620, 380)));
++		move(area.right() - width() - RemoteWindowMargin, area.bottom() - height() - RemoteWindowMargin);
++	}
++
+ 	showNormal();
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -28,3 +28,4 @@ public:
+ 	void setClass(const ComputerControlInterfaceList& participants);
+-	void open(const ComputerControlInterfaceList& participants);
++	// stays in front of the given window, e.g. while controlling a computer
++	void open(const ComputerControlInterfaceList& participants, QWidget* remoteWindow);
+ 	// called if a student has opened the chat
+@@ -53,2 +54,3 @@ private:
+ 	void showWithoutActivating(ConversationId id);
++	void setStaysInFront(bool enabled);
+ 	void showConversation();
+@@ -61,2 +63,3 @@ private:
+ 	static constexpr int StateInterval = 1000;
++	static constexpr int RemoteWindowMargin = 24;
+ 
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.cpp b/plugins/classchat/ClassChatFeaturePlugin.cpp
+--- a/plugins/classchat/ClassChatFeaturePlugin.cpp
++++ b/plugins/classchat/ClassChatFeaturePlugin.cpp
+@@ -2,2 +2,4 @@
+ 
++#include <QApplication>
++
+ #include "BuiltinFeatures.h"
+@@ -98,3 +100,7 @@ bool ClassChatFeaturePlugin::startFeature(VeyonMasterInterface& master, const Fe
+ 
+-	masterWindow(master)->open(participants);
++	// the chat has been opened while controlling a computer
++	const auto activeWindow = QApplication::activeWindow();
++	const auto remoteWindow = activeWindow && activeWindow->inherits("RemoteAccessWidget") ? activeWindow : nullptr;
++
++	masterWindow(master)->open(participants, remoteWindow);
+ 
+@@ -320,3 +326,6 @@ ChatMasterWindow* ClassChatFeaturePlugin::masterWindow(VeyonMasterInterface& mas
+ 
+-		m_masterWindow = new ChatMasterWindow(*this, master, master.mainWindow());
++		m_masterWindow = new ChatMasterWindow(*this, master, nullptr);
++		// Windows of the main window would bring it to the front as well and cover the remote computer
++		m_masterWindow->setAttribute(Qt::WA_QuitOnClose, false);
++		connect(master.mainWindow(), &QObject::destroyed, m_masterWindow, [this]() { delete m_masterWindow; });
+ 		m_masterWindow->setClass(participants);
