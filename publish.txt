@@ -1,8 +1,6 @@
-51979820308
-- Home: menus for functions which belong together, drag the buttons to change their order
-- Shortcuts for lock, demo, mute and block Internet in the title bar
-- Close programs on the computers of the students
-- Blocking the Internet does not open a browser anymore
-- Hand in starts when you click Start hand in
-- The Veyon icon of the students is always visible
-- Browse for programs, last user name is remembered, sharper pictures
+51984634286
+The browser stays open when you choose "Approved sites only" or "Block listed sites"
+Updates sent to students never install Veyon Master and remove it if it is there
+Hand in: use the Windows user name, the computer name or the register for the file names
+Chat opened from the remote control window stays in front
+History and logins of exams are deleted when the exam ends
