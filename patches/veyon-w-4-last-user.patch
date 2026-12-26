@@ -1,0 +1,44 @@
+diff --git a/core/src/PasswordDialog.cpp b/core/src/PasswordDialog.cpp
+--- a/core/src/PasswordDialog.cpp
++++ b/core/src/PasswordDialog.cpp
+@@ -5,2 +5,3 @@
+ #include <QPushButton>
++#include <QSettings>
+ 
+@@ -12,2 +13,22 @@
+ 
++namespace {
++
++// only the name is stored, never the password
++class LastLogon : public QSettings
++{
++public:
++	LastLogon() :
++		QSettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("Veyon Solutions"), QStringLiteral("LastLogon"))
++	{
++	}
++
++	static QString usernameKey()
++	{
++		return QStringLiteral("Username");
++	}
++};
++
++}
++
++
+ PasswordDialog::PasswordDialog(QWidget* parent) :
+@@ -18,3 +39,8 @@ PasswordDialog::PasswordDialog(QWidget* parent) :
+ 
+-	ui->username->setText(VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName));
++	auto lastUsername = LastLogon().value(LastLogon::usernameKey()).toString();
++	if (lastUsername.isEmpty())
++	{
++		lastUsername = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
++	}
++	ui->username->setText(lastUsername);
+ 
+@@ -72,2 +98,3 @@ void PasswordDialog::accept()
+ 	{
++		LastLogon().setValue(LastLogon::usernameKey(), username());
+ 		QDialog::accept();
