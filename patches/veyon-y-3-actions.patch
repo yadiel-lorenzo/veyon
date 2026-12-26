@@ -1,0 +1,383 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -6,2 +6,14 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ 
++**New**
++- **Lock/Unlock** and **Actions** in the window for viewing and controlling a computer. *Actions* has everything that can be done with this computer.
++
++**Better**
++- *Hand in* is now called **Turn in files**.
++- *Ctrl+Alt+Del* also turns on the remote control, so that the password can be written.
++
++**Fixed**
++- The picture of the computer stays visible with "Reconnecting" while somebody signs in or out.
++
++## 4.11.7.39
++
+ **New**
+@@ -28,3 +40,2 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - Sending files is faster, and a slow computer does not hold up the others.
+-- While somebody signs in or out, the picture of the computer stays visible with "Reconnecting" instead of showing the computer as switched off.
+ - Small pictures of the computers which are black or show only parts of the screen are loaded again automatically.
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -136,2 +136,3 @@ void ComputerControlInterface::stop()
+ 	m_lastPicture = {};
++	m_newestPicture = {};
+ 
+@@ -262,3 +263,4 @@ QImage ComputerControlInterface::scaledFramebuffer() const
+ 	{
+-		return vncConnection()->scaledFramebuffer();
++		m_newestPicture = vncConnection()->scaledFramebuffer();
++		return m_newestPicture;
+ 	}
+@@ -577,3 +579,4 @@ void ComputerControlInterface::updateState()
+ 			{
+-				m_lastPicture = scaledFramebuffer();
++				// the connection does not have a picture anymore
++				m_lastPicture = m_newestPicture;
+ 				if (m_lastPicture.isNull() == false)
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -241,2 +241,3 @@ private:
+ 	static constexpr int ReconnectTime = 20000;
++	mutable QImage m_newestPicture{};
+ 	QImage m_lastPicture{};
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -245,5 +245,5 @@ void SystemTrayIcon::showHandInNotice()
+ 	{
+-		m_handInNotice = new StudentNotice(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("You can hand in your work now"),
+-										   tr("You can also do it later: click the Veyon icon next to the clock and choose \"Hand in files\"."),
+-										   tr("Hand in files"));
++		m_handInNotice = new StudentNotice(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("You can turn in your work now"),
++										   tr("You can also do it later: click the Veyon icon next to the clock and choose \"Turn in files\"."),
++										   tr("Turn in files"));
+ 		connect(m_handInNotice, &StudentNotice::accepted, m_handInAction, &QAction::trigger);
+@@ -299,3 +299,3 @@ void SystemTrayIcon::createMenu(VeyonWorkerInterface& worker)
+ 	m_chatAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat with teacher"), this, [notify]() { notify(Notification::ChatRequested); });
+-	m_handInAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Hand in files"), this, [notify]() { notify(Notification::HandInRequested); });
++	m_handInAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Turn in files"), this, [notify]() { notify(Notification::HandInRequested); });
+ 	m_handInAction->setEnabled(false);
+diff --git a/core/src/VeyonMasterInterface.h b/core/src/VeyonMasterInterface.h
+--- a/core/src/VeyonMasterInterface.h
++++ b/core/src/VeyonMasterInterface.h
+@@ -33,2 +33,9 @@ public:
+ 
++	// menu with everything that can be done with a computer
++	virtual void showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos)
++	{
++		Q_UNUSED(computer)
++		Q_UNUSED(globalPos)
++	}
++
+ Q_SIGNALS:
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -98,3 +98,4 @@ QVariant ComputerControlListModel::data(const QModelIndex& index, int role) cons
+ 	case StateRole:
+-		return QVariant::fromValue(computerControl->state());
++		// do not hide the computer while a user signs in
++		return QVariant::fromValue(computerControl->isReconnecting() ? ComputerControlInterface::State::Connected : computerControl->state());
+ 
+@@ -583,3 +584,3 @@ QString ComputerControlListModel::computerSortRole(const ComputerControlInterfac
+ 	case SortBy::PoweredOn:
+-		return sortKey(controlInterface->state() == ComputerControlInterface::State::Connected, {});
++		return sortKey(controlInterface->isReconnecting() || controlInterface->state() == ComputerControlInterface::State::Connected, {});
+ 
+diff --git a/master/src/ComputerItemDelegate.cpp b/master/src/ComputerItemDelegate.cpp
+--- a/master/src/ComputerItemDelegate.cpp
++++ b/master/src/ComputerItemDelegate.cpp
+@@ -131,3 +131,4 @@ void ComputerItemDelegate::drawScreen(QPainter* painter, const QRect& rect, cons
+ 
+-	if (controlInterface->state() == ComputerControlInterface::State::Connected && controlInterface->hasValidFramebuffer())
++	if (controlInterface->isReconnecting() ||
++		(controlInterface->state() == ComputerControlInterface::State::Connected && controlInterface->hasValidFramebuffer()))
+ 	{
+@@ -280,2 +281,7 @@ QString ComputerItemDelegate::subtitle(const ComputerControlInterface::Pointer&
+ {
++	if (controlInterface->isReconnecting() && controlInterface->state() != ComputerControlInterface::State::Connected)
++	{
++		return tr("Reconnecting...");
++	}
++
+ 	switch (controlInterface->state())
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -70,2 +70,7 @@ ComputerControlInterfaceList ComputerMonitoringWidget::selectedComputerControlIn
+ {
++	if (m_menuComputers.isEmpty() == false)
++	{
++		return m_menuComputers;
++	}
++
+ 	ComputerControlInterfaceList computerControlInterfaces;
+@@ -161,2 +166,11 @@ void ComputerMonitoringWidget::alignComputers()
+ 
++void ComputerMonitoringWidget::showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos)
++{
++	m_menuComputers = {computer};
++	showContextMenu(globalPos);
++	m_menuComputers.clear();
++}
++
++
++
+ void ComputerMonitoringWidget::showContextMenu(QPoint globalPos)
+@@ -252,3 +266,6 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
+-	addSortMenu();
++	if (m_menuComputers.isEmpty())
++	{
++		addSortMenu();
++	}
+ }
+diff --git a/master/src/ComputerMonitoringWidget.h b/master/src/ComputerMonitoringWidget.h
+--- a/master/src/ComputerMonitoringWidget.h
++++ b/master/src/ComputerMonitoringWidget.h
+@@ -28,2 +28,4 @@ public:
+ 	void showContextMenu(QPoint globalPos);
++	// the same menu for a computer which does not have to be selected
++	void showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos);
+ 
+@@ -67,2 +69,3 @@ private:
+ 	QMenu* m_featureMenu{};
++	ComputerControlInterfaceList m_menuComputers;
+ 	bool m_ignoreMousePressAndHoldEvent{false};
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -337,2 +337,9 @@ void MainWindow::reloadSubFeatures()
+ 
++void MainWindow::showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos)
++{
++	ui->computerMonitoringWidget->showComputerMenu(computer, globalPos);
++}
++
++
++
+ ComputerControlInterfaceList MainWindow::selectedComputerControlInterfaces() const
+diff --git a/master/src/MainWindow.h b/master/src/MainWindow.h
+--- a/master/src/MainWindow.h
++++ b/master/src/MainWindow.h
+@@ -35,2 +35,3 @@ public:
+ 	ComputerControlInterfaceList selectedComputerControlInterfaces() const;
++	void showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos);
+ 
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -570,3 +570,3 @@ void Ribbon::fillCommandMenu(QMenu* menu, const CommandMenu& commandMenu)
+ 
+-		auto action = menu->addAction(icon(m_master, feature), command == QLatin1String("HandIn") ? tr("Receive files (hand in)...") : title(feature),
++		auto action = menu->addAction(icon(m_master, feature), command == QLatin1String("HandIn") ? tr("Turn in files...") : title(feature),
+ 									  this, [this, command]() { run(command); });
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -162,2 +162,9 @@ ComputerControlInterfaceList VeyonMaster::selectedComputerControlInterfaces() co
+ 
++void VeyonMaster::showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos)
++{
++	m_mainWindow->showComputerMenu(computer, globalPos);
++}
++
++
++
+ ComputerControlInterfaceList VeyonMaster::filteredComputerControlInterfaces() const
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -78,2 +78,4 @@ public:
+ 
++	void showComputerMenu(const ComputerControlInterface::Pointer& computer, QPoint globalPos) override;
++
+ 	// restricts everything to the given computers
+diff --git a/plugins/handin/HandInFeaturePlugin.cpp b/plugins/handin/HandInFeaturePlugin.cpp
+--- a/plugins/handin/HandInFeaturePlugin.cpp
++++ b/plugins/handin/HandInFeaturePlugin.cpp
+@@ -34,3 +34,3 @@ HandInFeaturePlugin::HandInFeaturePlugin(QObject* parent) :
+ 					handInFeatureUid(), Feature::Uid(),
+-					tr("Hand in"), {},
++					tr("Turn in files"), {},
+ 					tr("Choose a folder and let students send you their files."),
+@@ -40,4 +40,4 @@ HandInFeaturePlugin::HandInFeaturePlugin(QObject* parent) :
+ 						Feature::Uid("c91e7a3d-60b4-4d28-8f5c-e3a2017d4b96"), Feature::Uid(),
+-						tr("Open hand-in folder"), {},
+-						tr("Open the folder with the files which students have handed in."),
++						tr("Open turned in files"), {},
++						tr("Open the folder with the files which students have turned in."),
+ 						QStringLiteral(":/filetransfer/collect-files.png")),
+@@ -71,3 +71,3 @@ bool HandInFeaturePlugin::startFeature(VeyonMasterInterface& master, const Featu
+ 		{
+-			QMessageBox::information(master.mainWindow(), tr("Hand in"), tr("There is no folder yet. Click \"Hand in\" to choose one."));
++			QMessageBox::information(master.mainWindow(), tr("Turn in files"), tr("There is no folder yet. Click \"Turn in files\" to choose one."));
+ 		}
+diff --git a/plugins/handin/HandInStudentWindow.cpp b/plugins/handin/HandInStudentWindow.cpp
+--- a/plugins/handin/HandInStudentWindow.cpp
++++ b/plugins/handin/HandInStudentWindow.cpp
+@@ -40,3 +40,3 @@ HandInStudentWindow::HandInStudentWindow(VeyonWorkerInterface& worker) :
+ 	m_browseButton(new QPushButton(tr("Choose files..."), this)),
+-	m_sendButton(new QPushButton(tr("Hand in"), this)),
++	m_sendButton(new QPushButton(tr("Turn in"), this)),
+ 	m_progress(new QProgressBar(this)),
+@@ -46,3 +46,3 @@ HandInStudentWindow::HandInStudentWindow(VeyonWorkerInterface& worker) :
+ 
+-	setWindowTitle(tr("Hand in files"));
++	setWindowTitle(tr("Turn in files"));
+ 	resize(520, 380);
+@@ -50,3 +50,3 @@ HandInStudentWindow::HandInStudentWindow(VeyonWorkerInterface& worker) :
+ 
+-	auto title = new QLabel(tr("Choose the files you want to hand in."), this);
++	auto title = new QLabel(tr("Choose the files you want to turn in."), this);
+ 	auto font = title->font();
+diff --git a/plugins/handin/ReceivedFilesWindow.cpp b/plugins/handin/ReceivedFilesWindow.cpp
+--- a/plugins/handin/ReceivedFilesWindow.cpp
++++ b/plugins/handin/ReceivedFilesWindow.cpp
+@@ -28,3 +28,3 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ {
+-	setWindowTitle(tr("Hand in"));
++	setWindowTitle(tr("Turn in files"));
+ 	resize(720, 500);
+@@ -33,3 +33,3 @@ ReceivedFilesWindow::ReceivedFilesWindow(HandInReceiver* receiver, QWidget* pare
+ 
+-	auto hint = new QLabel(tr("Students click the Veyon icon next to the clock and choose \"Hand in files\". The name which you choose below is added to the file names."), this);
++	auto hint = new QLabel(tr("Students click the Veyon icon next to the clock and choose \"Turn in files\". The name which you choose below is added to the file names."), this);
+ 	hint->setWordWrap(true);
+@@ -160,3 +160,3 @@ void ReceivedFilesWindow::updateSummary()
+ 	const auto active = m_receiver->isActive();
+-	m_startButton->setText(active ? tr("Stop hand in") : tr("Start hand in"));
++	m_startButton->setText(active ? tr("Stop turn in") : tr("Start turn in"));
+ 	m_startButton->setEnabled(active || m_computers.isEmpty() == false);
+@@ -167,3 +167,3 @@ void ReceivedFilesWindow::updateSummary()
+ 	{
+-		m_summary->setText(tr("Hand in has not been started. Choose a folder and click \"Start hand in\" to receive files from %1 computers.").arg(m_computers.size()));
++		m_summary->setText(tr("Turn in has not been started. Choose a folder and click \"Start turn in\" to receive files from %1 computers.").arg(m_computers.size()));
+ 		return;
+@@ -176,4 +176,4 @@ void ReceivedFilesWindow::updateSummary()
+ 	}
+-	const auto summary = tr("%1 of %2 computers have handed in files (%3 files)").arg(computers.size()).arg(m_receiver->computerCount()).arg(m_receiver->files().size());
+-	m_summary->setText(active ? summary : tr("Hand in is closed. %1").arg(summary));
++	const auto summary = tr("%1 of %2 computers have turned in files (%3 files)").arg(computers.size()).arg(m_receiver->computerCount()).arg(m_receiver->files().size());
++	m_summary->setText(active ? summary : tr("Turn in is closed. %1").arg(summary));
+ }
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -32,2 +32,10 @@
+ 
++// see screen lock plugin
++static Feature::Uid screenLockUid()
++{
++	return Feature::Uid("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79");
++}
++
++
++
+ // toolbar for remote-control-widget
+@@ -42,4 +50,6 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	m_launchButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Apps, ThemeIcons::Badge::Play), tr("Launch"))),
+-	m_ctrlAltDelButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Padlock), tr("Ctrl+Alt+Del"), {}, tr("Press Ctrl+Alt+Del on this computer, e.g. to sign in"))),
++	m_actionsButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::EditList), tr("Actions"), {}, tr("Lock or unlock this computer, block the Internet, send files and more"))),
++	m_ctrlAltDelButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Keyboard), tr("Ctrl+Alt+Del"), {}, tr("Press Ctrl+Alt+Del on this computer, e.g. to sign in"))),
+ 	m_powerButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::PowerOff), tr("Power"), {}, tr("Sign in or out, restart or shut down this computer"))),
++	m_lockButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Padlock), tr("Lock"), {}, tr("Lock or unlock the screen, the keyboard and the mouse of this computer"))),
+ 	m_chatButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"))),
+@@ -95,4 +105,14 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 
++	m_actionsButton->setVisible(VeyonCore::component() == VeyonCore::Component::Master);
++	connect(m_actionsButton, &QAbstractButton::clicked, parent, [this, parent]() {
++		parent->showActions(m_actionsButton->mapToGlobal(QPoint{0, m_actionsButton->height()}));
++	});
++
+ 	connect(m_ctrlAltDelButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::sendCtrlAltDel);
+ 
++	connect(m_lockButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::toggleLock);
++	connect(vncView->computerControlInterface().data(), &ComputerControlInterface::activeFeaturesChanged,
++			this, &RemoteAccessWidgetToolBar::updateLockButton);
++	updateLockButton();
++
+ 	const auto powerMenu = new QMenu(this);
+@@ -129,3 +149,5 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	layout->addWidget(m_launchButton);
++	layout->addWidget(m_actionsButton);
+ 	layout->addWidget(m_ctrlAltDelButton);
++	layout->addWidget(m_lockButton);
+ 	layout->addWidget(m_powerButton);
+@@ -333,2 +355,9 @@ void RemoteAccessWidgetToolBar::updateScreens()
+ 
++void RemoteAccessWidgetToolBar::updateLockButton()
++{
++	m_lockButton->setText(m_parent->isLocked() ? tr("Unlock") : tr("Lock"));
++}
++
++
++
+ // opens websites and applications on the remote computer, including the ones saved in Veyon Master
+@@ -735,3 +764,14 @@ void RemoteAccessWidget::showAgain(bool viewOnly)
+ 
+-// also works while the computer is only viewed
++void RemoteAccessWidget::showActions(QPoint globalPos)
++{
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master)
++	{
++		master->showComputerMenu(m_computerControlInterface, globalPos);
++	}
++}
++
++
++
++// also works while the computer is only viewed, the keyboard is needed afterwards
+ void RemoteAccessWidget::sendCtrlAltDel()
+@@ -747,2 +787,20 @@ void RemoteAccessWidget::sendCtrlAltDel()
+ 	}
++
++	m_toolBar->switchMode(false);
++}
++
++
++
++bool RemoteAccessWidget::isLocked() const
++{
++	return m_computerControlInterface->activeFeatures().contains(screenLockUid());
++}
++
++
++
++void RemoteAccessWidget::toggleLock()
++{
++	VeyonCore::featureManager().controlFeature(screenLockUid(),
++											   isLocked() ? FeatureProviderInterface::Operation::Stop : FeatureProviderInterface::Operation::Start,
++											   {}, {m_computerControlInterface});
+ }
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -48,2 +48,3 @@ private:
+ 	void updateLaunchMenu();
++	void updateLockButton();
+ 
+@@ -56,4 +57,6 @@ private:
+ 	ToolButton* m_launchButton;
++	ToolButton* m_actionsButton;
+ 	ToolButton* m_ctrlAltDelButton;
+ 	ToolButton* m_powerButton;
++	ToolButton* m_lockButton;
+ 	ToolButton* m_chatButton;
+@@ -92,2 +95,4 @@ public:
+ 	void sendCtrlAltDel();
++	// everything that can be done with this computer, e.g. unlock it
++	void showActions(QPoint globalPos);
+ 	// signs out the user, restarts or shuts down the computer
+@@ -95,2 +100,4 @@ public:
+ 	void signIn();
++	bool isLocked() const;
++	void toggleLock();
+ 	// the window is used again if the same computer is opened a second time
