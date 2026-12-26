@@ -40,6 +40,8 @@ function Shot($name) {
   } catch { Say "screenshot failed: $_" }
 }
 $start = Get-Date
+try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop | Out-Null } catch { Say "resolution: $_" }
+Start-Sleep 2
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
 Say "installing $($setup.Name)"
 Start-Process $setup.FullName -ArgumentList '/S' -Wait
@@ -96,6 +98,7 @@ function ClickOn($name) {
 }
 function Front { [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 500 }
 function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k) }
+function CloseWindow($name) { $w = Find $name; if ($w) { try { $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() } catch { Say "close ${name}: $_" }; Start-Sleep 2 } }
 function Frozen($seconds) {
   $sw = [System.Diagnostics.Stopwatch]::StartNew(); $frozen = 0.0
   while ($sw.Elapsed.TotalSeconds -lt $seconds) {
@@ -138,14 +141,17 @@ Publish '1 Window'
 Check 'icon next to the clock' ([W]::TrayWindows().Count -gt 0)
 if (Tray 'Ask for help') { Check 'teacher sees the request' (WaitFor 6 { Find 'Help needed' }); Shot 'help' }
 Check 'student can cancel' (Tray 'Cancel help request')
-Tray 'Ask for help' | Out-Null
+Start-Sleep 3
+Check 'student can ask again' (Tray 'Ask for help')
 Ribbon 'Class' 'Clear all requests' 4
 Shot 'help-cleared'
 Publish '2 Help'
 
 # chat
 if (Tray 'Chat with teacher') { Check 'chat window of the teacher opens' ([bool](Find 'My name in the chat:')); Shot 'chat' }
-Keys '%{F4}'
+CloseWindow 'Chat with your teacher'
+CloseWindow 'Class chat'
+Check 'chat closed' (!(Find 'Class chat'))
 Publish '3 Chat'
 
 # hand in
@@ -172,6 +178,8 @@ if (Tray 'Hand in files') {
 }
 $files = @(Get-ChildItem C:\HandIn -File)
 Check 'file handed in' ($files.Count -eq 1 -and (Get-Content $files[0].FullName) -eq 'my essay') ($files.Name -join ', ')
+CloseWindow 'Hand in files'
+CloseWindow 'Hand in'
 Publish '4 Hand in'
 
 # restrictions
