@@ -1,0 +1,127 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -6,2 +6,5 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ 
++**New**
++- **Secure exams in Microsoft Edge**: the taskbar, the start menu, Task Manager, keys like Windows or Alt+Tab and all other programs are blocked until the exam ends.
++
+ **Better**
+diff --git a/plugins/exam/CMakeLists.txt b/plugins/exam/CMakeLists.txt
+--- a/plugins/exam/CMakeLists.txt
++++ b/plugins/exam/CMakeLists.txt
+@@ -7,2 +7,4 @@ build_veyon_plugin(exam
+ 	ExamFeaturePlugin.h
++	ExamLockdown.cpp
++	ExamLockdown.h
+ 	ExamSession.cpp
+@@ -11 +13,5 @@ build_veyon_plugin(exam
+ 	StartExamDialog.h)
++
++if(WIN32)
++	target_link_libraries(exam PRIVATE -lwtsapi32 -ladvapi32)
++endif()
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -6,6 +6,10 @@
+ #include <QSettings>
++#include <QTimer>
+ 
+ #include "ExamFeaturePlugin.h"
++#include "ExamLockdown.h"
+ #include "ExamSession.h"
+ #include "FeatureWorkerManager.h"
++#include "PlatformCoreFunctions.h"
++#include "PlatformUserFunctions.h"
+ #include "StartExamDialog.h"
+@@ -185,2 +189,11 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, const
+ 
++	if (m_examStarted)
++	{
++		ExamLockdown::disableTaskManager();
++	}
++	else
++	{
++		endLockdown();
++	}
++
+ 	if (message.command<Command>() == Command::StartExam ||
+@@ -217,2 +230,4 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ 	{
++		// the last exam may have been interrupted
++		endLockdown();
+ 		return;
+@@ -224,2 +239,3 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ 		store.clear();
++		endLockdown();
+ 		return;
+@@ -229,2 +245,3 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ 	m_examStarted = true;
++	ExamLockdown::disableTaskManager();
+ 	server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(
+@@ -238,2 +255,23 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ 
++// The taskbar is started by the worker of the exam, but this one may not have been able to do it.
++void ExamFeaturePlugin::endLockdown()
++{
++	if (ExamLockdown::restoreTaskManager() == false)
++	{
++		return;
++	}
++
++	QTimer::singleShot(EndLockdownDelay, this, [this]() {
++		const auto user = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
++		if (m_examStarted == false && user.isEmpty() == false && ExamLockdown::isShellRunning() == false)
++		{
++			vWarning() << "starting the taskbar again";
++			VeyonCore::platform().coreFunctions().runProgramAsUser(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe"), {},
++																   user, VeyonCore::platform().coreFunctions().activeDesktopName());
++		}
++	});
++}
++
++
++
+ bool ExamFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -105,2 +105,4 @@ private:
+ 	bool m_examStarted{false};
++	void endLockdown();
++	static constexpr int EndLockdownDelay = 10000;
+ 
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -125,2 +125,4 @@ void ExamSession::end()
+ 
++		m_lockdown.stop();
++
+ 		// contains the history, cookies and logins of the student
+@@ -306,2 +308,4 @@ void ExamSession::startEdge()
+ 
++	m_lockdown.start();
++
+ 	m_edgeRunTime.start();
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -10,2 +10,4 @@
+ 
++#include "ExamLockdown.h"
++
+ // Runs the exam browser in the session of the student
+@@ -66,2 +68,3 @@ private:
+ 	QElapsedTimer m_edgeRunTime;
++	ExamLockdown m_lockdown;
+ 
+diff --git a/plugins/exam/StartExamDialog.cpp b/plugins/exam/StartExamDialog.cpp
+--- a/plugins/exam/StartExamDialog.cpp
++++ b/plugins/exam/StartExamDialog.cpp
+@@ -32,3 +32,3 @@ StartExamDialog::StartExamDialog(QWidget* parent) :
+ 	m_browser->addItem(tr("Take a Test (locks the computer)"), ExamSession::TakeATest);
+-	m_browser->addItem(tr("Microsoft Edge in full screen (less secure)"), ExamSession::EdgeKiosk);
++	m_browser->addItem(tr("Microsoft Edge (blocks the taskbar, keys and other programs)"), ExamSession::EdgeKiosk);
+ 
