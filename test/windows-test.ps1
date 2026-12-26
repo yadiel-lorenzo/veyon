@@ -285,17 +285,18 @@ Check 'chosen program starts' (WaitFor 15 { Get-Process notepad -ErrorAction Sil
 Shot 'browse-started'
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 Publish '5b New functions'
+. $PSScriptRoot/websites.ps1
 
 # exam: all data has to be deleted
 $package = "$env:LOCALAPPDATA\Packages\Microsoft.Windows.SecureAssessmentBrowser_cw5n1h2txyewy"
 $existed = Test-Path $package
 function OldData { New-Item -ItemType Directory -Force "$package\AC\INetCookies", "$package\LocalState\EBWebView\Default" | Out-Null; 'old' | Set-Content "$package\AC\INetCookies\cookie.txt"; 'old' | Set-Content "$package\LocalState\EBWebView\Default\Cookies" }
 OldData
-$profiles = @(Get-ChildItem $env:TEMP -Directory | ForEach-Object FullName)
+$profiles = @(ExamProfiles)
 & $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
 Start-Sleep 12
 Shot 'exam'
-$new = @(Get-ChildItem $env:TEMP -Directory | Where-Object { $profiles -notcontains $_.FullName -and (Test-Path "$($_.FullName)\Default") } | ForEach-Object FullName)
+$new = @(ExamProfiles | Where-Object { $profiles -notcontains $_ })
 Check 'exam opens in Edge' ($new.Count -gt 0) ($new -join ', ')
 Check 'old data of the exam app deleted before the exam' (@(Get-ChildItem $package -Recurse -File).Count -eq 0)
 & $cli feature start student-pc EndExam | Out-Host
@@ -324,7 +325,7 @@ if ($e) {
   Check 'remote control opens' ([bool]$remote) $remote
   [W]::SetCursorPos(900, 300) | Out-Null; Start-Sleep 1; foreach ($d in 200, 120, 60, 40, 33) { [W]::SetCursorPos(900, $d) | Out-Null; Start-Sleep -Milliseconds 200 }
   Start-Sleep 1
-  ClickOn 'Chat' | Out-Null; Start-Sleep 3
+  ChatButton; Start-Sleep 3
   Shot 'remote-chat'
   $order = @([W]::Order($m.Id)); $c = $order.IndexOf('Class chat'); $rr = $order.IndexOf($remote); $mm = $order.IndexOf('Veyon Master')
   Check 'chat in front, remote computer still visible' ($c -ge 0 -and $c -lt $rr -and $rr -lt $mm) ($order -join ' > ')
@@ -415,4 +416,5 @@ Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id 
 Get-ChildItem "$env:TEMP\Veyon*.log", "$env:SystemRoot\Temp\Veyon*.log", "$env:SystemRoot\SystemTemp\Veyon*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ results; $n = $_.Name; Get-Content $_ | Where-Object { $_ -match 'WARN|CRIT|ERR' } | Select-Object -Last 25 | ForEach-Object { Write-Host "[LOG:$n] $_" } }
 Say 'done'
 Publish '8 Six computers'
+. $PSScriptRoot/students.ps1
 exit 0
