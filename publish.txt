@@ -1,10 +1,11 @@
-51992029736
-Refresh button in the remote control window
-Students get a message when they can hand in files
-Student computers stay awake while Veyon Master is connected
-Changing website rules works at once, and students see a page with the approved websites
-Update PCs downloads the new version only once and passes it on
-Sharp pictures when sharing your screen with many computers
-Simpler Veyon Configurator, which can also change the name of the computer
-Windows Update button, Send/Receive tab, new logo
+52008669438
+Ctrl+Alt+Del and Power buttons when you view or control a computer; a double click opens remote control
+Exams also open on computers where students have to sign in first
+New Windows Update window with search and installation on every computer
+Apps and websites window, private Edge windows (InPrivate), right click > Sort by
+Set up my room: name of the teacher, room and number of computers
+Black pictures of computers are loaded again automatically
+Faster file transfer, and faster commands on computers used outside the school network
+Veyon Configurator: recommended settings, buttons above the lists
+Esc leaves the full screen, and Veyon Master can only be started once
 See all changes in About Veyon > What's new
