@@ -1,0 +1,685 @@
+diff --git a/configurator/src/MasterConfigurationPage.cpp b/configurator/src/MasterConfigurationPage.cpp
+--- a/configurator/src/MasterConfigurationPage.cpp
++++ b/configurator/src/MasterConfigurationPage.cpp
+@@ -140,2 +140,11 @@ void MasterConfigurationPage::populateFeatureComboBox()
+ {
++	// see ComputerMonitoringWidget::runDoubleClickFeature()
++	static const auto remoteViewUid = Feature::Uid("a18e545b-1321-4d4e-ac34-adc421c6e9c8");
++	static const auto remoteControlUid = Feature::Uid("ca00ad68-1709-4abe-85e2-48dff6ccf8a2");
++	if (VeyonCore::config().computerDoubleClickFeature() == remoteViewUid &&
++		VeyonCore::config().disabledFeatures().contains(remoteControlUid.toString()) == false)
++	{
++		VeyonCore::config().setComputerDoubleClickFeature(remoteControlUid);
++	}
++
+ 	ui->computerDoubleClickFeature->addItem(QIcon(), tr("<no feature>"), QUuid());
+diff --git a/configurator/src/SetupPage.cpp b/configurator/src/SetupPage.cpp
+--- a/configurator/src/SetupPage.cpp
++++ b/configurator/src/SetupPage.cpp
+@@ -96,2 +96,7 @@ SetupPage::SetupPage(QWidget* parent) :
+ 
++	auto recommendedCard = addCard(tr("Best performance and quality"), tr("Settings which have been chosen for a classroom with about 30 computers. Your rooms, keys and login are not changed."));
++	auto recommendedButton = new QPushButton(tr("Use the recommended settings"));
++	connect(recommendedButton, &QPushButton::clicked, this, &SetupPage::useRecommendedSettings);
++	recommendedCard->addWidget(recommendedButton, 0, Qt::AlignLeft);
++
+ 	auto allButton = new QPushButton(tr("Show all settings"));
+@@ -169,2 +174,40 @@ void SetupPage::connectWidgetsToProperties()
+ 
++// new installations use the same values, this is for computers which have been set up before
++void SetupPage::useRecommendedSettings()
++{
++	using Quality = VncConnectionConfiguration::Quality;
++
++	auto& config = VeyonCore::config();
++
++	// small pictures every second, a computer which is controlled in full quality
++	config.setComputerMonitoringUpdateInterval(1000);
++	config.setComputerMonitoringImageQuality(Quality::High);
++	config.setRemoteAccessImageQuality(Quality::Highest);
++	config.setAutoAdjustMonitoringIconSize(true);
++	config.setConfirmUnsafeActions(true);
++	config.setLogLevel(Logger::LogLevel::Default);
++	config.setLogFileSizeLimitEnabled(true);
++	config.setLogFileRotationEnabled(true);
++
++	// see demo and UltraVNC plugins
++	const auto demo = QStringLiteral("Demo");
++	config.setValue(QStringLiteral("SlowDownThumbnailUpdates"), true, demo);
++	config.setValue(QStringLiteral("FramebufferUpdateInterval"), 50, demo);
++	config.setValue(QStringLiteral("KeyFrameInterval"), 60, demo);
++	config.setValue(QStringLiteral("MemoryLimit"), 128, demo);
++#ifdef Q_OS_WIN
++	const auto ultraVnc = QStringLiteral("UltraVNC");
++	config.setValue(QStringLiteral("DeskDupEngine"), true, ultraVnc);
++	config.setValue(QStringLiteral("PollFullScreen"), true, ultraVnc);
++	config.setValue(QStringLiteral("CaptureLayeredWindows"), true, ultraVnc);
++	config.setValue(QStringLiteral("MaxCPU"), 100, ultraVnc);
++#endif
++
++	resetWidgets();
++
++	QMessageBox::information(this, tr("Recommended settings"), tr("The recommended settings have been selected. Click on Apply to save them."));
++}
++
++
++
+ QString SetupPage::currentComputerName()
+diff --git a/configurator/src/SetupPage.h b/configurator/src/SetupPage.h
+--- a/configurator/src/SetupPage.h
++++ b/configurator/src/SetupPage.h
+@@ -36,2 +36,3 @@ private:
+ 	void renameComputer();
++	void useRecommendedSettings();
+ 	static QString currentComputerName();
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,2 +11,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - *Open website* can use a private window of Edge (InPrivate). It is remembered for saved websites.
++- The window for viewing and controlling a computer has **Ctrl+Alt+Del** and **Power** (sign in, sign out, restart, shut down).
+ - Right click > **Sort by**: computer number, user name, last name, turned on first or asking for help first.
+@@ -18,2 +19,5 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The list *Locations & computers* stays closed until you open it.
++- A computer is opened in one window only, and Veyon Master can be started only once.
++- New installations start with the best settings for quality and speed. On computers which have been set up before, click on *Use the recommended settings* in Veyon Configurator.
++- A double click on a computer opens it with remote control.
+ - *Esc* leaves the full screen when you view or control a computer. In a window it is sent to the computer.
+@@ -21,2 +25,6 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ **Fixed**
++- Commands are carried out at once on computers which belong to the network of a school but are used somewhere else.
++- Veyon Configurator: the buttons to add and remove computers are above the lists, and the old text is not visible anymore while typing a new name.
++- Sending files is faster, and a slow computer does not hold up the others.
++- While somebody signs in or out, the picture of the computer stays visible with "Reconnecting" instead of showing the computer as switched off.
+ - Small pictures of the computers which are black or show only parts of the screen are loaded again automatically.
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -32,2 +32,17 @@ ComputerControlInterface::ComputerControlInterface(const Computer& computer, int
+ 
++	m_reconnectTimer.setSingleShot(true);
++	m_reconnectTimer.setInterval(ReconnectTime);
++	connect(&m_reconnectTimer, &QTimer::timeout, this, [this]() {
++		m_lastPicture = {};
++		Q_EMIT stateChanged();
++	});
++	connect(this, &ComputerControlInterface::framebufferUpdated, this, [this]() {
++		if (m_reconnectTimer.isActive() && state() == State::Connected)
++		{
++			m_reconnectTimer.stop();
++			m_lastPicture = {};
++			Q_EMIT stateChanged();
++		}
++	});
++
+ 	m_serverVersionQueryTimer.setInterval(ServerVersionQueryTimeout);
+@@ -119,2 +134,4 @@ void ComputerControlInterface::stop()
+ 	m_pictureCheckTimer.stop();
++	m_reconnectTimer.stop();
++	m_lastPicture = {};
+ 
+@@ -375,2 +392,9 @@ void ComputerControlInterface::sendFeatureMessage(const FeatureMessage& featureM
+ 
++int ComputerControlInterface::messageQueueSize()
++{
++	return vncConnection() && vncConnection()->isConnected() ? vncConnection()->eventQueueSize() : 0;
++}
++
++
++
+ bool ComputerControlInterface::isMessageQueueEmpty()
+@@ -550,3 +574,12 @@ void ComputerControlInterface::updateState()
+ 		{
+-			m_state = vncConnection()->state();
++			const auto newState = vncConnection()->state();
++			if (m_state == State::Connected && newState != State::Connected && m_reconnectTimer.isActive() == false)
++			{
++				m_lastPicture = scaledFramebuffer();
++				if (m_lastPicture.isNull() == false)
++				{
++					m_reconnectTimer.start();
++				}
++			}
++			m_state = newState;
+ 		}
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -95,2 +95,14 @@ public:
+ 
++	// the connection was lost a moment ago, e.g. because a user signs in or out
++	bool isReconnecting() const
++	{
++		return m_lastPicture.isNull() == false;
++	}
++
++	// last picture before the connection was lost
++	const QImage& lastPicture() const
++	{
++		return m_lastPicture;
++	}
++
+ 	QImage framebuffer() const;
+@@ -156,2 +168,3 @@ public:
+ 	bool isMessageQueueEmpty();
++	int messageQueueSize();
+ 
+@@ -226,2 +239,6 @@ private:
+ 	QSize m_scaledFramebufferSize{};
++
++	static constexpr int ReconnectTime = 20000;
++	QImage m_lastPicture{};
++	QTimer m_reconnectTimer{this};
+ 	int m_timestamp{0};
+diff --git a/core/src/ModernTheme.cpp b/core/src/ModernTheme.cpp
+--- a/core/src/ModernTheme.cpp
++++ b/core/src/ModernTheme.cpp
+@@ -59,3 +59,4 @@ QLineEdit:focus { border-color: @accent; }
+ QLineEdit:disabled { background: @hover; color: @muted; }
+-QAbstractSpinBox QLineEdit, QComboBox QLineEdit, QAbstractItemView QLineEdit { background: transparent; border: none; border-radius: 0px; padding: 0px; }
++QAbstractSpinBox QLineEdit, QComboBox QLineEdit { background: transparent; border: none; border-radius: 0px; padding: 0px; }
++QAbstractItemView QLineEdit { background: @surface; color: @text; border: 1px solid @accent; border-radius: 0px; padding: 0px 2px; }
+ QMenu { background: @surface; color: @text; border: 1px solid @border; padding: 6px; }
+diff --git a/core/src/PasswordDialog.ui b/core/src/PasswordDialog.ui
+--- a/core/src/PasswordDialog.ui
++++ b/core/src/PasswordDialog.ui
+@@ -15,3 +15,5 @@
+      <property name="text">
+-      <string>Please enter your username and password in order to access computers.</string>
++      <string>Please enter your username and password in order to access computers.
++
++Accounts without a password cannot be used, otherwise everybody could control the computers. To open Veyon without a password, choose &quot;Key file&quot; in Veyon Configurator.</string>
+      </property>
+diff --git a/core/src/VeyonConfigurationProperties.h b/core/src/VeyonConfigurationProperties.h
+--- a/core/src/VeyonConfigurationProperties.h
++++ b/core/src/VeyonConfigurationProperties.h
+@@ -71,4 +71,4 @@
+ 	OP(VeyonConfiguration, VeyonCore::config(), Logger::LogLevel, logLevel, setLogLevel, "LogLevel", "Logging", QVariant::fromValue(Logger::LogLevel::Default), Configuration::Property::Flag::Standard) \
+-	OP(VeyonConfiguration, VeyonCore::config(), bool, logFileSizeLimitEnabled, setLogFileSizeLimitEnabled, "LogFileSizeLimitEnabled", "Logging", false, Configuration::Property::Flag::Advanced) \
+-	OP(VeyonConfiguration, VeyonCore::config(), bool, logFileRotationEnabled, setLogFileRotationEnabled, "LogFileRotationEnabled", "Logging", false, Configuration::Property::Flag::Advanced) \
++	OP(VeyonConfiguration, VeyonCore::config(), bool, logFileSizeLimitEnabled, setLogFileSizeLimitEnabled, "LogFileSizeLimitEnabled", "Logging", true, Configuration::Property::Flag::Advanced) \
++	OP(VeyonConfiguration, VeyonCore::config(), bool, logFileRotationEnabled, setLogFileRotationEnabled, "LogFileRotationEnabled", "Logging", true, Configuration::Property::Flag::Advanced) \
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, logToStdErr, setLogToStdErr, "LogToStdErr", "Logging", true, Configuration::Property::Flag::Advanced) \
+@@ -109,3 +109,3 @@
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, accessControlForMasterEnabled, setAccessControlForMasterEnabled, "AccessControlForMasterEnabled", "Master", false, Configuration::Property::Flag::Standard) \
+-	OP(VeyonConfiguration, VeyonCore::config(), bool, autoAdjustMonitoringIconSize, setAutoAdjustMonitoringIconSize, "AutoAdjustMonitoringIconSize", "Master", false, Configuration::Property::Flag::Standard) \
++	OP(VeyonConfiguration, VeyonCore::config(), bool, autoAdjustMonitoringIconSize, setAutoAdjustMonitoringIconSize, "AutoAdjustMonitoringIconSize", "Master", true, Configuration::Property::Flag::Standard) \
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, autoSelectCurrentLocation, setAutoSelectCurrentLocation, "AutoSelectCurrentLocation", "Master", false, Configuration::Property::Flag::Standard) \
+@@ -118,6 +118,6 @@
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, hideComputerFilter, setHideComputerFilter, "HideComputerFilter", "Master", false, Configuration::Property::Flag::Standard) \
+-	OP(VeyonConfiguration, VeyonCore::config(), QUuid, computerDoubleClickFeature, setComputerDoubleClickFeature, "ComputerDoubleClickFeature", "Master", QUuid(QStringLiteral("a18e545b-1321-4d4e-ac34-adc421c6e9c8")), Configuration::Property::Flag::Standard) \
++	OP(VeyonConfiguration, VeyonCore::config(), QUuid, computerDoubleClickFeature, setComputerDoubleClickFeature, "ComputerDoubleClickFeature", "Master", QUuid(QStringLiteral("ca00ad68-1709-4abe-85e2-48dff6ccf8a2")), Configuration::Property::Flag::Standard) \
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, enforceSelectedModeForClients, setEnforceSelectedModeForClients, "EnforceSelectedModeForClients", "Master", false, Configuration::Property::Flag::Standard) \
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, autoOpenComputerSelectPanel, setAutoOpenComputerSelectPanel, "AutoOpenComputerSelectPanel", "Master", false, Configuration::Property::Flag::Standard) \
+-	OP(VeyonConfiguration, VeyonCore::config(), bool, confirmUnsafeActions, setConfirmUnsafeActions, "ConfirmUnsafeActions", "Master", false, Configuration::Property::Flag::Standard) \
++	OP(VeyonConfiguration, VeyonCore::config(), bool, confirmUnsafeActions, setConfirmUnsafeActions, "ConfirmUnsafeActions", "Master", true, Configuration::Property::Flag::Standard) \
+ 	OP(VeyonConfiguration, VeyonCore::config(), bool, showFeatureWindowsOnSameScreen, setShowFeatureWindowsOnSameScreen, "ShowFeatureWindowsOnSameScreen", "Master", false, Configuration::Property::Flag::Standard) \
+diff --git a/core/src/VncConnection.cpp b/core/src/VncConnection.cpp
+--- a/core/src/VncConnection.cpp
++++ b/core/src/VncConnection.cpp
+@@ -994,2 +994,10 @@ void VncConnection::enqueueEvent(VncEvent* event)
+ 
++int VncConnection::eventQueueSize()
++{
++	QMutexLocker lock(&m_eventQueueMutex);
++	return m_eventQueue.size();
++}
++
++
++
+ bool VncConnection::isEventQueueEmpty()
+diff --git a/core/src/VncConnection.h b/core/src/VncConnection.h
+--- a/core/src/VncConnection.h
++++ b/core/src/VncConnection.h
+@@ -90,2 +90,3 @@ public:
+ 	bool isEventQueueEmpty();
++	int eventQueueSize();
+ 
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -421,2 +421,22 @@ QImage ComputerControlListModel::computerDecorationRole(const ComputerControlInt
+ {
++	// keep the picture if the connection is lost for a moment only, e.g. while a user signs in
++	if (controlInterface->isReconnecting() && visibilityMode() != VisibilityMode::Hidden)
++	{
++		auto image = controlInterface->lastPicture().convertToFormat(QImage::Format_ARGB32_Premultiplied);
++		if (visibilityMode() == VisibilityMode::Blurred)
++		{
++			qt_blurImage(image, std::max(10, controlInterface->scaledFramebufferSize().width() / 64), false, 0);
++		}
++
++		QPainter painter(&image);
++		painter.fillRect(image.rect(), QColor(15, 23, 42, 150));
++		auto font = painter.font();
++		font.setPixelSize(std::max(11, image.height() / 9));
++		font.setBold(true);
++		painter.setFont(font);
++		painter.setPen(Qt::white);
++		painter.drawText(image.rect(), Qt::AlignCenter, tr("Reconnecting..."));
++		return image;
++	}
++
+ 	switch (controlInterface->state())
+@@ -585,2 +605,7 @@ QString ComputerControlListModel::computerStateDescription(const ComputerControl
+ {
++	if (controlInterface->isReconnecting())
++	{
++		return tr("Reconnecting, e.g. because a user signs in or out");
++	}
++
+ 	switch (controlInterface->state())
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -335,3 +335,15 @@ void ComputerMonitoringWidget::runDoubleClickFeature(const QModelIndex& index)
+ {
+-	const Feature& feature = VeyonCore::featureManager().feature(VeyonCore::config().computerDoubleClickFeature());
++	auto featureUid = Feature::Uid(VeyonCore::config().computerDoubleClickFeature());
++
++	// remote view was the default before and has been saved on many computers, but computers are always opened
++	// with remote control now
++	static const auto remoteViewUid = Feature::Uid("a18e545b-1321-4d4e-ac34-adc421c6e9c8");
++	static const auto remoteControlUid = Feature::Uid("ca00ad68-1709-4abe-85e2-48dff6ccf8a2");
++	if (featureUid == remoteViewUid &&
++		VeyonCore::config().disabledFeatures().contains(remoteControlUid.toString()) == false)
++	{
++		featureUid = remoteControlUid;
++	}
++
++	const Feature& feature = VeyonCore::featureManager().feature(featureUid);
+ 
+diff --git a/master/src/main.cpp b/master/src/main.cpp
+--- a/master/src/main.cpp
++++ b/master/src/main.cpp
+@@ -3,4 +3,10 @@
+ 
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
+ #include <QApplication>
++#include <QDir>
+ #include <QJsonArray>
++#include <QLockFile>
+ #include <QMessageBox>
+@@ -16,4 +22,26 @@
+ 
++#ifdef Q_OS_WIN
++// brings the window of the program which is running already to the front
++static BOOL CALLBACK showMainWindow(HWND window, LPARAM)
++{
++	std::array<wchar_t, 64> title{};
++	if (IsWindowVisible(window) && GetWindowTextW(window, title.data(), int(title.size())) > 0 &&
++		QString::fromWCharArray(title.data()).startsWith(QLatin1String("Veyon Master")))
++	{
++		if (IsIconic(window))
++		{
++			ShowWindow(window, SW_RESTORE);
++		}
++		SetForegroundWindow(window);
++		return FALSE;
++	}
++	return TRUE;
++}
++#endif
++
++
+ int main(int argc, char** argv)
+ {
++	static constexpr auto LockTimeout = 2000;
++
+ 	VeyonCore::setupApplicationParameters();
+@@ -33,2 +61,15 @@ int main(int argc, char** argv)
+ 
++	// wait a moment as the program may just be restarting
++	QLockFile lockFile(QDir::temp().filePath(QStringLiteral("veyon-master.lock")));
++	lockFile.setStaleLockTime(0);
++	if (lockFile.tryLock(LockTimeout) == false && lockFile.error() == QLockFile::LockFailedError)
++	{
++		QMessageBox::information(nullptr, MainWindow::tr("Veyon Master"),
++								 MainWindow::tr("Another instance of Veyon Master is already running."));
++#ifdef Q_OS_WIN
++		EnumWindows(showMainWindow, 0);
++#endif
++		return 0;
++	}
++
+ 	QSplashScreen splashScreen(QPixmap(QStringLiteral(":/master/splash.png")));
+diff --git a/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.cpp b/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.cpp
+--- a/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.cpp
++++ b/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.cpp
+@@ -67,2 +67,4 @@ void BuiltinDirectoryConfigurationPage::addLocation()
+ 	ui->locationTableWidget->setCurrentCell(ui->locationTableWidget->rowCount() - 1, 0);
++	// the name can be written at once
++	ui->locationTableWidget->editItem(ui->locationTableWidget->currentItem());
+ }
+@@ -169,2 +171,4 @@ void BuiltinDirectoryConfigurationPage::addComputer()
+ 	ui->computerTableWidget->setCurrentCell(ui->computerTableWidget->rowCount() - 1, 0);
++	// the name can be written at once
++	ui->computerTableWidget->editItem(ui->computerTableWidget->currentItem());
+ }
+diff --git a/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.ui b/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.ui
+--- a/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.ui
++++ b/plugins/builtindirectory/BuiltinDirectoryConfigurationPage.ui
+@@ -23,3 +23,3 @@
+      </property>
+-     <layout class="QGridLayout" name="gridLayout_2" rowstretch="0,1,0,0" columnstretch="0,1">
++     <layout class="QGridLayout" name="gridLayout_2" rowstretch="0,0,1,0" columnstretch="0,1">
+       <item row="0" column="1">
+@@ -38,3 +38,3 @@
+       </item>
+-      <item row="2" column="1">
++      <item row="1" column="1">
+        <layout class="QHBoxLayout" name="horizontalLayout">
+@@ -46,3 +46,3 @@
+           <property name="text">
+-           <string/>
++           <string>Add</string>
+           </property>
+@@ -56,2 +56,8 @@
+          <widget class="QPushButton" name="removeComputerButton">
++          <property name="minimumSize">
++           <size>
++            <width>105</width>
++            <height>0</height>
++           </size>
++          </property>
+           <property name="toolTip">
+@@ -60,3 +66,3 @@
+           <property name="text">
+-           <string/>
++           <string>Remove</string>
+           </property>
+@@ -111,3 +117,3 @@
+       </item>
+-      <item row="1" column="1">
++      <item row="2" column="1">
+        <widget class="QTableWidget" name="computerTableWidget">
+@@ -142,3 +148,3 @@
+       </item>
+-      <item row="2" column="0">
++      <item row="1" column="0">
+        <layout class="QHBoxLayout" name="horizontalLayout_2">
+@@ -150,3 +156,3 @@
+           <property name="text">
+-           <string/>
++           <string>Add</string>
+           </property>
+@@ -160,2 +166,8 @@
+          <widget class="QPushButton" name="removeLocationButton">
++          <property name="minimumSize">
++           <size>
++            <width>105</width>
++            <height>0</height>
++           </size>
++          </property>
+           <property name="toolTip">
+@@ -164,3 +176,3 @@
+           <property name="text">
+-           <string/>
++           <string>Remove</string>
+           </property>
+@@ -215,3 +227,3 @@
+       </item>
+-      <item row="1" column="0">
++      <item row="2" column="0">
+        <widget class="QTableWidget" name="locationTableWidget">
+diff --git a/plugins/filetransfer/FileTransferController.cpp b/plugins/filetransfer/FileTransferController.cpp
+--- a/plugins/filetransfer/FileTransferController.cpp
++++ b/plugins/filetransfer/FileTransferController.cpp
+@@ -193,2 +193,8 @@ void FileTransferController::process()
+ 
++		// wait until the slowest computer has got everything
++		if (m_currentFileIndex + 1 >= m_files.count() && allQueuesEmpty() == false)
++		{
++			break;
++		}
++
+ 		if (++m_currentFileIndex >= m_files.count())
+@@ -259,4 +265,4 @@ bool FileTransferController::transferFile()
+ 
+-	// wait for all clients to catch up and current data chunk to be read completely
+-	if (allQueuesEmpty() == false || m_fileReadThread->isChunkReady() == false)
++	// wait for computers which are too far behind and current data chunk to be read completely
++	if (isAnyQueueFull() || m_fileReadThread->isChunkReady() == false)
+ 	{
+@@ -315,2 +321,11 @@ QString FileTransferController::currentTargetFileName() const
+ 
++bool FileTransferController::isAnyQueueFull()
++{
++	return std::any_of(m_interfaces.cbegin(), m_interfaces.cend(), [](const ComputerControlInterface::Pointer& controlInterface) {
++		return controlInterface->messageQueueSize() >= MaximumQueueSize;
++	});
++}
++
++
++
+ bool FileTransferController::allQueuesEmpty()
+diff --git a/plugins/filetransfer/FileTransferController.h b/plugins/filetransfer/FileTransferController.h
+--- a/plugins/filetransfer/FileTransferController.h
++++ b/plugins/filetransfer/FileTransferController.h
+@@ -74,2 +74,3 @@ private:
+ 	bool allQueuesEmpty();
++	bool isAnyQueueFull();
+ 
+@@ -77,4 +78,7 @@ private:
+ 
+-	static constexpr int ProcessInterval = 25;
++	static constexpr int ProcessInterval = 5;
+ 	static constexpr int ChunkSize = 256 * 1024;
++	// a slow computer may be this many chunks behind until the others have to wait for it, the memory is
++	// needed only once as all computers share the same data
++	static constexpr int MaximumQueueSize = 32;
+ 
+diff --git a/plugins/platform/windows/WtsSessionManager.cpp b/plugins/platform/windows/WtsSessionManager.cpp
+--- a/plugins/platform/windows/WtsSessionManager.cpp
++++ b/plugins/platform/windows/WtsSessionManager.cpp
+@@ -7,2 +7,4 @@
+ 
++#include <QScopeGuard>
++
+ #include "WindowsCoreFunctions.h"
+@@ -201,19 +203,38 @@ WtsSessionManager::ProcessId WtsSessionManager::findUserProcessId(const QString&
+ 	WindowsCoreFunctions::SecurityIdentifierBuffer userSIDBuffer{};
+-	const auto userSID = reinterpret_cast<PSID>(userSIDBuffer.data());
+-	DWORD sidLen = userSIDBuffer.size();
+-	std::array<wchar_t, DOMAIN_LENGTH> domainName{};
+-	DWORD domainLen = domainName.size();
+-	SID_NAME_USE sidNameUse;
+-
+-	if (LookupAccountName(nullptr, // system name
+-						  WindowsCoreFunctions::toConstWCharArray(userName),
+-						  userSID,
+-						  &sidLen,
+-						  domainName.data(),
+-						  &domainLen,
+-						  &sidNameUse) == false)
++	auto userSID = reinterpret_cast<PSID>(userSIDBuffer.data());
++
++	// The user who is signed in is known already. Looking up the name can take a long time if the computer
++	// belongs to a domain which cannot be reached at the moment, e.g. at home.
++	PSID sessionUserSID = nullptr;
++	const auto sessionId = currentSession();
++	if (sessionId != InvalidSession &&
++		userName.section(QLatin1Char('\\'), -1).compare(querySessionInformation(sessionId, SessionInfo::UserName), Qt::CaseInsensitive) == 0)
+ 	{
+-		const auto error = GetLastError();
+-		vCritical() << "could not look up SID structure:" << error;
+-		return InvalidProcess;
++		const auto sid = queryUserSid(sessionId);
++		if (sid.isEmpty() == false && ConvertStringSidToSidW(WindowsCoreFunctions::toConstWCharArray(sid), &sessionUserSID))
++		{
++			userSID = sessionUserSID;
++		}
++	}
++	const auto freeSessionUserSID = qScopeGuard([&sessionUserSID]() { LocalFree(sessionUserSID); });
++
++	if (sessionUserSID == nullptr)
++	{
++		DWORD sidLen = userSIDBuffer.size();
++		std::array<wchar_t, DOMAIN_LENGTH> domainName{};
++		DWORD domainLen = domainName.size();
++		SID_NAME_USE sidNameUse;
++
++		if (LookupAccountName(nullptr, // system name
++							  WindowsCoreFunctions::toConstWCharArray(userName),
++							  userSID,
++							  &sidLen,
++							  domainName.data(),
++							  &domainLen,
++							  &sidNameUse) == false)
++		{
++			const auto error = GetLastError();
++			vCritical() << "could not look up SID structure:" << error;
++			return InvalidProcess;
++		}
+ 	}
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+@@ -361,2 +361,14 @@ void RemoteAccessFeaturePlugin::createRemoteAccessWindow(const ComputerControlIn
+ {
++	// a computer is shown in one window only
++	const auto computer = computerControlInterface->computer().hostName();
++	for (const auto& view : std::as_const(m_vncViews))
++	{
++		const auto window = qobject_cast<RemoteAccessWidget*>(view.first.data());
++		if (window && window->computerControlInterface()->computer().hostName().compare(computer, Qt::CaseInsensitive) == 0)
++		{
++			window->showAgain(viewOnly);
++			return;
++		}
++	}
++
+ 	auto widget = new RemoteAccessWidget(computerControlInterface, viewOnly,
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -10,2 +10,3 @@
+ #include <QMenu>
++#include <QMessageBox>
+ #include <QMimeData>
+@@ -41,2 +42,4 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	m_launchButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Apps, ThemeIcons::Badge::Play), tr("Launch"))),
++	m_ctrlAltDelButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Padlock), tr("Ctrl+Alt+Del"), {}, tr("Press Ctrl+Alt+Del on this computer, e.g. to sign in"))),
++	m_powerButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::PowerOff), tr("Power"), {}, tr("Sign in or out, restart or shut down this computer"))),
+ 	m_chatButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"))),
+@@ -92,2 +95,23 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 
++	connect(m_ctrlAltDelButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::sendCtrlAltDel);
++
++	const auto powerMenu = new QMenu(this);
++	if (VeyonCore::component() == VeyonCore::Component::Master)
++	{
++		powerMenu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Person), tr("Sign in..."), parent, &RemoteAccessWidget::signIn);
++	}
++	const auto addPowerAction = [=](ThemeIcons::Picture picture, const QString& text, const char* featureUid, const QString& question) {
++		powerMenu->addAction(ThemeIcons::picture(picture), text, parent, [=]() { parent->controlPower(Feature::Uid(featureUid), question); });
++	};
++	addPowerAction(ThemeIcons::Picture::Person, tr("Sign out"), "7311d43d-ab53-439e-a03a-8cb25f7ed526",
++				   tr("Do you want to sign out the user of %1? Work which has not been saved will be lost."));
++	powerMenu->addSeparator();
++	addPowerAction(ThemeIcons::Picture::Restart, tr("Restart"), "4f7d98f0-395a-4fff-b968-e49b8d0f748c",
++				   tr("Do you want to restart %1? Work which has not been saved will be lost."));
++	addPowerAction(ThemeIcons::Picture::PowerOff, tr("Shut down"), "6f5a27a0-0e2f-496e-afcc-7aae62eede10",
++				   tr("Do you want to shut down %1? Work which has not been saved will be lost."));
++	m_powerButton->setMenu(powerMenu);
++	m_powerButton->setPopupMode(QToolButton::InstantPopup);
++	m_powerButton->setObjectName(QStringLiteral("power"));
++
+ 	const auto launchMenu = new QMenu(this);
+@@ -105,2 +129,4 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	layout->addWidget(m_launchButton);
++	layout->addWidget(m_ctrlAltDelButton);
++	layout->addWidget(m_powerButton);
+ 	layout->addWidget(m_chatButton);
+@@ -602,2 +628,12 @@ void RemoteAccessWidgetToolBar::leaveFullScreen()
+ 
++void RemoteAccessWidgetToolBar::switchMode(bool viewOnly)
++{
++	if (m_viewOnlyButton)
++	{
++		m_viewOnlyButton->setChecked(viewOnly);
++	}
++}
++
++
++
+ void RemoteAccessWidget::toggleFullScreen(bool _on)
+@@ -685,2 +721,54 @@ void RemoteAccessWidget::slowDownThumbnails(bool slowDown)
+ 
++void RemoteAccessWidget::showAgain(bool viewOnly)
++{
++	if (isMinimized())
++	{
++		setWindowState(windowState() & ~Qt::WindowMinimized);
++	}
++	show();
++	VeyonCore::platform().coreFunctions().raiseWindow(this, false);
++
++	m_toolBar->switchMode(viewOnly);
++}
++
++
++
++// also works while the computer is only viewed
++void RemoteAccessWidget::sendCtrlAltDel()
++{
++	const auto connection = m_vncView->connection();
++	for (const auto key : {XK_Control_L, XK_Alt_L, XK_Delete})
++	{
++		connection->keyEvent(key, true);
++	}
++	for (const auto key : {XK_Delete, XK_Alt_L, XK_Control_L})
++	{
++		connection->keyEvent(key, false);
++	}
++}
++
++
++
++void RemoteAccessWidget::controlPower(Feature::Uid featureUid, const QString& question)
++{
++	if (QMessageBox::question(this, windowTitle(), question.arg(m_computerControlInterface->computerName())) == QMessageBox::Yes)
++	{
++		VeyonCore::featureManager().controlFeature(featureUid, FeatureProviderInterface::Operation::Start, {}, {m_computerControlInterface});
++	}
++}
++
++
++
++void RemoteAccessWidget::signIn()
++{
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master)
++	{
++		VeyonCore::featureManager().startFeature(*master, VeyonCore::featureManager().feature(Feature::Uid("7310707d-3918-460d-a949-65bd152cb958")),
++												 {m_computerControlInterface});
++	}
++}
++
++
++
+ void RemoteAccessWidget::openChat()
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -41,2 +41,3 @@ public:
+ 	void leaveFullScreen();
++	void switchMode(bool viewOnly);
+ 
+@@ -55,2 +56,4 @@ private:
+ 	ToolButton* m_launchButton;
++	ToolButton* m_ctrlAltDelButton;
++	ToolButton* m_powerButton;
+ 	ToolButton* m_chatButton;
+@@ -88,2 +91,8 @@ public:
+ 	void openChat();
++	void sendCtrlAltDel();
++	// signs out the user, restarts or shuts down the computer
++	void controlPower(Feature::Uid featureUid, const QString& question);
++	void signIn();
++	// the window is used again if the same computer is opened a second time
++	void showAgain(bool viewOnly);
+ 	void refresh();
