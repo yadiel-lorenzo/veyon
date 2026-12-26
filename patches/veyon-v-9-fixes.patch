@@ -1,0 +1,28 @@
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -664,2 +664,4 @@ void Ribbon::updateStates()
+ 			entry.button->setChecked(enabled);
++			const auto picture = entry.command == studentChatCommand() ? ThemeIcons::Picture::Callout : ThemeIcons::Picture::Speaker;
++			entry.button->setIcon(ThemeIcons::picture(picture, enabled ? ThemeIcons::Badge::None : ThemeIcons::Badge::Blocked));
+ 			entry.button->setText(enabled ? QStringLiteral("\u2713 ") + title(entry.feature) : tr("%1 off").arg(title(entry.feature)));
+diff --git a/master/src/CheckableItemProxyModel.cpp b/master/src/CheckableItemProxyModel.cpp
+--- a/master/src/CheckableItemProxyModel.cpp
++++ b/master/src/CheckableItemProxyModel.cpp
+@@ -153,6 +153,13 @@ void CheckableItemProxyModel::loadStates(const QJsonArray& data)
+ 									 Qt::MatchExactly | Qt::MatchRecursive);
+-		if (indexList.isEmpty() == false &&
+-			hasChildren(indexList.first()) == false)
++		if (indexList.isEmpty() == false)
+ 		{
+-			setData(indexList.first(), Qt::Checked, Qt::CheckStateRole);
++			if (hasChildren(indexList.first()))
++			{
++				// also check computers which have been added to the location in the meantime
++				setChildData(indexList.first(), Qt::Checked);
++			}
++			else
++			{
++				setData(indexList.first(), Qt::Checked, Qt::CheckStateRole);
++			}
+ 		}
