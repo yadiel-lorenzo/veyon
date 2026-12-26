@@ -1,0 +1,177 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -6,2 +6,10 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ 
++**Better**
++- *Lock* changes to *Unlock* when the computers have been locked with the phone, and back again.
++
++**Fixed**
++- New website rules also reach browsers which have just been opened.
++
++## 4.11.7.31
++
+ **New**
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -1001,2 +1001,55 @@ void Ribbon::addRemoveMenu(QMenu* menu, const Feature& feature, const FeatureLis
+ 
++// The screens may also be locked or unlocked with the app of the teacher
++void Ribbon::adoptMode(const ComputerControlInterfaceList& computers)
++{
++	if (m_master.currentMode() != m_knownMode)
++	{
++		m_knownMode = m_master.currentMode();
++		m_modeSeen = false;
++		m_modeTimer.start();
++	}
++
++	const auto isActiveSomewhere = [&computers](Feature::Uid uid) {
++		return std::any_of(computers.begin(), computers.end(), [uid](const ComputerControlInterface::Pointer& computer) { return computer->activeFeatures().contains(uid); });
++	};
++
++	const auto monitoring = findFeature(QStringLiteral("MonitoringMode")).uid();
++	auto mode = m_knownMode;
++
++	for (const auto& name : {QStringLiteral("ScreenLock"), QStringLiteral("Demo")})
++	{
++		const auto uid = findFeature(name).uid();
++		const auto subFeatures = m_master.subFeatures(uid);
++		const auto isCurrent = m_knownMode == uid ||
++			std::any_of(subFeatures.begin(), subFeatures.end(), [this](const Feature& feature) { return feature.uid() == m_knownMode; });
++
++		if (isActiveSomewhere(uid))
++		{
++			if (isCurrent)
++			{
++				m_modeSeen = true;
++			}
++			else if (m_knownMode == monitoring)
++			{
++				mode = uid;
++			}
++		}
++		else if (isCurrent && m_modeSeen && computers.isEmpty() == false)
++		{
++			mode = monitoring;
++		}
++	}
++
++	if (mode != m_knownMode && m_modeTimer.elapsed() > ModeSettleTime)
++	{
++		m_master.adoptMode(mode);
++		m_knownMode = mode;
++		m_modeSeen = mode != monitoring;
++		m_modeTimer.start();
++		reloadMenus();
++	}
++}
++
++
++
+ // shows which mode is active and what is in effect on the computers
+@@ -1011,2 +1064,4 @@ void Ribbon::updateStates()
+ 
++	adoptMode(computers);
++
+ 	for (const auto& entry : std::as_const(m_buttons))
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -4,2 +4,3 @@
+ 
++#include <QElapsedTimer>
+ #include <QTimer>
+@@ -7,2 +8,3 @@
+ 
++#include "ComputerControlInterface.h"
+ #include "ComputerGroups.h"
+@@ -117,2 +119,3 @@ private:
+ 	void updateStates();
++	void adoptMode(const ComputerControlInterfaceList& computers);
+ 	void updateHeight();
+@@ -135,2 +138,7 @@ private:
+ 	QTimer m_stateTimer;
++	Feature::Uid m_knownMode;
++	bool m_modeSeen{false};
++	QElapsedTimer m_modeTimer;
++	// computers report what is active a moment later
++	static constexpr int ModeSettleTime = 5000;
+ 
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -82,2 +82,8 @@ public:
+ public Q_SLOTS:
++	// shows a mode which has been started by somebody else, e.g. with the phone of the teacher
++	void adoptMode(Feature::Uid mode)
++	{
++		m_currentMode = mode;
++	}
++
+ 	void runFeature(const Feature& feature);
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -208,5 +208,10 @@ bool changeLocalPolicy()
+ 
+-// makes running browsers read their policies again instead of having to restart them
+-void refreshBrowsers()
++#endif
++
++}
++
++
++void BrowserPolicy::refreshBrowsers()
+ {
++#ifdef Q_OS_WIN
+ 	if (changeLocalPolicy() == false)
+@@ -220,5 +225,3 @@ void refreshBrowsers()
+ 	}
+-}
+ #endif
+-
+ }
+@@ -226,2 +229,3 @@ void refreshBrowsers()
+ 
++
+ QStringList BrowserPolicy::parseWebsites(const QStringList& lines)
+diff --git a/plugins/webcontrol/BrowserPolicy.h b/plugins/webcontrol/BrowserPolicy.h
+--- a/plugins/webcontrol/BrowserPolicy.h
++++ b/plugins/webcontrol/BrowserPolicy.h
+@@ -31,2 +31,5 @@ public:
+ 	static bool apply(Mode mode, const QStringList& websites);
++
++	// makes running browsers read their policies again instead of having to restart them
++	static void refreshBrowsers();
+ };
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.cpp b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+--- a/plugins/webcontrol/WebControlFeaturePlugin.cpp
++++ b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+@@ -51,2 +51,6 @@ WebControlFeaturePlugin::WebControlFeaturePlugin(QObject* parent) :
+ 		m_websiteGuard.setRules(m_mode, BrowserPolicy::currentWebsites());
++
++		m_secondRefreshTimer.setSingleShot(true);
++		m_secondRefreshTimer.setInterval(SecondRefreshDelay);
++		connect(&m_secondRefreshTimer, &QTimer::timeout, this, []() { BrowserPolicy::refreshBrowsers(); });
+ 	}
+@@ -153,2 +157,3 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 	m_websiteGuard.setRules(m_mode, websites);
++	m_secondRefreshTimer.start();
+ 
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -4,2 +4,4 @@
+ 
++#include <QTimer>
++
+ #include "BrowserPolicy.h"
+@@ -95,2 +97,6 @@ private:
+ 
++	// browsers which have just been started may miss the first notification
++	static constexpr int SecondRefreshDelay = 8000;
++	QTimer m_secondRefreshTimer;
++
+ 	BrowserPolicy::Mode m_mode{BrowserPolicy::Unrestricted};
