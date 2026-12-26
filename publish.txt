@@ -1,6 +1,10 @@
-51984634286
-The browser stays open when you choose "Approved sites only" or "Block listed sites"
-Updates sent to students never install Veyon Master and remove it if it is there
-Hand in: use the Windows user name, the computer name or the register for the file names
-Chat opened from the remote control window stays in front
-History and logins of exams are deleted when the exam ends
+51992029736
+Refresh button in the remote control window
+Students get a message when they can hand in files
+Student computers stay awake while Veyon Master is connected
+Changing website rules works at once, and students see a page with the approved websites
+Update PCs downloads the new version only once and passes it on
+Sharp pictures when sharing your screen with many computers
+Simpler Veyon Configurator, which can also change the name of the computer
+Windows Update button, Send/Receive tab, new logo
+See all changes in About Veyon > What's new
