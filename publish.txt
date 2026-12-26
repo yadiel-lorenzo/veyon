@@ -1,11 +1,8 @@
-52008669438
-Ctrl+Alt+Del and Power (sign in, sign out, restart, shut down) in the remote control window
-Double click opens a computer with remote control, each computer in one window only
-Exams open on computers where students have to sign in first
-Window for Windows Update and window for apps and websites
-Open websites in a private window of Edge (InPrivate)
-Sort computers with a right click
-Set up my room: name of the teacher, room and number of computers
-Faster file transfer, best settings for new installations
-Black pictures of computers are loaded again automatically
+52012330258
+Lock, apps, websites and all other commands are faster, above all on slow computers
+Lock/Unlock and Actions (everything that can be done with a computer) in the remote control window
+The exam opens in Microsoft Edge on computers which ask for Ctrl+Alt+Del
+Closing the chat also closes it on the computers of the students
+Hand in is now called Turn in files
+Computers stay visible while somebody signs in or out
 See all changes in About Veyon > What's new
