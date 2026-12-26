@@ -1,0 +1,379 @@
+diff --git a/master/src/ComputerItemDelegate.cpp b/master/src/ComputerItemDelegate.cpp
+--- a/master/src/ComputerItemDelegate.cpp
++++ b/master/src/ComputerItemDelegate.cpp
+@@ -5,2 +5,3 @@
+ #include <QPainter>
++#include <QPainterPath>
+ 
+@@ -9,2 +10,3 @@
+ #include "FeatureManager.h"
++#include "HelpRequest.h"
+ #include "ThemeIcons.h"
+@@ -23,9 +25,79 @@ void ComputerItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem&
+ {
+-	QStyledItemDelegate::paint(painter, option, index);
++	if (index.isValid() == false || index.model() == nullptr)
++	{
++		return;
++	}
++
++	const auto controlInterface = index.data(ComputerControlListModel::ControlInterfaceRole).value<ComputerControlInterface::Pointer>();
++	if (controlInterface.isNull())
++	{
++		QStyledItemDelegate::paint(painter, option, index);
++		return;
++	}
++
++	const auto selected = option.state.testFlag(QStyle::State_Selected);
++	const auto connected = controlInterface->state() == ComputerControlInterface::State::Connected;
++	const auto& palette = option.palette;
+ 
+-	if (index.isValid() && index.model())
++	painter->save();
++	painter->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
++
++	const QRect screenRect{option.rect.x() + (option.rect.width() - option.decorationSize.width()) / 2, option.rect.y() + Margin,
++						   option.decorationSize.width(), option.decorationSize.height()};
++
++	drawScreen(painter, screenRect, index, controlInterface);
++
++	const auto needsHelp = HelpRequest::isActive(controlInterface);
++	if (needsHelp)
+ 	{
+-		drawFeatureIcons(painter, option.rect.topLeft(),
+-						 index.model()->data(index, ComputerControlListModel::ControlInterfaceRole).value<ComputerControlInterface::Pointer>());
++		drawHelpRequest(painter, screenRect, option.font);
+ 	}
++
++	// frame
++	auto frameColor = palette.color(QPalette::Text);
++	frameColor.setAlpha(option.state.testFlag(QStyle::State_MouseOver) ? 110 : 45);
++	const auto frameWidth = needsHelp ? 4.0 : selected ? 3.0 : 1.0;
++	painter->setPen(QPen(selected ? palette.color(QPalette::Highlight) : needsHelp ? helpColor() : frameColor, frameWidth));
++	painter->setBrush(Qt::NoBrush);
++	painter->drawRoundedRect(QRectF(screenRect).adjusted(0.5, 0.5, -0.5, -0.5), Radius, Radius);
++
++	if (connected)
++	{
++		drawBadges(painter, screenRect, controlInterface);
++	}
++
++	// name with a dot for the state of the connection
++	const auto name = title(index, controlInterface);
++	const auto nameFont = titleFont(option.font);
++	const QFontMetrics nameMetrics(nameFont);
++	const auto maximumNameWidth = option.rect.width() - DotSize - 10;
++	const auto elidedName = nameMetrics.elidedText(name, Qt::ElideRight, maximumNameWidth);
++	const auto nameWidth = nameMetrics.horizontalAdvance(elidedName);
++	const auto left = option.rect.x() + (option.rect.width() - nameWidth - DotSize - 6) / 2;
++	const QRect nameRect{left + DotSize + 6, screenRect.bottom() + 5, nameWidth + 2, titleHeight(option.font)};
++
++	const auto failed = controlInterface->state() == ComputerControlInterface::State::AuthenticationFailed ||
++		controlInterface->state() == ComputerControlInterface::State::AccessControlFailed;
++	painter->setPen(Qt::NoPen);
++	painter->setBrush(needsHelp ? helpColor() : connected ? QColor(34, 197, 94) : failed ? QColor(220, 38, 38) : QColor(170, 178, 190));
++	painter->drawEllipse(QRectF(left, nameRect.center().y() - DotSize / 2.0 + 0.5, DotSize, DotSize));
++
++	auto textColor = needsHelp ? helpColor() : selected ? palette.color(QPalette::Highlight) : palette.color(QPalette::Text);
++	if (connected == false && selected == false)
++	{
++		textColor.setAlpha(150);
++	}
++	painter->setFont(nameFont);
++	painter->setPen(textColor);
++	painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter, elidedName);
++
++	auto subtitleColor = palette.color(QPalette::Text);
++	subtitleColor.setAlpha(150);
++	const auto detailsFont = subtitleFont(option.font);
++	painter->setFont(detailsFont);
++	painter->setPen(subtitleColor);
++	painter->drawText(QRect(option.rect.x(), nameRect.bottom() + 1, option.rect.width(), subtitleHeight(option.font)), Qt::AlignHCenter | Qt::AlignVCenter,
++					  QFontMetrics(detailsFont).elidedText(subtitle(controlInterface, name), Qt::ElideRight, option.rect.width()));
++
++	painter->restore();
+ }
+@@ -34,6 +106,6 @@ void ComputerItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem&
+ 
++// all items have the same size
+ QSize ComputerItemDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const
+ {
+-	QStyleOptionViewItem opt = option;
+-	const auto style = QApplication::style();
++	auto width = option.decorationSize.width() + 2 * Margin;
+ 
+@@ -41,16 +113,10 @@ QSize ComputerItemDelegate::sizeHint(const QStyleOptionViewItem& option, const Q
+ 	{
+-		QSize maxSize;
++		const QFontMetrics metrics(titleFont(option.font));
+ 		for (int i = 0; i < index.model()->rowCount(); ++i)
+ 		{
+-			initStyleOption(&opt, index.model()->index(i, 0));
+-			const auto rowSize = style->sizeFromContents(QStyle::CT_ItemViewItem, &opt, QSize(), nullptr);
+-			maxSize = maxSize.expandedTo(rowSize);
++			width = std::max(width, metrics.horizontalAdvance(index.model()->index(i, 0).data().toString()) + DotSize + 12);
+ 		}
+-		return maxSize;
+ 	}
+ 
+-	initStyleOption(&opt, index);
+-	const auto size = style->sizeFromContents(QStyle::CT_ItemViewItem, &opt, QSize(), nullptr);
+-
+-	return {std::min(size.width(), option.decorationSize.width()), size.height()};
++	return {width, option.decorationSize.height() + 2 * Margin + 5 + titleHeight(option.font) + subtitleHeight(option.font)};
+ }
+@@ -59,11 +125,35 @@ QSize ComputerItemDelegate::sizeHint(const QStyleOptionViewItem& option, const Q
+ 
+-void ComputerItemDelegate::initFeaturePixmaps()
++void ComputerItemDelegate::drawScreen(QPainter* painter, const QRect& rect, const QModelIndex& index,
++									  const ComputerControlInterface::Pointer& controlInterface) const
+ {
+-	for (const auto& feature : VeyonCore::featureManager().features())
++	QPainterPath path;
++	path.addRoundedRect(QRectF(rect), Radius, Radius);
++
++	if (controlInterface->state() == ComputerControlInterface::State::Connected && controlInterface->hasValidFramebuffer())
+ 	{
+-		if (feature.testFlag(Feature::Flag::Master) && !feature.iconUrl().isEmpty())
++		const auto image = index.data(Qt::DecorationRole).value<QImage>();
++		if (image.isNull() == false)
+ 		{
+-			m_featurePixmaps[feature.uid()] = ThemeIcons::featureIcon(feature).pixmap(QSize(OverlayIconSize, OverlayIconSize));
++			painter->save();
++			painter->setClipPath(path);
++			painter->fillRect(rect, QColor(15, 23, 42));
++			const auto size = image.size().scaled(rect.size(), Qt::KeepAspectRatio);
++			painter->drawImage(QRect(rect.x() + (rect.width() - size.width()) / 2, rect.y() + (rect.height() - size.height()) / 2, size.width(), size.height()), image);
++			painter->restore();
++			return;
+ 		}
+ 	}
++
++	const auto dark = VeyonCore::useDarkMode();
++	painter->fillPath(path, dark ? QColor(38, 44, 56) : QColor(236, 240, 246));
++
++	// simple picture of a monitor
++	const auto unit = qMin(rect.width() / 16.0, rect.height() / 9.0);
++	const QPointF center = QRectF(rect).center();
++	const QColor color = dark ? QColor(92, 102, 120) : QColor(176, 186, 201);
++	painter->setPen(QPen(color, qMax(1.5, unit * 0.3), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
++	painter->setBrush(Qt::NoBrush);
++	painter->drawRoundedRect(QRectF(center.x() - 2.4 * unit, center.y() - 2.1 * unit, 4.8 * unit, 3.1 * unit), 0.35 * unit, 0.35 * unit);
++	painter->drawLine(QPointF(center.x(), center.y() + unit), QPointF(center.x(), center.y() + 1.9 * unit));
++	painter->drawLine(QPointF(center.x() - 1.1 * unit, center.y() + 1.9 * unit), QPointF(center.x() + 1.1 * unit, center.y() + 1.9 * unit));
+ }
+@@ -72,39 +162,152 @@ void ComputerItemDelegate::initFeaturePixmaps()
+ 
+-void ComputerItemDelegate::drawFeatureIcons(QPainter* painter, const QPoint& pos, ComputerControlInterface::Pointer controlInterface) const
++// the picture of the computer turns red
++void ComputerItemDelegate::drawHelpRequest(QPainter* painter, const QRect& rect, const QFont& font)
+ {
+-	if (painter &&
+-		controlInterface &&
+-		controlInterface->state() == ComputerControlInterface::State::Connected)
++	QPainterPath path;
++	path.addRoundedRect(QRectF(rect), Radius, Radius);
++
++	auto color = helpColor();
++	color.setAlpha(120);
++	painter->fillPath(path, color);
++
++	const auto labelFont = titleFont(font);
++	const QFontMetrics metrics(labelFont);
++	const auto text = metrics.elidedText(tr("Needs help"), Qt::ElideRight, rect.width() - metrics.height() - 38);
++	QRect label{0, 0, metrics.horizontalAdvance(text) + metrics.height() + 30, metrics.height() + 10};
++	label.moveCenter(rect.center());
++
++	painter->setPen(Qt::NoPen);
++	painter->setBrush(helpColor());
++	painter->drawRoundedRect(QRectF(label), label.height() / 2.0, label.height() / 2.0);
++	painter->setFont(labelFont);
++	painter->setPen(Qt::white);
++	const QRect iconRect{label.x() + 10, label.y() + 5, metrics.height(), metrics.height()};
++	static const auto lifeRing = ThemeIcons::picture(ThemeIcons::Picture::LifeRing);
++	lifeRing.paint(painter, iconRect);
++	painter->drawText(label.adjusted(iconRect.width() + 16, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, text);
++}
++
++
++
++// shows what is active on the computer, e.g. the screen lock or a blocked Internet access
++void ComputerItemDelegate::drawBadges(QPainter* painter, const QRect& rect, const ComputerControlInterface::Pointer& controlInterface) const
++{
++	QList<QPixmap> pixmaps;
++	const auto activeFeatures = controlInterface->activeFeatures();
++	for (const auto& feature : activeFeatures)
+ 	{
+-		auto count = 0;
+-		for (const auto& feature : controlInterface->activeFeatures())
++		const auto it = m_featurePixmaps.find(feature);
++		if (it != m_featurePixmaps.constEnd())
+ 		{
+-			if (m_featurePixmaps.contains(feature))
+-			{
+-				count++;
+-			}
++			pixmaps.append(*it);
+ 		}
++	}
+ 
+-		if (count == 0)
+-		{
+-			return;
+-		}
++	const auto maximumCount = (rect.width() - 2 * BadgePadding) / (BadgeIconSize + BadgePadding);
++	pixmaps = pixmaps.mid(0, maximumCount);
++	if (pixmaps.isEmpty())
++	{
++		return;
++	}
++
++	const auto width = int(pixmaps.size()) * (BadgeIconSize + BadgePadding) + BadgePadding;
++	const auto height = BadgeIconSize + 2 * BadgePadding;
++	const QRect badge{rect.x() + 6, rect.y() + 6, width, height};
+ 
+-		int x = pos.x() + OverlayIconsPadding;
+-		const int y = pos.y() + OverlayIconsPadding;
++	painter->setPen(QPen(QColor(0, 0, 0, 50), 1));
++	painter->setBrush(QColor(255, 255, 255, 235));
++	painter->drawRoundedRect(QRectF(badge), height / 2.0, height / 2.0);
+ 
+-		painter->setRenderHint(QPainter::Antialiasing);
+-		painter->setBrush(QColor(255, 255, 255, 192));
+-		painter->setPen(QColor(25, 140, 179));
+-		painter->drawRoundedRect(QRect(x, y, count * (OverlayIconSize + OverlayIconSpacing), OverlayIconSize),
+-								 OverlayIconsRadius, OverlayIconsRadius);
++	auto x = badge.x() + BadgePadding;
++	for (const auto& pixmap : std::as_const(pixmaps))
++	{
++		painter->drawPixmap(QRect(x, badge.y() + BadgePadding, BadgeIconSize, BadgeIconSize), pixmap);
++		x += BadgeIconSize + BadgePadding;
++	}
++}
+ 
+-		for (const auto& feature : controlInterface->activeFeatures())
++
++
++QFont ComputerItemDelegate::titleFont(const QFont& font)
++{
++	auto result = font;
++	result.setWeight(QFont::DemiBold);
++	return result;
++}
++
++
++
++QFont ComputerItemDelegate::subtitleFont(const QFont& font)
++{
++	auto result = font;
++	if (font.pointSizeF() > 0)
++	{
++		result.setPointSizeF(qMax(7.0, font.pointSizeF() * 0.88));
++	}
++	return result;
++}
++
++
++
++int ComputerItemDelegate::titleHeight(const QFont& font)
++{
++	return QFontMetrics(titleFont(font)).height() + 2;
++}
++
++
++
++int ComputerItemDelegate::subtitleHeight(const QFont& font)
++{
++	return QFontMetrics(subtitleFont(font)).height();
++}
++
++
++
++QString ComputerItemDelegate::title(const QModelIndex& index, const ComputerControlInterface::Pointer& controlInterface)
++{
++	const auto text = index.data(Qt::DisplayRole).toString();
++	return text.isEmpty() ? controlInterface->computerName() : text;
++}
++
++
++
++QString ComputerItemDelegate::subtitle(const ComputerControlInterface::Pointer& controlInterface, const QString& title)
++{
++	switch (controlInterface->state())
++	{
++	case ComputerControlInterface::State::Connected:
++		break;
++	case ComputerControlInterface::State::Connecting:
++		return tr("Connecting...");
++	case ComputerControlInterface::State::HostNameResolutionFailed:
++		return tr("Not found");
++	case ComputerControlInterface::State::ServerNotRunning:
++		return tr("Veyon is not running");
++	case ComputerControlInterface::State::AuthenticationFailed:
++	case ComputerControlInterface::State::AccessControlFailed:
++		return tr("Access denied");
++	default:
++		return tr("Off");
++	}
++
++	// the name of the student has replaced the name of the computer
++	const auto computerName = controlInterface->computerName();
++	if (title.contains(computerName) == false)
++	{
++		return computerName;
++	}
++
++	const auto user = controlInterface->userFullName().isEmpty() ? VeyonCore::stripDomain(controlInterface->userLoginName()) : controlInterface->userFullName();
++	return title.contains(user) ? QString{} : user;
++}
++
++
++
++void ComputerItemDelegate::initFeaturePixmaps()
++{
++	for (const auto& feature : VeyonCore::featureManager().features())
++	{
++		if (feature.testFlag(Feature::Flag::Master) && ThemeIcons::featureIcon(feature).isNull() == false)
+ 		{
+-			const auto it = m_featurePixmaps.find(feature);
+-			if (it != m_featurePixmaps.constEnd())
+-			{
+-				painter->drawPixmap(QPoint(x, y), *it);
+-				x += OverlayIconSize + OverlayIconSpacing;
+-			}
++			m_featurePixmaps[feature.uid()] = ThemeIcons::featureIcon(feature).pixmap(QSize(BadgeIconSize, BadgeIconSize));
+ 		}
+diff --git a/master/src/ComputerItemDelegate.h b/master/src/ComputerItemDelegate.h
+--- a/master/src/ComputerItemDelegate.h
++++ b/master/src/ComputerItemDelegate.h
+@@ -22,8 +22,24 @@ private:
+ 	void initFeaturePixmaps();
+-	void drawFeatureIcons(QPainter* painter, const QPoint& pos, ComputerControlInterface::Pointer controlInterface) const;
+-
+-	static constexpr int OverlayIconSize = 32;
+-	static constexpr int OverlayIconSpacing = 4;
+-	static constexpr int OverlayIconsPadding = 8;
+-	static constexpr int OverlayIconsRadius = 6;
++	void drawScreen(QPainter* painter, const QRect& rect, const QModelIndex& index, const ComputerControlInterface::Pointer& controlInterface) const;
++	void drawBadges(QPainter* painter, const QRect& rect, const ComputerControlInterface::Pointer& controlInterface) const;
++
++	static void drawHelpRequest(QPainter* painter, const QRect& rect, const QFont& font);
++
++	static QColor helpColor()
++	{
++		return {220, 38, 38};
++	}
++
++	static int titleHeight(const QFont& font);
++	static int subtitleHeight(const QFont& font);
++	static QFont titleFont(const QFont& font);
++	static QFont subtitleFont(const QFont& font);
++	static QString title(const QModelIndex& index, const ComputerControlInterface::Pointer& controlInterface);
++	static QString subtitle(const ComputerControlInterface::Pointer& controlInterface, const QString& title);
++
++	static constexpr int Margin = 4;
++	static constexpr int Radius = 8;
++	static constexpr int DotSize = 9;
++	static constexpr int BadgeIconSize = 18;
++	static constexpr int BadgePadding = 4;
+ 

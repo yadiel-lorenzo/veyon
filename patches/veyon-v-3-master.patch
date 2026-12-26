@@ -1,0 +1,521 @@
+diff --git a/master/CMakeLists.txt b/master/CMakeLists.txt
+--- a/master/CMakeLists.txt
++++ b/master/CMakeLists.txt
+@@ -9,6 +9,2 @@ endif()
+ 
+-# version number of the installer
+-set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/UpdateChecker.cpp PROPERTIES COMPILE_DEFINITIONS
+-	"VEYON_FULL_VERSION=\"${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION_BUILD}\"")
+-
+ build_veyon_application(veyon-master
+diff --git a/master/src/ComputerManager.cpp b/master/src/ComputerManager.cpp
+--- a/master/src/ComputerManager.cpp
++++ b/master/src/ComputerManager.cpp
+@@ -348,2 +348,22 @@ void ComputerManager::initComputerTreeModel()
+ 
++	// start with the first location if nothing has been selected before
++	const auto locationCount = m_computerTreeModel->rowCount();
++	auto isAnythingChecked = false;
++	for (int i = 0; i < locationCount; ++i)
++	{
++		isAnythingChecked |= m_computerTreeModel->index(i, 0).data(Qt::CheckStateRole).value<Qt::CheckState>() != Qt::Unchecked;
++	}
++	if (isAnythingChecked == false && locationCount > 0)
++	{
++		auto first = 0;
++		for (int i = 1; i < locationCount; ++i)
++		{
++			if (m_computerTreeModel->index(i, 0).data().toString().localeAwareCompare(m_computerTreeModel->index(first, 0).data().toString()) < 0)
++			{
++				first = i;
++			}
++		}
++		m_computerTreeModel->setData(m_computerTreeModel->index(first, 0), Qt::Checked, Qt::CheckStateRole);
++	}
++
+ 	connect(computerTreeModel(), &QAbstractItemModel::modelReset,
+diff --git a/master/src/ComputerMonitoringModel.cpp b/master/src/ComputerMonitoringModel.cpp
+--- a/master/src/ComputerMonitoringModel.cpp
++++ b/master/src/ComputerMonitoringModel.cpp
+@@ -63,2 +63,14 @@ void ComputerMonitoringModel::setFilterNonEmptyUserLoginNames(bool enabled)
+ 
++void ComputerMonitoringModel::setComputerFilter(const std::optional<QSet<QUuid>>& computers)
++{
++	if (computers != m_computerFilter)
++	{
++		beginResetModel();
++		m_computerFilter = computers;
++		endResetModel();
++	}
++}
++
++
++
+ bool ComputerMonitoringModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const
+@@ -74,2 +86,12 @@ bool ComputerMonitoringModel::filterAcceptsRow(int sourceRow, const QModelIndex&
+ 
++	if (m_computerFilter.has_value())
++	{
++		const auto controlInterface = sourceModel()->data(sourceModel()->index(sourceRow, 0, sourceParent), ComputerControlListModel::ControlInterfaceRole)
++										  .value<ComputerControlInterface::Pointer>();
++		if (controlInterface.isNull() || m_computerFilter->contains(controlInterface->computer().networkObjectUid()) == false)
++		{
++			return false;
++		}
++	}
++
+ 	if (m_filterNonEmptyUserLoginNames &&
+diff --git a/master/src/ComputerMonitoringModel.h b/master/src/ComputerMonitoringModel.h
+--- a/master/src/ComputerMonitoringModel.h
++++ b/master/src/ComputerMonitoringModel.h
+@@ -5,2 +5,5 @@
+ 
++#include <optional>
++
++#include <QSet>
+ #include <QSortFilterProxyModel>
+@@ -43,2 +46,5 @@ public:
+ 
++	// shows the given computers only
++	void setComputerFilter(const std::optional<QSet<QUuid>>& computers);
++
+ protected:
+@@ -51,2 +57,3 @@ private:
+ 	bool m_filterNonEmptyUserLoginNames{false};
++	std::optional<QSet<QUuid>> m_computerFilter;
+ };
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -14,3 +14,5 @@
+ #include "FeatureManager.h"
+-#include "ThemeIcons.h"
++#include "BuiltinFeatures.h"
++#include "MonitoringMode.h"
++#include "Ribbon.h"
+ #include "VeyonConfiguration.h"
+@@ -213,30 +215,30 @@ void ComputerMonitoringWidget::loadComputerPositions(const QJsonArray& positions
+ 
++// the most important functions are always visible, all others are sorted like in the ribbon
+ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfaceList& computerControlInterfaces)
+ {
+-	Plugin::Uid previousPluginUid;
+-
+ 	m_featureMenu->clear();
+ 
+-	for (const auto& feature : master()->features())
++	auto isFirstPage = true;
++	for (const auto& page : Ribbon::pages(*master()))
+ 	{
+-		if (feature.testFlag(Feature::Flag::Meta))
++		auto menu = isFirstPage ? m_featureMenu : new QMenu(page.title, m_featureMenu);
++		for (const auto& command : page.commands)
+ 		{
+-			continue;
++			if (command.isEmpty())
++			{
++				menu->addSeparator();
++			}
++			else
++			{
++				addFeatureToMenu(menu, Ribbon::findFeature(*master(), command), computerControlInterfaces);
++			}
+ 		}
+ 
+-		Plugin::Uid pluginUid = VeyonCore::featureManager().pluginUid(feature.uid());
+-
+-		if (previousPluginUid.isNull() == false &&
+-			pluginUid != previousPluginUid &&
+-			feature.testFlag(Feature::Flag::Mode) == false)
++		if (isFirstPage)
+ 		{
+-			m_featureMenu->addSeparator();
++			menu->addSeparator();
+ 		}
+-
+-		previousPluginUid = pluginUid;
+-
+-		if (feature.displayNameActive().isEmpty() == false &&
+-			isFeatureOrRelatedFeatureActive(computerControlInterfaces, feature.uid()))
++		else if (menu->isEmpty())
+ 		{
+-			addFeatureToMenu(feature, feature.displayNameActive());
++			delete menu;
+ 		}
+@@ -244,12 +246,5 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 		{
+-			const auto subFeatures = master()->subFeatures(feature.uid());
+-			if (subFeatures.isEmpty())
+-			{
+-				addFeatureToMenu(feature, feature.displayName());
+-			}
+-			else
+-			{
+-				addSubFeaturesToMenu(feature, subFeatures, feature.displayName());
+-			}
++			m_featureMenu->addMenu(menu);
+ 		}
++		isFirstPage = false;
+ 	}
+@@ -259,27 +254,42 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
+-void ComputerMonitoringWidget::addFeatureToMenu(const Feature& feature, const QString& label)
++void ComputerMonitoringWidget::addFeatureToMenu(QMenu* menu, const Feature& feature, const ComputerControlInterfaceList& computerControlInterfaces)
+ {
+-	m_featureMenu->addAction(ThemeIcons::featureIcon(feature),
+-							 label,
+-							 this, [=, this]() { runFeature(feature); });
+-}
++	const auto monitoringModeUid = VeyonCore::builtinFeatures().monitoringMode().feature().uid();
++	if (feature.isValid() == false || feature.uid() == monitoringModeUid || Ribbon::isSetting(feature.name()) ||
++		feature.name() == QLatin1String("ClearHelpRequests") || feature.name() == QLatin1String("OpenHandInFolder"))
++	{
++		return;
++	}
+ 
++	const auto addAction = [this](QMenu* targetMenu, const Feature& actionFeature, const QString& label) {
++		targetMenu->addAction(Ribbon::icon(*master(), actionFeature), label, this, [=, this]() { runFeature(actionFeature); });
++	};
+ 
++	const auto isActive = isFeatureOrRelatedFeatureActive(computerControlInterfaces, feature.uid());
+ 
+-void ComputerMonitoringWidget::addSubFeaturesToMenu(const Feature& parentFeature, const FeatureList& subFeatures, const QString& label)
+-{
+-	auto menu = m_featureMenu->addMenu(ThemeIcons::featureIcon(parentFeature), label);
++	// e.g. offer to allow the Internet if it's blocked
++	const auto offFeature = Ribbon::findFeature(*master(), Ribbon::switches().value(feature.name()));
++	if (offFeature.isValid())
++	{
++		addAction(menu, isActive ? offFeature : feature, isActive ? offFeature.displayName() : Ribbon::title(feature));
++		return;
++	}
++
++	if (feature.displayNameActive().isEmpty() == false && isActive)
++	{
++		addAction(menu, feature, feature.displayNameActive());
++		return;
++	}
++
++	const auto subFeatures = feature.parentUid().isNull() ? master()->subFeatures(feature.uid()) : FeatureList{};
++	if (subFeatures.isEmpty())
++	{
++		addAction(menu, feature, Ribbon::title(feature));
++		return;
++	}
+ 
++	auto subMenu = menu->addMenu(Ribbon::icon(*master(), feature), Ribbon::title(feature));
+ 	for (const auto& subFeature : subFeatures)
+ 	{
+-		menu->addAction(ThemeIcons::featureIcon(subFeature), subFeature.displayName(),
+-#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+-						subFeature.shortcut(),
+-#endif
+-						this, [=, this]() { runFeature(subFeature); }
+-#if QT_VERSION < QT_VERSION_CHECK(6, 3, 0)
+-						,
+-						subFeature.shortcut()
+-#endif
+-		);
++		addAction(subMenu, subFeature, subFeature.displayName());
+ 	}
+diff --git a/master/src/ComputerMonitoringWidget.h b/master/src/ComputerMonitoringWidget.h
+--- a/master/src/ComputerMonitoringWidget.h
++++ b/master/src/ComputerMonitoringWidget.h
+@@ -51,4 +51,3 @@ private:
+ 	void populateFeatureMenu(const ComputerControlInterfaceList& computerControlInterfaces);
+-	void addFeatureToMenu(const Feature& feature, const QString& label);
+-	void addSubFeaturesToMenu(const Feature& parentFeature, const FeatureList& subFeatures, const QString& label);
++	void addFeatureToMenu(QMenu* menu, const Feature& feature, const ComputerControlInterfaceList& computerControlInterfaces);
+ 
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -3,2 +3,4 @@
+ 
++#include <algorithm>
++
+ #include <QCloseEvent>
+@@ -19,3 +21,2 @@
+ #include "ComputerSelectPanel.h"
+-#include "FeatureGroupButton.h"
+ #include "FeatureManager.h"
+@@ -26,2 +27,3 @@
+ #include "PlatformUserFunctions.h"
++#include "Ribbon.h"
+ #include "ScreenshotManagementPanel.h"
+@@ -41,4 +43,3 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 	ui(new Ui::MainWindow),
+-	m_master(masterCore),
+-	m_modeGroup(new QButtonGroup(this))
++	m_master(masterCore)
+ {
+@@ -196,2 +197,5 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 			this, [this](int size) { ui->computerMonitoringWidget->setComputerScreenSize(size); });
++	// the size chosen by the teacher must not be changed again
++	connect(ui->gridSizeSlider, &QSlider::sliderMoved,
++			this, [this]() { ui->autoAdjustComputerIconSizeButton->setChecked(false); });
+ 	connect(ui->computerMonitoringWidget, &ComputerMonitoringWidget::computerScreenSizeAdjusted,
+@@ -253,19 +257,5 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 
+-	addFeaturesToToolBar();
+-	reloadSubFeatures();
+-
+-	auto refreshButton = new ToolButton(ThemeIcons::isAvailable() ? ThemeIcons::icon(0xE895, ThemeIcons::Blue) :
+-																	QIcon(QStringLiteral(":/powercontrol/system-reboot.png")),
+-										tr("Refresh"), {},
+-										tr("Check again which computers are powered on"));
+-	connect(refreshButton, &QToolButton::clicked, this, &MainWindow::refreshComputers);
+-	refreshButton->setObjectName(QStringLiteral("Refresh"));
+-	ui->toolBar->addSeparator();
+-	refreshButton->addTo(ui->toolBar);
+-
+-	const auto monitoringModeButton = m_modeGroup->button(int(qHash(VeyonCore::builtinFeatures().monitoringMode().feature().uid()))); // clazy:exclude=qt6-qhash-signature
+-	if (monitoringModeButton)
+-	{
+-		monitoringModeButton->setChecked(true);
+-	}
++	m_ribbon = new Ribbon(m_master, ui->toolBar);
++	connect(m_ribbon, &Ribbon::refreshRequested, this, &MainWindow::refreshComputers);
++	ui->toolBar->addWidget(m_ribbon);
+ }
+@@ -335,15 +325,6 @@ void MainWindow::reloadSubFeatures()
+ {
+-	for (const auto& feature : m_master.features())
++	// may be called by plugins while the window is being created
++	if (m_ribbon)
+ 	{
+-		auto button = ui->toolBar->findChild<QToolButton*>(feature.name());
+-		if (button)
+-		{
+-			addSubFeaturesToToolButton(button, feature);
+-		}
+-	}
+-
+-	const auto groupButtons = ui->toolBar->findChildren<FeatureGroupButton*>();
+-	for (auto groupButton : groupButtons)
+-	{
+-		groupButton->reload();
++		m_ribbon->reloadMenus();
+ 	}
+@@ -373,2 +354,17 @@ void MainWindow::closeEvent(QCloseEvent* event)
+ 
++	// the computers lift all restrictions as soon as Veyon Master is closed
++	const auto computers = m_master.allComputerControlInterfaces();
++	const auto examCount = std::count_if(computers.begin(), computers.end(), [](const ComputerControlInterface::Pointer& computer) {
++		return computer->state() == ComputerControlInterface::State::Connected &&
++			computer->activeFeatures().contains(Feature::Uid(QStringLiteral("7ee33445-4ccb-4bde-86b8-f1ef70f86de0")));
++	});
++	if (examCount > 0 &&
++		QMessageBox::question(this, tr("Exam active"),
++							  tr("There is an exam on %1 computers. If you close Veyon, the exam is closed there and answers which have not been submitted may be lost. Close anyway?").arg(examCount),
++							  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
++	{
++		event->ignore();
++		return;
++	}
++
+ 	QJsonObject splitterStates;
+@@ -473,118 +469,2 @@ void MainWindow::showAboutDialog()
+ 
+-void MainWindow::addFeaturesToToolBar()
+-{
+-	auto groupsAdded = false;
+-
+-	for (const auto& feature : m_master.features())
+-	{
+-		if (feature.testFlag(Feature::Flag::Meta) || FeatureGroupButton::isGrouped(feature))
+-		{
+-			continue;
+-		}
+-
+-		// modes come first, followed by the groups and all other features
+-		if (groupsAdded == false && feature.testFlag(Feature::Flag::Mode) == false)
+-		{
+-			FeatureGroupButton::addGroups(m_master, ui->toolBar);
+-			groupsAdded = true;
+-		}
+-
+-		auto btn = new ToolButton(ThemeIcons::featureIcon(feature),
+-								  feature.displayName(),
+-								  feature.displayNameActive(),
+-								  feature.description(),
+-								  feature.shortcut());
+-		connect(btn, &QToolButton::clicked, this, [=, this]() {
+-			m_master.runFeature(feature);
+-			updateModeButtonGroup();
+-			if (feature.testFlag(Feature::Flag::Mode))
+-			{
+-				reloadSubFeatures();
+-			}
+-		});
+-		btn->setObjectName(feature.name());
+-		btn->addTo(ui->toolBar);
+-
+-		if (feature.testFlag(Feature::Flag::Mode))
+-		{
+-			btn->setCheckable(true);
+-			m_modeGroup->addButton(btn, buttonId(feature));
+-		}
+-	}
+-}
+-
+-
+-
+-void MainWindow::addSubFeaturesToToolButton(QToolButton* button, const Feature& parentFeature)
+-{
+-	if (button->menu())
+-	{
+-		button->menu()->close();
+-		button->menu()->deleteLater();
+-		button->setMenu(nullptr);
+-	}
+-
+-	const auto parentFeatureIsMode = parentFeature.testFlag(Feature::Flag::Mode);
+-	const auto subFeatures = m_master.subFeatures(parentFeature.uid());
+-
+-	if (subFeatures.isEmpty() ||
+-		(parentFeatureIsMode && button->isChecked()))
+-	{
+-		return;
+-	}
+-
+-	auto menu = new QMenu(button);
+-	menu->setObjectName(parentFeature.name());
+-	menu->setToolTipsVisible(true);
+-
+-	for (const auto& subFeature : subFeatures)
+-	{
+-		auto action = menu->addAction(ThemeIcons::featureIcon(subFeature), subFeature.displayName(),
+-#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+-									  subFeature.shortcut(),
+-#endif
+-									  this, [=, this]() {
+-			m_master.runFeature(subFeature);
+-			if (parentFeatureIsMode)
+-			{
+-				if (subFeature.testFlag(Feature::Flag::Option) == false)
+-				{
+-					button->setChecked(true);
+-				}
+-				reloadSubFeatures();
+-			}
+-		}
+-#if QT_VERSION < QT_VERSION_CHECK(6, 3, 0)
+-									  ,
+-									  subFeature.shortcut()
+-#endif
+-		);
+-		action->setToolTip(subFeature.description());
+-		action->setObjectName(subFeature.uid().toString());
+-
+-		if (subFeature.testFlag(Feature::Flag::Option))
+-		{
+-			action->setCheckable(true);
+-			action->setChecked(subFeature.testFlag(Feature::Flag::Checked));
+-		}
+-	}
+-
+-	button->setMenu(menu);
+-	button->setPopupMode(ToolButton::InstantPopup);
+-}
+-
+-
+-
+-void MainWindow::updateModeButtonGroup()
+-{
+-	const auto& monitoringMode = VeyonCore::builtinFeatures().monitoringMode().feature();
+-
+-	if (m_master.currentMode() == monitoringMode.uid())
+-	{
+-		m_modeGroup->button(buttonId(monitoringMode))->setChecked(true);
+-	}
+-}
+-
+-
+-
+ void MainWindow::loadComputerPositions()
+diff --git a/master/src/MainWindow.h b/master/src/MainWindow.h
+--- a/master/src/MainWindow.h
++++ b/master/src/MainWindow.h
+@@ -9,5 +9,3 @@
+ 
+-class QButtonGroup;
+-class QToolButton;
+-
++class Ribbon;
+ class VeyonMaster;
+@@ -49,7 +47,2 @@ private Q_SLOTS:
+ private:
+-	static int buttonId(const Feature& feature) // clazy:exclude=qt6-qhash-signature
+-	{
+-		return int(qHash(feature.uid()));
+-	}
+-
+ 	static constexpr const char* originalSizePropertyName()
+@@ -59,7 +52,2 @@ private:
+ 
+-	void addFeaturesToToolBar();
+-	void addSubFeaturesToToolButton(QToolButton* button, const Feature& parentFeature);
+-
+-	void updateModeButtonGroup();
+-
+ 	void loadComputerPositions();
+@@ -71,3 +59,3 @@ private:
+ 
+-	QButtonGroup* m_modeGroup;
++	Ribbon* m_ribbon{nullptr};
+ };
+diff --git a/master/src/UserConfig.h b/master/src/UserConfig.h
+--- a/master/src/UserConfig.h
++++ b/master/src/UserConfig.h
+@@ -30,3 +30,3 @@ public:
+ 	OP(UserConfig, VeyonMaster::userConfig(), int, monitoringScreenSize, setMonitoringScreenSize, "MonitoringScreenSize", "UI", ComputerMonitoringView::DefaultComputerScreenSize, Configuration::Property::Flag::Standard) \
+-	OP(UserConfig, VeyonMaster::userConfig(), bool, autoAdjustMonitoringIconSize, setAutoAdjustMonitoringIconSize, "AutoAdjustMonitoringIconSize", "UI", false, Configuration::Property::Flag::Standard) \
++	OP(UserConfig, VeyonMaster::userConfig(), bool, autoAdjustMonitoringIconSize, setAutoAdjustMonitoringIconSize, "AutoAdjustMonitoringIconSize", "UI", true, Configuration::Property::Flag::Standard) \
+ 	OP(UserConfig, VeyonMaster::userConfig(), int, slideshowDuration, setSlideshowDuration, "SlideshowDuration", "UI", SlideshowPanel::DefaultDuration, Configuration::Property::Flag::Standard) \
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -181,2 +181,27 @@ ComputerControlInterfaceList VeyonMaster::filteredComputerControlInterfaces() co
+ 
++void VeyonMaster::setComputerFilter(const std::optional<QSet<QUuid>>& computers)
++{
++	m_computerMonitoringModel->setComputerFilter(computers);
++
++	// other computers may be in a different mode, e.g. locked
++	const auto monitoringMode = VeyonCore::builtinFeatures().monitoringMode().feature().uid();
++	m_currentMode = monitoringMode;
++
++	const auto controlInterfaces = filteredComputerControlInterfaces();
++	for (const auto& feature : allFeatures())
++	{
++		if (feature.testFlag(Feature::Flag::Mode) && feature.uid() != monitoringMode &&
++			std::any_of(controlInterfaces.begin(), controlInterfaces.end(), [&feature](const ComputerControlInterface::Pointer& controlInterface) {
++				return controlInterface->state() == ComputerControlInterface::State::Connected &&
++					controlInterface->activeFeatures().contains(feature.uid());
++			}))
++		{
++			m_currentMode = feature.uid();
++			break;
++		}
++	}
++}
++
++
++
+ void VeyonMaster::runFeature(const Feature& feature)
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -5,2 +5,5 @@
+ 
++#include <optional>
++
++#include <QSet>
+ #include "Computer.h"
+@@ -75,2 +78,5 @@ public:
+ 
++	// restricts everything to the given computers
++	void setComputerFilter(const std::optional<QSet<QUuid>>& computers);
++
+ public Q_SLOTS:
