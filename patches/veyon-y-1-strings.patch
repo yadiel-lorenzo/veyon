@@ -1,0 +1,51 @@
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -530,5 +530,5 @@ QString ComputerControlListModel::computerSortRole(const ComputerControlInterfac
+ {
+-	const auto computer = controlInterface->computer().location() + QLatin1Char(' ') + controlInterface->computerName() +
++	const QString computer = controlInterface->computer().location() + QLatin1Char(' ') + controlInterface->computerName() +
+ 						  QLatin1Char(' ') + controlInterface->computer().hostName();
+-	const auto sortKey = [&computer](bool firstGroup, const QString& text) {
++	const auto sortKey = [&computer](bool firstGroup, const QString& text) -> QString {
+ 		return (firstGroup ? QStringLiteral("a ") : QStringLiteral("b ")) + text + QLatin1Char(' ') + computer;
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+@@ -532,3 +532,3 @@ bool DesktopServicesFeaturePlugin::openPrivateWindow(const QUrl& url)
+ 	{
+-		const auto edge = qEnvironmentVariable(variable) + QStringLiteral("/Microsoft/Edge/Application/msedge.exe");
++		const QString edge = qEnvironmentVariable(variable) + QStringLiteral("/Microsoft/Edge/Application/msedge.exe");
+ 		if (QFileInfo::exists(edge))
+diff --git a/plugins/desktopservices/StartAppDialog.cpp b/plugins/desktopservices/StartAppDialog.cpp
+--- a/plugins/desktopservices/StartAppDialog.cpp
++++ b/plugins/desktopservices/StartAppDialog.cpp
+@@ -65,3 +65,3 @@ void StartAppDialog::browse()
+ 	// the start menu shows programs with their usual names
+-	const auto directory = qEnvironmentVariable("ProgramData") + QStringLiteral("/Microsoft/Windows/Start Menu/Programs");
++	const QString directory = qEnvironmentVariable("ProgramData") + QStringLiteral("/Microsoft/Windows/Start Menu/Programs");
+ 	const auto filter = tr("Programs (*.exe *.lnk *.bat *.cmd)");
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -271,3 +271,3 @@ QString ExamSession::edgePath()
+ 	{
+-		const auto path = qEnvironmentVariable(variable) + QStringLiteral("/Microsoft/Edge/Application/msedge.exe");
++		const QString path = qEnvironmentVariable(variable) + QStringLiteral("/Microsoft/Edge/Application/msedge.exe");
+ 		if (QFileInfo::exists(path))
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -114,3 +114,3 @@ bool changeLocalPolicy()
+ {
+-	const auto folder = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\GroupPolicy");
++	const QString folder = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\GroupPolicy");
+ 	const auto utf16 = [](const QString& text) {
+diff --git a/plugins/webcontrol/WebsiteGuard.cpp b/plugins/webcontrol/WebsiteGuard.cpp
+--- a/plugins/webcontrol/WebsiteGuard.cpp
++++ b/plugins/webcontrol/WebsiteGuard.cpp
+@@ -249,3 +249,3 @@ bool WebsiteGuard::writeList(BrowserPolicy::Mode mode, const QStringList& websit
+ 
+-	const auto stateFile = directory() + QStringLiteral("/approved-websites.js");
++	const QString stateFile = directory() + QStringLiteral("/approved-websites.js");
+ 	if (mode != BrowserPolicy::ApprovedOnly)
