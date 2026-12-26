@@ -28,6 +28,7 @@ jobs:
             nsis:p
             qt6-base:p
             qt6-tools:p
+            qt6-translations:p
             qt6-5compat:p
             qca-qt6:p
             openssl:p
@@ -38,16 +39,43 @@ jobs:
 
       - name: Prepare sources
         run: |
-          # LDAP and WebAPI plugins are not needed for the Internet Access Control build
+          git config --global --add safe.directory '*'
+          # The LDAP plugin is not needed for this build
           rm -rf plugins/ldap
           sh .ci/common/strip-ultravnc-sources.sh || true
+          # Newer compilers report warnings that Veyon would treat as errors
+          sed -i 's/"-Wall;-Werror"/"-Wall"/' cmake/modules/SetDefaultTargetProperties.cmake
+          # CMake on Windows calls 64-bit "AMD64", not "x86_64"
+          sed -i 's/CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"/CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"/' CMakeLists.txt
+          # Add back the shared header for the Windows files that rely on it
+          cat >> plugins/platform/windows/CMakeLists.txt <<'EOF'
+          # without precompiled headers these files lack the headers which they rely on
+          set_source_files_properties(
+          	WindowsSessionFunctions.cpp
+          	WtsSessionManager.cpp
+          	WindowsUserFunctions.cpp
+          	DesktopInputController.cpp
+          	${ultravnc_DIR}/addon/ms-logon/authSSP/authSSP.cpp
+          	PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/core/src/PrecompiledHeader.h")
+          EOF
+          grep -q '"-Wall")' cmake/modules/SetDefaultTargetProperties.cmake
+          grep -q 'x86_64|AMD64' CMakeLists.txt
+
+      - name: Build interception library
+        run: |
+          git clone https://github.com/oblitum/Interception.git ../interception-src
+          cd ../interception-src
+          git checkout 39eecbbc46a52e0402f783b872ef62b0254a896a
+          cd library
+          gcc -O2 -shared -DINTERCEPTION_EXPORT -o interception.dll interception.c -Wl,--out-implib,libinterception.dll.a
+          cp interception.h "$MSYSTEM_PREFIX/include/"
+          cp libinterception.dll.a "$MSYSTEM_PREFIX/lib/"
+          cp interception.dll "$MSYSTEM_PREFIX/bin/"
 
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -Wno-error" \
-            -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -Wno-error" \
             -DWITH_BUNDLED_LIBVNC=ON \
             -DWITH_WEBAPI=OFF \
             -DWITH_TRANSLATIONS=OFF \
@@ -55,43 +83,94 @@ jobs:
             -DWITH_STACK_PROTECTION=OFF
 
       - name: Build
-        run: cmake --build build -j 4
+        # -k 0: keep going, so that one run shows every error
+        run: cmake --build build -j 4 -- -k 0
 
       - name: Package
         run: |
-          set -e
-          S=stage
-          rm -rf $S && mkdir -p $S/plugins $S/interception $S/imageformats $S/platforms $S/styles $S/tls $S/crypto
-          cp 3rdparty/interception/* $S/interception/
-          cp 3rdparty/ddengine/ddengine64.dll $S/
-          cp build/core/veyon-core.dll $S/
-          find build -mindepth 2 -name 'veyon-*.exe' -exec cp '{}' $S/ \;
-          find build/plugins -name '*.dll' -exec cp '{}' $S/plugins/ \;
-          [ -f $S/plugins/vnchooks.dll ] && mv $S/plugins/vnchooks.dll $S/
           P=$MSYSTEM_PREFIX
-          cp $P/share/qt6/plugins/imageformats/qjpeg.dll $S/imageformats/
-          cp $P/share/qt6/plugins/platforms/qwindows.dll $S/platforms/
-          cp $P/share/qt6/plugins/styles/*.dll $S/styles/ || true
-          cp $P/share/qt6/plugins/tls/qopensslbackend.dll $S/tls/
-          cp $(find $P -name libqca-ossl.dll | head -1) $S/crypto/
-          for i in 1 2 3 4 5; do
-            for f in $(find $S -name '*.dll' -o -name '*.exe'); do
-              ldd "$f" 2>/dev/null | awk '/=> \/ucrt64\//{print $3}' | while read d; do
-                [ -f "$S/$(basename $d)" ] || cp "$d" $S/
-              done
-            done
+          S=$PWD/stage
+          Q=$P/share/qt6/plugins
+          rm -rf "$S"
+          mkdir -p "$S"/{plugins,interception,imageformats,platforms,styles,tls,crypto,translations}
+
+          cp 3rdparty/interception/* "$S/interception/"
+          cp 3rdparty/ddengine/ddengine64.dll "$S/"
+          cp build/core/veyon-core.dll "$S/"
+          find build -mindepth 2 -name 'veyon-*.exe' -exec cp '{}' "$S/" \;
+          find build/plugins -name '*.dll' -exec cp '{}' "$S/plugins/" \;
+          mv "$S/plugins/vnchooks.dll" "$S/"
+
+          cp "$Q/imageformats/qjpeg.dll" "$S/imageformats/"
+          cp "$Q/platforms/qwindows.dll" "$S/platforms/"
+          cp "$Q"/styles/*.dll "$S/styles/"
+          cp "$Q/tls/qopensslbackend.dll" "$S/tls/"
+          find "$P" -name 'libqca-ossl.dll' -exec cp '{}' "$S/crypto/" \;
+          test -f "$S/crypto/libqca-ossl.dll"
+
+          # Copy every library the programs need, and the libraries those need
+          changed=1
+          while [ "$changed" = 1 ]; do
+            changed=0
+            find "$S" \( -name '*.dll' -o -name '*.exe' \) -print0 \
+              | xargs -0 -n 1 objdump -p 2>/dev/null \
+              | sed -n 's/^[[:space:]]*DLL Name: *//p' | tr -d '\r' | sort -u > needed.txt || true
+            while read -r d; do
+              if [ -f "$P/bin/$d" ] && [ ! -f "$S/$d" ]; then
+                cp "$P/bin/$d" "$S/"
+                changed=1
+              fi
+            done < needed.txt
           done
-          cp COPYING $S/COPYING
-          cp COPYING $S/LICENSE.TXT
-          cp README.md $S/README.TXT
-          cp -ra nsis $S/
-          cp build/nsis/veyon.nsi $S/
-          # translations are not built in this installer
-          sed -i '/translations/d' $S/veyon.nsi
-          cd $S && makensis veyon.nsi
-          cd .. && mkdir -p out && mv $S/veyon-*setup.exe out/ && ls -la out
+
+          # Translations (Spanish and the others)
+          LR=$(find "$P" -name 'lrelease*.exe' ! -name '*pro*' | sort | sed -n 1p)
+          for ts in translations/veyon_*.ts; do
+            "$LR" -silent "$ts" -qm "$S/translations/$(basename "$ts" .ts).qm" || echo "skipped $ts"
+          done
+          # so that Puerto Rico and other Spanish settings also get Spanish
+          cp "$S/translations/veyon_es_ES.qm" "$S/translations/veyon_es.qm" || true
+          cp "$P"/share/qt6/translations/qtbase_*.qm "$S/translations/" || true
+
+          strip "$S"/veyon-*.exe "$S"/veyon-core.dll "$S"/vnchooks.dll "$S"/plugins/*.dll
+          cp COPYING "$S/COPYING"
+          cp COPYING "$S/LICENSE.TXT"
+          cp README.md "$S/README.TXT"
+          cp -r nsis "$S/"
+          cp build/nsis/veyon.nsi "$S/"
+
+          cd "$S"
+          # Windows style paths for makensis
+          sed -i -E '/^File "|nsis\//s#/#\\#g' veyon.nsi
+          if ! ls translations/*.qm >/dev/null 2>&1; then sed -i '/translations/d' veyon.nsi; fi
+
+          # Stop here if anything important is missing
+          for f in veyon-master.exe veyon-server.exe veyon-service.exe veyon-configurator.exe \
+                   veyon-cli.exe veyon-wcli.exe veyon-worker.exe veyon-core.dll vnchooks.dll interception.dll \
+                   Qt6Core.dll Qt6Widgets.dll plugins/internetaccess.dll plugins/windows-platform.dll \
+                   plugins/builtin-ultravnc-server.dll; do
+            test -f "$f" || { echo "MISSING: $f"; exit 1; }
+          done
+          find . -type f | sort
+
+      - name: Check that the program starts
+        run: |
+          cd stage
+          # Only Windows itself on the PATH, like on a student PC
+          PATH=/c/Windows/System32:/c/Windows ./veyon-cli.exe plugin show > ../plugins.txt 2>&1 || true
+          cat ../plugins.txt
+          grep -i "InternetAccess" ../plugins.txt
+
+      - name: Create installer
+        run: |
+          cd stage
+          makensis veyon.nsi
+          mkdir -p ../out
+          mv veyon-*setup.exe ../out/
+          ls -la ../out
 
       - uses: actions/upload-artifact@v4
         with:
           name: veyon-windows-installer
           path: out/*.exe
+          if-no-files-found: error
