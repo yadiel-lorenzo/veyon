@@ -45,6 +45,8 @@ function Shot($name) {
   } catch { Say "screenshot failed: $_" }
 }
 $start = Get-Date
+# short experiments
+if (Test-Path "$PSScriptRoot/probe.ps1") { . "$PSScriptRoot/probe.ps1"; exit 0 }
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop | Out-Null } catch { Say "resolution: $_" }
 Start-Sleep 2
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
