@@ -33,7 +33,7 @@ function Shot($name) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
     $bmp.Save("$pwd\results\$name.png")
-    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75))
+    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.5)), ([int]($b.Height * 0.5))
     $ms = New-Object System.IO.MemoryStream
     $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
     Write-Host "[SHOT:$name]$([Convert]::ToBase64String($ms.ToArray()))"
@@ -89,9 +89,17 @@ function Find($name) {
     }
   }
 }
+function Names {
+  $ids = @(Get-Process veyon-* | ForEach-Object Id)
+  $names = foreach ($w in $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    if ($ids -contains $w.Current.ProcessId) { "[$($w.Current.Name)]"; foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { if (!$e.Current.IsOffscreen -and $e.Current.Name -and $e.Current.Name -notmatch '^237-') { $e.Current.Name } } }
+  }
+  ($names | Select-Object -Unique -First 45) -join ' | '
+}
 function ClickOn($name) {
   $e = Find $name
-  if (!$e) { Say "FAIL '$name' not found"; return $false }
+  if (!$e) { Start-Sleep 2; $e = Find $name }
+  if (!$e) { Say "FAIL '$name' not found; there are: $(Names)"; return $false }
   $r = $e.Current.BoundingRectangle
   [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
   return $true
@@ -209,7 +217,8 @@ Start-Process "$dir\veyon-wcli.exe" -ArgumentList 'share', 'send', '"C:\Student\
 Start-Sleep 6
 Shot 'share'
 Check 'Share with Veyon opens a window' ([bool](Find 'Send files to students') -or [bool](Find 'Send'))
-Keys '{ESC}'
+CloseWindow 'Send files to students'
+Shot 'share-closed'
 Publish '6 Lock and share'
 
 # closing Veyon Master lifts the restrictions
@@ -227,7 +236,50 @@ Check 'silent update' ($p.WaitForExit(180000))
 Check 'service after the update' (WaitFor 40 { (Get-Service VeyonService -ErrorAction SilentlyContinue).Status -eq 'Running' })
 Check 'settings kept after the update' ((& $cli config get Authentication/Method | Out-String).Trim() -eq '1')
 
+Publish '7 Closing and update'
+
+# six connected computers: every server listens on its own port and works like a separate computer
+Get-Process veyon-master -ErrorAction SilentlyContinue | Stop-Process -Force
+& $cli config set Service/MultiSession true | Out-Null
+& $cli networkobjects clear | Out-Null
+& $cli networkobjects add location 'Room 237' | Out-Null
+& $cli service restart | Out-Null
+Start-Sleep 6
+$numbers = @((Get-Process -Id $PID).SessionId) + (21..25)
+foreach ($n in 21..25) { $env:VEYON_SESSION_ID = "$n"; Start-Process "$dir\veyon-server.exe"; Start-Sleep 1 }
+Remove-Item Env:VEYON_SESSION_ID
+$i = 0
+foreach ($n in $numbers) { $i++; & $cli networkobjects add computer "PC-$i" "student-pc:$(11100 + $n)" '' 'Room 237' | Out-Null }
+$dump = & $cli networkobjects dump
+$group = foreach ($k in 2..4) { ($dump | Where-Object { $_ -match "PC-$k\b" } | Select-Object -First 1) -match '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | Out-Null; "{$($Matches[0])}" }
+$file = "$env:APPDATA\Veyon\Config\VeyonMaster.json"
+$json = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+if (!$json.UI) { $json | Add-Member UI ([pscustomobject]@{}) -Force }
+$json.UI | Add-Member ComputerGroups (ConvertTo-Json -Compress -Depth 5 @(@{name = 'Exam A'; computers = @($group)})) -Force
+$json | ConvertTo-Json -Depth 20 | Set-Content $file
+$m = Start-Process "$dir\veyon-master.exe" -PassThru
+Start-Sleep 20
+$m.Refresh(); $h = $m.MainWindowHandle
+[W]::ShowWindow($h, 3) | Out-Null
+Front
+Shot 'six'
+function Servers { Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -gt 11100 -and $_.LocalPort -lt 11200 } | Select-Object LocalPort, OwningProcess -Unique }
+$ports = @($numbers | ForEach-Object { 11100 + $_ })
+$connected = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $ports -contains $_.LocalPort } | Select-Object -ExpandProperty LocalPort -Unique)
+Check 'six computers connected' ($connected.Count -eq 6) "$($connected -join ',') servers: $((Servers).LocalPort -join ',')"
+if (ClickOn 'Everyone') { Start-Sleep 1; Shot 'six-groups'; ClickOn 'Exam A (3)' | Out-Null; Start-Sleep 2; Shot 'six-group' }
+Ribbon 'Manage' 'Lock' 10
+$servers = @{}; Servers | ForEach-Object { $servers[[int]$_.OwningProcess] = $_.LocalPort }
+$locked = @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match 'ccb535a2' | ForEach-Object { $servers[[int]$_.ParentProcessId] } | Sort-Object)
+$expected = @($ports[1..3] | Sort-Object)
+Check 'only the group is locked' (($locked -join ',') -eq ($expected -join ',')) "locked: $($locked -join ','), group: $($expected -join ',')"
+foreach ($p in $ports) { & $cli feature stop "student-pc:$p" ScreenLock | Out-Null }
+Start-Sleep 5
+Shot 'six-unlocked'
+$left = @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match 'ccb535a2').Count
+Check 'all unlocked' ($left -eq 0) "$left"
+
 Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
 Get-ChildItem "$env:TEMP\Veyon*.log", "$env:SystemRoot\Temp\Veyon*.log", "$env:SystemRoot\SystemTemp\Veyon*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ results; $n = $_.Name; Get-Content $_ | Where-Object { $_ -match 'WARN|CRIT|ERR' } | Select-Object -Last 25 | ForEach-Object { Write-Host "[LOG:$n] $_" } }
 Say 'done'
-Publish '7 Closing and update'
+Publish '8 Six computers'
