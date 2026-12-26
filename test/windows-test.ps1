@@ -85,7 +85,7 @@ function Find($name) {
     foreach ($n in $name, "$([char]0x2713) $name") {
       foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition ($AE::NameProperty), $n))) {
         $r = $e.Current.BoundingRectangle
-        if (!$e.Current.IsOffscreen -and !$r.IsEmpty -and $r.Width -gt 4) { return $e }
+        if (!$e.Current.IsOffscreen -and !$r.IsEmpty -and $r.Width -gt 4 -and $e.Current.ControlType -ne [System.Windows.Automation.ControlType]::Tab) { return $e }
       }
     }
   }
@@ -133,6 +133,7 @@ function WaitFor($seconds, $condition) { $sw = [System.Diagnostics.Stopwatch]::S
 function Tray($item) {
   $windows = [W]::TrayWindows()
   if ($windows.Count -eq 0) { Say 'FAIL no icon next to the clock'; return $false }
+  [W]::SetCursorPos(900, 700) | Out-Null; Start-Sleep -Milliseconds 300
   [W]::PostMessage($windows[0], 0x8000 + 101, [IntPtr](400 + 400 * 65536), [IntPtr]0x7B) | Out-Null
   Start-Sleep 2
   Shot "tray-$($item -replace ' ', '-')"
@@ -272,7 +273,8 @@ foreach ($k in 2..4) { ClickOn "$env:USERNAME - PC-$k" | Out-Null; Start-Sleep 1
 Shot 'six-selected'
 if (ClickOn 'Everyone') { Start-Sleep 1; ClickOn 'New group from selected computers...' | Out-Null; Start-Sleep 2; Keys '^a'; Keys 'Exam A{ENTER}'; Start-Sleep 2; Shot 'six-dialog'; Keys '{ENTER}'; Start-Sleep 2 }
 Front
-if (ClickOn 'Everyone') { Start-Sleep 1; Shot 'six-groups'; ClickOn 'Exam A (3)' | Out-Null; Start-Sleep 2; Shot 'six-group' }
+if (Find 'Exam A (3)') { Shot 'six-group' }
+elseif (ClickOn 'Everyone') { Start-Sleep 1; Shot 'six-groups'; ClickOn 'Exam A (3)' | Out-Null; Start-Sleep 2; Shot 'six-group' }
 Ribbon 'Manage' 'Lock' 10
 $servers = @{}; Servers | ForEach-Object { $servers[[int]$_.OwningProcess] = $_.LocalPort }
 $locked = @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match 'ccb535a2' | ForEach-Object { $servers[[int]$_.ParentProcessId] } | Sort-Object)
