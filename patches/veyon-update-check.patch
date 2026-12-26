@@ -1,0 +1,24 @@
+diff --git a/master/CMakeLists.txt b/master/CMakeLists.txt
+--- a/master/CMakeLists.txt
++++ b/master/CMakeLists.txt
+@@ -9,2 +9,6 @@ endif()
+ 
++# version number of the installer
++set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/UpdateChecker.cpp PROPERTIES COMPILE_DEFINITIONS
++	"VEYON_FULL_VERSION=\"${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION_BUILD}\"")
++
+ build_veyon_application(veyon-master
+diff --git a/master/src/main.cpp b/master/src/main.cpp
+--- a/master/src/main.cpp
++++ b/master/src/main.cpp
+@@ -8,2 +8,3 @@
+ #include "MainWindow.h"
++#include "UpdateChecker.h"
+ #include "VeyonMaster.h"
+@@ -44,2 +45,6 @@ int main(int argc, char** argv)
+ 
++#ifdef Q_OS_WIN
++	(new UpdateChecker(masterCore.mainWindow()))->start();
++#endif
++
+ 	return core.exec();
