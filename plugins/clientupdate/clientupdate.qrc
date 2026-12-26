@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/clientupdate">
+    <file>windows-update.ps1</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,339 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -8,2 +8,4 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ - *Lock* changes to *Unlock* when the computers have been locked with the phone, and back again.
++- **Windows Update** shows which computers need updates, installs them and tells you which ones have to be restarted.
++- *Update PCs* is now called **Update Veyon**.
+ 
+@@ -11,2 +13,3 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ - New website rules also reach browsers which have just been opened.
++- The icon in the taskbar of Windows changes to the new logo.
+ 
+diff --git a/master/src/UpdateChecker.cpp b/master/src/UpdateChecker.cpp
+--- a/master/src/UpdateChecker.cpp
++++ b/master/src/UpdateChecker.cpp
+@@ -2,7 +2,11 @@
+ 
++#include <QCoreApplication>
+ #include <QDesktopServices>
++#include <QDir>
+ #include <QFile>
+ #include <QMessageBox>
++#include <QProcess>
+ #include <QProgressDialog>
+ #include <QPushButton>
++#include <QSettings>
+ #include <QStandardPaths>
+@@ -12,2 +16,49 @@
+ 
++#ifdef Q_OS_WIN
++#include <winsock2.h>
++#include <windows.h>
++#include <shlobj.h>
++#endif
++
++namespace {
++
++// Windows remembers icons, so the taskbar and the desktop keep showing the ones of the previous version
++void refreshIcons()
++{
++#ifdef Q_OS_WIN
++	QSettings settings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Veyon Solutions\\VeyonIcons"), QSettings::NativeFormat);
++	const auto version = SoftwareUpdate::currentVersion().toString();
++	if (settings.value(QStringLiteral("Version")).toString() == version)
++	{
++		return;
++	}
++	settings.setValue(QStringLiteral("Version"), version);
++
++	QStringList files{QCoreApplication::applicationFilePath()};
++	const QStringList folders{
++		QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
++		qEnvironmentVariable("PUBLIC") + QStringLiteral("/Desktop"),
++		qEnvironmentVariable("APPDATA") + QStringLiteral("/Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar"),
++	};
++	for (const auto& folder : folders)
++	{
++		const auto shortcuts = QDir(folder).entryInfoList({QStringLiteral("*Veyon*.lnk")}, QDir::Files);
++		for (const auto& shortcut : shortcuts)
++		{
++			files.append(shortcut.absoluteFilePath());
++		}
++	}
++
++	QProcess::startDetached(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\ie4uinit.exe"), {QStringLiteral("-show")});
++
++	for (const auto& file : std::as_const(files))
++	{
++		SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, QDir::toNativeSeparators(file).utf16(), nullptr);
++	}
++	SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
++#endif
++}
++
++}
++
+ 
+@@ -54,2 +105,4 @@ void UpdateChecker::start()
+ 
++	refreshIcons();
++
+ 	QTimer::singleShot(StartDelay, &m_update, &SoftwareUpdate::check);
+@@ -72,3 +125,3 @@ void UpdateChecker::offer(const SoftwareUpdate::Info& info)
+ 	}
+-	box->setInformativeText(text + tr("Veyon Master closes during the update. Afterwards, update the student computers with Administer > Update PCs."));
++	box->setInformativeText(text + tr("Veyon Master closes during the update. Afterwards, update the student computers with Administer > Update Veyon."));
+ 
+diff --git a/plugins/clientupdate/CMakeLists.txt b/plugins/clientupdate/CMakeLists.txt
+--- a/plugins/clientupdate/CMakeLists.txt
++++ b/plugins/clientupdate/CMakeLists.txt
+@@ -8,2 +8,7 @@ build_veyon_plugin(clientupdate
+ 	ClientUpdateDialog.cpp
+-	ClientUpdateDialog.h)
++	ClientUpdateDialog.h
++	WindowsUpdate.cpp
++	WindowsUpdate.h
++	WindowsUpdateDialog.cpp
++	WindowsUpdateDialog.h
++	clientupdate.qrc)
+diff --git a/plugins/clientupdate/ClientUpdateDialog.cpp b/plugins/clientupdate/ClientUpdateDialog.cpp
+--- a/plugins/clientupdate/ClientUpdateDialog.cpp
++++ b/plugins/clientupdate/ClientUpdateDialog.cpp
+@@ -25,3 +25,3 @@ ClientUpdateDialog::ClientUpdateDialog(const ComputerControlInterfaceList& compu
+ {
+-	setWindowTitle(tr("Update PCs"));
++	setWindowTitle(tr("Update Veyon"));
+ 	resize(620, 560);
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+@@ -10,5 +10,6 @@
+ #include "ClientUpdateFeaturePlugin.h"
+-#include "PlatformServiceFunctions.h"
+ #include "VeyonMasterInterface.h"
+ #include "VeyonServerInterface.h"
++#include "WindowsUpdate.h"
++#include "WindowsUpdateDialog.h"
+ 
+@@ -20,3 +21,3 @@ ClientUpdateFeaturePlugin::ClientUpdateFeaturePlugin(QObject* parent) :
+ 					updateFeatureUid(), Feature::Uid(),
+-					tr("Update PCs"), {},
++					tr("Update Veyon"), {},
+ 					tr("Install the newest version of Veyon on the computers."),
+@@ -25,5 +26,5 @@ ClientUpdateFeaturePlugin::ClientUpdateFeaturePlugin(QObject* parent) :
+ 						   Feature::Flag::Action | Feature::Flag::Master | Feature::Flag::Service,
+-						   Feature::Uid("e2b94c60-8f1d-4a37-b5c8-70d3a9f6124e"), Feature::Uid(),
++						   windowsUpdateFeatureUid(), Feature::Uid(),
+ 						   tr("Windows Update"), {},
+-						   tr("Start the Windows Update service on the computers and check for updates of Windows."),
++						   tr("Look for updates of Windows on the computers and install them."),
+ 						   QStringLiteral(":/powercontrol/system-reboot.png")),
+@@ -47,3 +48,3 @@ bool ClientUpdateFeaturePlugin::controlFeature(Feature::Uid featureUid, Operatio
+ 	{
+-		sendFeatureMessage(FeatureMessage{featureUid}, computerControlInterfaces);
++		sendFeatureMessage(FeatureMessage{featureUid, Command::Check}, computerControlInterfaces);
+ 		return true;
+@@ -66,2 +67,11 @@ bool ClientUpdateFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ {
++	if (feature.uid() == m_windowsUpdateFeature.uid())
++	{
++		delete m_windowsUpdateDialog;
++		m_windowsUpdateDialog = new WindowsUpdateDialog(computerControlInterfaces, master.mainWindow());
++		m_windowsUpdateDialog->setAttribute(Qt::WA_DeleteOnClose);
++		m_windowsUpdateDialog->show();
++		return true;
++	}
++
+ 	if (feature.uid() != m_updateFeature.uid())
+@@ -148,2 +158,11 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(ComputerControlInterface::P
+ 
++	if (message.featureUid() == m_windowsUpdateFeature.uid() && message.command<Command>() == Command::ReportState)
++	{
++		if (m_windowsUpdateDialog)
++		{
++			m_windowsUpdateDialog->updateComputer(computerControlInterface, message);
++		}
++		return true;
++	}
++
+ 	return false;
+@@ -158,3 +177,14 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 	{
+-		checkWindowsUpdates();
++		if (m_windowsUpdate == nullptr)
++		{
++			m_windowsUpdate = new WindowsUpdate(this);
++		}
++		const auto command = message.command<Command>();
++		if (command == Command::Check || command == Command::Update)
++		{
++			m_windowsUpdate->start(command == Command::Update);
++		}
++		server.sendFeatureMessageReply(messageContext, FeatureMessage{m_windowsUpdateFeature.uid(), Command::ReportState}
++														   .addArgument(Argument::State, int(m_windowsUpdate->state()))
++														   .addArgument(Argument::Details, m_windowsUpdate->details()));
+ 		return true;
+@@ -194,26 +224,2 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 
+-void ClientUpdateFeaturePlugin::checkWindowsUpdates()
+-{
+-#ifdef Q_OS_WIN
+-	const auto system = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\");
+-	const auto service = QStringLiteral("wuauserv");
+-	auto& services = VeyonCore::platform().serviceFunctions();
+-
+-	// it cannot be started if it has been disabled
+-	services.setStartMode(service, PlatformServiceFunctions::StartMode::Manual);
+-	if (services.isRunning(service) == false && services.start(service) == false)
+-	{
+-		vWarning() << "could not start the Windows Update service";
+-	}
+-
+-	// Windows downloads and installs what it finds with its own settings
+-	if (QProcess::startDetached(system + QStringLiteral("UsoClient.exe"), {QStringLiteral("StartInteractiveScan")}) == false)
+-	{
+-		vWarning() << "could not look for updates of Windows";
+-	}
+-#endif
+-}
+-
+-
+-
+ void ClientUpdateFeaturePlugin::startUpdate()
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.h b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.h
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+@@ -12,2 +12,4 @@
+ class ClientUpdateDialog;
++class WindowsUpdate;
++class WindowsUpdateDialog;
+ 
+@@ -38,3 +40,5 @@ public:
+ 		RequestData,
+-		SendData
++		SendData,
++		// only looks for updates of Windows
++		Check
+ 	};
+@@ -58,2 +62,7 @@ public:
+ 
++	static Feature::Uid windowsUpdateFeatureUid()
++	{
++		return Feature::Uid("5d9a3e17-c284-4b6f-91d0-8e7f2a4c6b35");
++	}
++
+ 	Plugin::Uid uid() const override
+@@ -125,4 +134,2 @@ private:
+ 
+-	static void checkWindowsUpdates();
+-
+ 	const Feature m_updateFeature;
+@@ -138,2 +145,3 @@ private:
+ 	QPointer<ClientUpdateDialog> m_dialog;
++	QPointer<WindowsUpdateDialog> m_windowsUpdateDialog;
+ 	SoftwareUpdate* m_installerDownload{nullptr};
+@@ -142,2 +150,3 @@ private:
+ 	// server
++	WindowsUpdate* m_windowsUpdate{nullptr};
+ 	SoftwareUpdate* m_update{nullptr};
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -26,2 +26,5 @@ const auto blockedPage = QStringLiteral("file:///C:/ProgramData/VeyonPages/");
+ 
++// does not exist
++const auto additionalWebsite = QStringLiteral("refresh.veyon.invalid");
++
+ struct Browser
+@@ -92,3 +95,7 @@ QStringList readPolicy(const Browser& browser, const QString& policy)
+ 	{
+-		values.append(settings.value(key).toString());
++		const auto value = settings.value(key).toString();
++		if (value != additionalWebsite)
++		{
++			values.append(value);
++		}
+ 	}
+@@ -208,10 +215,6 @@ bool changeLocalPolicy()
+ 
+-#endif
+-
+-}
+-
+ 
+-void BrowserPolicy::refreshBrowsers()
++// makes running browsers read their policies again instead of having to restart them
++void refreshBrowsers()
+ {
+-#ifdef Q_OS_WIN
+ 	if (changeLocalPolicy() == false)
+@@ -225,2 +228,23 @@ void BrowserPolicy::refreshBrowsers()
+ 	}
++}
++#endif
++
++}
++
++
++void BrowserPolicy::changeAgain(bool back)
++{
++#ifdef Q_OS_WIN
++	for (const auto& browser : browsers())
++	{
++		const auto websites = readPolicy(browser, policies().at(0));
++		if (writePolicy(browser, policies().at(0), back ? websites : websites + QStringList{additionalWebsite}) == false)
++		{
++			vWarning() << "could not change the policies of" << browser.name;
++		}
++	}
++
++	refreshBrowsers();
++#else
++	Q_UNUSED(back)
+ #endif
+diff --git a/plugins/webcontrol/BrowserPolicy.h b/plugins/webcontrol/BrowserPolicy.h
+--- a/plugins/webcontrol/BrowserPolicy.h
++++ b/plugins/webcontrol/BrowserPolicy.h
+@@ -32,4 +32,5 @@ public:
+ 
+-	// makes running browsers read their policies again instead of having to restart them
+-	static void refreshBrowsers();
++	// Browsers which are just being started may read new policies without using them and ignore them from
++	// then on because nothing has changed. So change the lists once more, and back again later.
++	static void changeAgain(bool back);
+ };
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.cpp b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+--- a/plugins/webcontrol/WebControlFeaturePlugin.cpp
++++ b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+@@ -52,5 +52,8 @@ WebControlFeaturePlugin::WebControlFeaturePlugin(QObject* parent) :
+ 
+-		m_secondRefreshTimer.setSingleShot(true);
+-		m_secondRefreshTimer.setInterval(SecondRefreshDelay);
+-		connect(&m_secondRefreshTimer, &QTimer::timeout, this, []() { BrowserPolicy::refreshBrowsers(); });
++		m_changeAgainTimer.setSingleShot(true);
++		m_changeAgainTimer.setInterval(ChangeAgainDelay);
++		connect(&m_changeAgainTimer, &QTimer::timeout, this, []() { BrowserPolicy::changeAgain(false); });
++		m_changeBackTimer.setSingleShot(true);
++		m_changeBackTimer.setInterval(ChangeBackDelay);
++		connect(&m_changeBackTimer, &QTimer::timeout, this, []() { BrowserPolicy::changeAgain(true); });
+ 	}
+@@ -157,3 +160,4 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 	m_websiteGuard.setRules(m_mode, websites);
+-	m_secondRefreshTimer.start();
++	m_changeAgainTimer.start();
++	m_changeBackTimer.start();
+ 
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -97,5 +97,6 @@ private:
+ 
+-	// browsers which have just been started may miss the first notification
+-	static constexpr int SecondRefreshDelay = 8000;
+-	QTimer m_secondRefreshTimer;
++	static constexpr int ChangeAgainDelay = 8000;
++	static constexpr int ChangeBackDelay = 20000;
++	QTimer m_changeAgainTimer;
++	QTimer m_changeBackTimer;
+ 
