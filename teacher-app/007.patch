@@ -1,0 +1,650 @@
+--- old/AndroidManifest.xml
++++ new/AndroidManifest.xml
+@@ -2,8 +2,11 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.yadiellorenzo.veyonteacher">
+     <uses-permission android:name="android.permission.INTERNET"/>
+     <uses-permission android:name="android.permission.WAKE_LOCK"/>
++    <uses-permission android:name="android.permission.VIBRATE"/>
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
++    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+     <application android:label="@string/app_name" android:icon="@drawable/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:largeHeap="true">
+@@ -15,6 +18,8 @@
+         </activity>
+         <!-- build.sh turns the priority into foregroundServiceType="mediaProjection", which old build tools do not know -->
+         <service android:name=".ShareService" android:exported="false" android:priority="32"/>
++        <!-- "connectedDevice" -->
++        <service android:name=".StayService" android:exported="false" android:priority="16"/>
+         <provider android:name=".UpdateProvider" android:authorities="io.github.yadiellorenzo.veyonteacher.update" android:exported="false" android:grantUriPermissions="true"/>
+     </application>
+ </manifest>
+--- old/news.txt
++++ new/news.txt
+@@ -1,3 +1,2 @@
+-- Show the screen of this phone on the PCs (Demo).
+-- The app updates itself (Update).
+-- Faster remote control, sharper picture and automatic reconnection.
++- The app stays connected for 15 minutes when you open another app.
++- Help: students who ask for help are red. The phone makes a sound and vibrates, and you can see their screen or mark them as helped.
+--- old/res/drawable/ic_help.xml
++++ new/res/drawable/ic_help.xml
+@@ -0,0 +1,4 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:pathData="M12,3a9,9 0 1,1 0,18a9,9 0 1,1 0,-18zM12,8a4,4 0 1,1 0,8a4,4 0 1,1 0,-8z"/>
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:pathData="M5.8,5.8L9.1,9.1M18.2,5.8L14.9,9.1M5.8,18.2L9.1,14.9M18.2,18.2L14.9,14.9"/>
++</vector>
+--- old/src/io/github/yadiellorenzo/veyonteacher/Client.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/Client.java
+@@ -120,7 +120,12 @@
+ 
+     /** @param milliseconds between two updates of the picture */
+     void setInterval(int milliseconds) {
++        boolean faster = milliseconds < interval;
+         interval = milliseconds;
++        if (faster && isConnected()) {
++            // do not wait for the end of the long interval
++            requestUpdate(true);
++        }
+     }
+ 
+     /** @param buttons 1 left, 2 middle, 4 right, 8 wheel up, 16 wheel down */
+--- old/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -31,6 +31,7 @@
+     static final UUID EXAM = id("7ee33445-4ccb-4bde-86b8-f1ef70f86de0");
+     static final UUID SOUND = id("7be4c1f8-03da-4e67-95b2-d8a60f4e2c71");
+     static final UUID SOUND_MUTED = id("e15a9d36-7c42-4b80-a6fd-2038c5e7b94f");
++    static final UUID HELP = id("b70c5e13-8f4d-4a26-9e7b-1c3d6a92f058");
+     static final UUID TEACHER = id("5ac0f7e2-1b9d-4836-a4e5-c20d8f63b719");
+     static final UUID UPDATE = id("7c1f0a52-6d3e-4b8a-9e47-2b5d8c0f1a63");
+     static final UUID DEMO = id("6f4cd922-b63e-40bf-9451-536065c7cdf9");
+@@ -42,6 +43,7 @@
+ 
+     static final int BLOCK = 0, ALLOW = 1;
+     static final int LOCK_START = 0, LOCK_STOP = 1;
++    static final int HELP_STATE = 0, HELP_FINISH = 1;
+     static final int TEACHER_REFRESH_SCREEN = 2;
+     static final int UPDATE_QUERY = 0, UPDATE_START = 1, UPDATE_STATE = 2;
+     static final int DEMO_SERVER_START = 0, DEMO_SERVER_STOP = 1, DEMO_START = 2, DEMO_STOP = 3;
+--- old/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -44,6 +44,7 @@
+ import java.io.ByteArrayOutputStream;
+ import java.io.InputStream;
+ import java.util.ArrayList;
++import java.util.Collections;
+ import java.util.HashSet;
+ import java.util.List;
+ import java.util.Map;
+@@ -52,8 +53,8 @@
+ import java.util.WeakHashMap;
+ 
+ public final class MainActivity extends Activity implements Room.Observer, Room.MainThread, ShareService.Listener {
+-    private static final int PICK_KEY = 1, CONFIRM = 2, SHARE = 3, MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+-    private static final long LOCK_AFTER = 2 * 60 * 1000;
++    private static final int PICK_KEY = 1, CONFIRM = 2, SHARE = 3, NOTIFICATIONS = 4, MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
++    private static final long LOCK_AFTER = 2 * 60 * 1000, STAY_CONNECTED = 15 * 60 * 1000;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private final Room room = new Room(this, this);
+@@ -72,6 +73,10 @@
+     private Room.Computer viewed;
+     private boolean unlocked, confirming, visible, refreshPending, setupShown, picking;
+     private long hiddenSince;
++    private static final int HELP_ACTION = 8, HELP_COLOR = 0xffea580c;
++    private LinearLayout helpItem;
++    private ImageView helpImage;
++    private TextView helpName;
+     private String pickedKey;
+     private boolean sharing, shareFullScreen, updateChecked, notificationsAsked;
+     private byte[] shareToken;
+@@ -103,6 +108,15 @@
+             }
+         };
+         ShareService.listener = this;
++        StayService.onStop = new Runnable() {
++            @Override
++            public void run() {
++                handler.removeCallbacks(leave);
++                if (!visible) {
++                    room.stop();
++                }
++            }
++        };
+         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+         root = new FrameLayout(this);
+         root.setFitsSystemWindows(true);
+@@ -122,24 +136,71 @@
+             unlocked = false;
+         }
+         picking = false;
++        handler.removeCallbacks(leave);
++        stopService(new Intent(this, StayService.class));
++        room.setPicturesSlow(false);
+         unlock();
+     }
+ 
+     @Override
++    protected void onPause() {
++        super.onPause();
++        // Android only allows this while the app is still visible
++        int count = 0;
++        for (Room.Computer computer : room.computers()) {
++            count += computer.isConnected() ? 1 : 0;
++        }
++        if (count > 0 && !picking && !confirming && !isFinishing() && !ShareService.isRunning()) {
++            try {
++                startService(new Intent(this, StayService.class).putExtra(StayService.COUNT, count));
++            } catch (RuntimeException ignored) {
++                // the connections may end earlier
++            }
++        }
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        stopService(new Intent(this, StayService.class));
++    }
++
++    /** Ends the connections some time after the app has been left. */
++    private final Runnable leave = new Runnable() {
++        @Override
++        public void run() {
++            if (visible) {
++                return;
++            }
++            if (ShareService.isRunning() || sharing) {
++                handler.postDelayed(this, STAY_CONNECTED);
++                return;
++            }
++            room.stop();
++            stopService(new Intent(MainActivity.this, StayService.class));
++        }
++    };
++
++    @Override
+     protected void onStop() {
+         super.onStop();
+         visible = false;
+         hiddenSince = SystemClock.elapsedRealtime();
+         closeViewer();
+-        // the PCs keep showing the screen of this device while other apps are open
+-        if (!ShareService.isRunning() && !sharing) {
+-            room.stop();
+-        }
++        room.setPicturesSlow(true);
++        handler.removeCallbacks(leave);
++        handler.postDelayed(leave, STAY_CONNECTED);
+     }
+ 
+     @Override
+     protected void onDestroy() {
+         super.onDestroy();
++        handler.removeCallbacks(leave);
++        if (isFinishing() || !ShareService.isRunning()) {
++            room.stop();
++            StayService.onStop = null;
++            stopService(new Intent(this, StayService.class));
++        }
+         if (ShareService.isRunning() && isFinishing()) {
+             stopService(new Intent(this, ShareService.class));
+         } else if (ShareService.listener == this && !ShareService.isRunning()) {
+@@ -215,6 +276,11 @@
+         if (room.computers().isEmpty()) {
+             find();
+         }
++        if (Build.VERSION.SDK_INT >= 33 && !store.notificationsAsked() && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
++            // for students who need help while another app is open
++            store.setNotificationsAsked();
++            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATIONS);
++        }
+         if (!updateChecked) {
+             updateChecked = true;
+             updateApp(true);
+@@ -575,13 +641,13 @@
+         }
+     };
+ 
+-    /** Ten buttons in one row on tablets and in two rows on phones. */
++    /** All buttons in one row on tablets and in two rows on phones. */
+     private void layoutActions() {
+         actions.removeAllViews();
+-        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_power, R.drawable.ic_update};
+-        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Power", "Update"};
+-        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, 0xff475569, 0xff0f766e};
+-        int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 10 : 5;
++        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update};
++        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update"};
++        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e};
++        int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 11 : 6;
+         LinearLayout row = null;
+         for (int i = 0; i < names.length; i++) {
+             if (i % perRow == 0) {
+@@ -602,6 +668,11 @@
+             TextView name = fittingLabel(names[i], Tile.TEXT);
+             item.addView(name, new LinearLayout.LayoutParams(MATCH, WRAP));
+             item.setContentDescription(names[i]);
++            if (i == HELP_ACTION) {
++                helpItem = item;
++                helpImage = image;
++                helpName = name;
++            }
+             item.setClickable(true);
+             item.setFocusable(true);
+             item.setOnClickListener(new View.OnClickListener() {
+@@ -612,6 +683,113 @@
+             });
+             row.addView(item, new LinearLayout.LayoutParams(0, WRAP, 1));
+         }
++        for (int i = names.length; i % perRow != 0; i++) {
++            row.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
++        }
++        showHelpCount();
++    }
++
++    private List<Room.Computer> helpRequests() {
++        List<Room.Computer> list = new ArrayList<Room.Computer>();
++        for (Room.Computer computer : room.computers()) {
++            if (computer.needsHelp()) {
++                list.add(computer);
++            }
++        }
++        return list;
++    }
++
++    private void showHelpCount() {
++        if (helpItem == null) {
++            return;
++        }
++        int count = helpRequests().size();
++        String text = count == 0 ? "Help" : "Help (" + count + ")";
++        if (!text.contentEquals(helpName.getText())) {
++            helpName.setText(text);
++            helpItem.setContentDescription(text);
++            helpImage.setBackground(shape(count == 0 ? HELP_COLOR : Tile.RED, 20));
++        }
++    }
++
++    /** A student has clicked on "Ask for help" next to the clock of the PC. */
++    @Override
++    public void onHelpNeeded(final Room.Computer computer) {
++        if (store.helpSound()) {
++            try {
++                final android.media.ToneGenerator tone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 90);
++                tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2);
++                handler.postDelayed(new Runnable() {
++                    @Override
++                    public void run() {
++                        tone.release();
++                    }
++                }, 1000);
++            } catch (RuntimeException ignored) {
++                // all sound generators are in use
++            }
++            android.os.Vibrator vibrator = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
++            if (vibrator != null) {
++                vibrator.vibrate(new long[]{0, 200, 120, 200}, -1);
++            }
++        }
++        if (!visible) {
++            StayService.notifyHelp(this, computer.title());
++        } else if (!setupShown) {
++            snack(computer.title() + " needs help", "Show", new Runnable() {
++                @Override
++                public void run() {
++                    helpWith(computer);
++                }
++            });
++        }
++    }
++
++    private void help() {
++        final List<Room.Computer> list = helpRequests();
++        final boolean sound = store.helpSound();
++        String[] items = new String[list.size() + (list.isEmpty() ? 1 : 2)];
++        for (int i = 0; i < list.size(); i++) {
++            Room.Computer computer = list.get(i);
++            items[i] = computer.student.isEmpty() ? computer.name : computer.student + " (" + computer.name + ")";
++        }
++        if (!list.isEmpty()) {
++            items[list.size()] = "Mark all as helped";
++        }
++        items[items.length - 1] = sound ? "Turn off sound and vibration" : "Turn on sound and vibration";
++        choose(list.isEmpty() ? "Nobody needs help" : list.size() == 1 ? "1 student needs help" : list.size() + " students need help", items, new Choice() {
++            @Override
++            public void onChosen(int index) {
++                if (index < list.size()) {
++                    helpWith(list.get(index));
++                } else if (!list.isEmpty() && index == list.size()) {
++                    helped(list);
++                } else {
++                    store.setHelpSound(!sound);
++                    snack(sound ? "Help requests are silent now" : "Help requests make a sound now", null);
++                }
++            }
++        });
++    }
++
++    private void helpWith(final Room.Computer computer) {
++        choose(computer.title(), new String[]{"See the screen of this PC", "Mark as helped"}, new Choice() {
++            @Override
++            public void onChosen(int index) {
++                if (index == 1) {
++                    helped(Collections.singletonList(computer));
++                } else if (computer.isConnected()) {
++                    openViewer(computer);
++                } else {
++                    snack(computer.name + " is not connected", null);
++                }
++            }
++        });
++    }
++
++    private void helped(List<Room.Computer> list) {
++        int count = Room.send(list, Features.HELP, Features.HELP_FINISH, Features.NO_ARGUMENTS);
++        snack(count == 0 ? "The PC is not connected" : "Marked as helped", null);
+     }
+ 
+     private void toggle(Room.Computer computer) {
+@@ -653,6 +831,7 @@
+         empty.setText(room.isScanning() ? "Searching for your PCs..."
+                 : denied > 0 ? "The PCs refused your login. Open the settings and check it."
+                 : "No PCs found.\n\nCheck that this device is on the same network as the PCs and that they are turned on, then tap the magnifying glass.");
++        showHelpCount();
+         adapter.notifyDataSetChanged();
+         if (viewed != null && viewerPanel != null) {
+             ((TextView) viewerPanel.findViewWithTag("title")).setText(viewed.title());
+@@ -1017,6 +1196,10 @@
+     }
+ 
+     private void perform(int action, final List<Room.Computer> list) {
++        if (action == HELP_ACTION) {
++            help();
++            return;
++        }
+         if (list.isEmpty()) {
+             snack("No PC is connected", null);
+             return;
+@@ -1046,7 +1229,7 @@
+             case 7:
+                 register(list);
+                 break;
+-            case 9:
++            case 10:
+                 updateMenu(list);
+                 break;
+             default:
+@@ -1338,7 +1521,7 @@
+                 @Override
+                 public void run() {
+                     if (!visible && !ShareService.isRunning()) {
+-                        room.stop();
++                        leave.run();
+                     }
+                 }
+             }, 1500);
+@@ -1655,7 +1838,11 @@
+         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+     }
+ 
+-    private void snack(String text, final Runnable undo) {
++    private void snack(String text, Runnable undo) {
++        snack(text, "Undo", undo);
++    }
++
++    private void snack(String text, String action, final Runnable undo) {
+         if (snackbar != null) {
+             root.removeView(snackbar);
+         }
+@@ -1671,7 +1858,7 @@
+         bar.addView(message, new LinearLayout.LayoutParams(0, WRAP, 1));
+         if (undo != null) {
+             Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
+-            button.setText("Undo");
++            button.setText(action);
+             button.setAllCaps(false);
+             button.setTextColor(0xff93c5fd);
+             button.setOnClickListener(new View.OnClickListener() {
+--- old/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -21,6 +21,7 @@
+         void onRoomChanged();
+         void onScreen(Computer computer);
+         void onComputersFound();
++        void onHelpNeeded(Computer computer);
+     }
+ 
+     static final class Computer {
+@@ -34,18 +35,24 @@
+         boolean updating;
+         Set<UUID> active = new HashSet<UUID>();
+         boolean denied;
++        /** The student has asked for help; kept when the connection is lost for a moment. */
++        boolean help;
+         Client client;
+ 
+         boolean isConnected() {
+             return client != null && client.isConnected();
+         }
+ 
++        boolean needsHelp() {
++            return help && isConnected();
++        }
++
+         String title() {
+             return student.isEmpty() ? name : student;
+         }
+     }
+ 
+-    private static final int THUMBNAIL_WIDTH = 500, THUMBNAIL_INTERVAL = 1500, RETRY = 6000;
++    private static final int THUMBNAIL_WIDTH = 500, THUMBNAIL_INTERVAL = 1500, SLOW_INTERVAL = 8000, RETRY = 6000;
+ 
+     private final MainThread main;
+     private final Observer observer;
+@@ -53,7 +60,7 @@
+     private final List<Computer> unnamed = new ArrayList<Computer>();
+     private Login login;
+     private String prefix = "";
+-    private boolean active, scanning;
++    private boolean active, scanning, slow;
+     private int generation;
+ 
+     Room(MainThread main, Observer observer) {
+@@ -208,11 +215,12 @@
+         return count;
+     }
+ 
+-    /** Leaves the Wi-Fi to the computer which is being watched. */
++    /** Leaves the Wi-Fi to the computer which is being watched, or saves power while the app is not visible. */
+     void setPicturesSlow(boolean slow) {
++        this.slow = slow;
+         for (Computer computer : computers) {
+             if (computer.client != null) {
+-                computer.client.setInterval(slow ? 8000 : THUMBNAIL_INTERVAL);
++                computer.client.setInterval(slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL);
+             }
+         }
+     }
+@@ -254,7 +262,7 @@
+ 
+     private void connect(final Computer computer) {
+         disconnect(computer);
+-        computer.client = new Client(computer.address, Client.PORT, login, THUMBNAIL_WIDTH, THUMBNAIL_INTERVAL, new Client.Listener() {
++        computer.client = new Client(computer.address, Client.PORT, login, THUMBNAIL_WIDTH, slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL, new Client.Listener() {
+             @Override
+             public void onConnected(final Client client) {
+                 post(client, new Runnable() {
+@@ -344,6 +352,14 @@
+             computer.user = fullName.isEmpty() ? Features.text(arguments, Features.USER_LOGIN) : fullName;
+         } else if (feature.equals(Features.REGISTER) && command == Features.REGISTER_NAME) {
+             computer.student = Features.text(arguments, Features.STUDENT_NAME);
++        } else if (feature.equals(Features.HELP) && command == Features.HELP_STATE) {
++            boolean help = Boolean.TRUE.equals(arguments.get("0"));
++            boolean asked = help && !computer.help;
++            computer.help = help;
++            // computers of other rooms are connected until they have told their names
++            if (asked && computers.contains(computer)) {
++                observer.onHelpNeeded(computer);
++            }
+         } else if (feature.equals(Features.UPDATE) && command == Features.UPDATE_STATE) {
+             computer.version = Features.text(arguments, "0");
+             Object state = arguments.get("1");
+--- old/src/io/github/yadiellorenzo/veyonteacher/StayService.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/StayService.java
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++package io.github.yadiellorenzo.veyonteacher;
++
++import android.app.Notification;
++import android.app.NotificationManager;
++import android.app.PendingIntent;
++import android.app.Service;
++import android.content.Context;
++import android.content.Intent;
++import android.os.Build;
++import android.os.IBinder;
++
++/** Keeps the connections for a while after the app has been left. Android would stop them otherwise. */
++public final class StayService extends Service {
++    static final String COUNT = "count";
++    private static final String STOP = "stop", CONNECTED = "connected", HELP = "help";
++    private static final int IMMUTABLE = 0x04000000;
++
++    /** Closes the connections. */
++    static Runnable onStop;
++
++    @Override
++    public IBinder onBind(Intent intent) {
++        return null;
++    }
++
++    @Override
++    public int onStartCommand(Intent intent, int flags, int id) {
++        if (intent == null || STOP.equals(intent.getAction())) {
++            if (onStop != null) {
++                onStop.run();
++            }
++            stopSelf();
++            return START_NOT_STICKY;
++        }
++        try {
++            int count = intent.getIntExtra(COUNT, 0);
++            PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, StayService.class).setAction(STOP), IMMUTABLE);
++            startForeground(2, builder(this, CONNECTED, "Connection", 2).setSmallIcon(R.drawable.ic_demo)
++                    .setContentTitle("Connected to " + count + (count == 1 ? " PC" : " PCs")).setContentText("Ends by itself after 15 minutes.")
++                    .addAction(R.drawable.ic_close, "Disconnect", stop).setOngoing(true).build());
++        } catch (Exception e) {
++            stopSelf();
++        }
++        return START_NOT_STICKY;
++    }
++
++    @Override
++    public void onTaskRemoved(Intent intent) {
++        if (onStop != null) {
++            onStop.run();
++        }
++        stopSelf();
++    }
++
++    /** Tells about a student who needs help while another app is open. */
++    static void notifyHelp(Context context, String student) {
++        try {
++            ((NotificationManager) context.getSystemService(NOTIFICATION_SERVICE)).notify(student.hashCode() | 0x100,
++                    builder(context, HELP, "Help requests", 4).setSmallIcon(R.drawable.ic_help).setContentTitle(student + " needs help")
++                            .setContentText("Tap to open Veyon Teacher.").setAutoCancel(true).setPriority(Notification.PRIORITY_HIGH).build());
++        } catch (Exception ignored) {
++            // notifications are not allowed
++        }
++    }
++
++    private static Notification.Builder builder(Context context, String channel, String name, int importance) throws Exception {
++        Notification.Builder builder = new Notification.Builder(context).setContentIntent(PendingIntent.getActivity(context, 0,
++                new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), IMMUTABLE));
++        if (Build.VERSION.SDK_INT >= 26) {
++            // not known by the old version of Android which is used to build this app
++            Class<?> type = Class.forName("android.app.NotificationChannel");
++            Object object = type.getConstructor(String.class, CharSequence.class, int.class).newInstance(channel, name, importance);
++            NotificationManager.class.getMethod("createNotificationChannel", type).invoke(context.getSystemService(NOTIFICATION_SERVICE), object);
++            Notification.Builder.class.getMethod("setChannelId", String.class).invoke(builder, channel);
++        }
++        return builder;
++    }
++}
+--- old/src/io/github/yadiellorenzo/veyonteacher/Store.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/Store.java
+@@ -92,6 +92,22 @@
+         return preferences.getString("prefix", "");
+     }
+ 
++    boolean notificationsAsked() {
++        return preferences.getBoolean("notificationsAsked", false);
++    }
++
++    void setNotificationsAsked() {
++        preferences.edit().putBoolean("notificationsAsked", true).apply();
++    }
++
++    boolean helpSound() {
++        return preferences.getBoolean("helpSound", true);
++    }
++
++    void setHelpSound(boolean on) {
++        preferences.edit().putBoolean("helpSound", on).apply();
++    }
++
+     String range() {
+         return preferences.getString("range", "");
+     }
+--- old/src/io/github/yadiellorenzo/veyonteacher/Tile.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/Tile.java
+@@ -53,6 +53,9 @@
+ 
+     private List<String> badges() {
+         List<String> list = new ArrayList<String>();
++        if (computer.needsHelp()) {
++            list.add("Needs help");
++        }
+         if (computer.active.contains(Features.LOCK)) {
+             list.add("Locked");
+         }
+@@ -102,6 +105,10 @@
+             text.setTextAlign(Paint.Align.LEFT);
+         }
+ 
++        if (computer.needsHelp()) {
++            canvas.drawColor(0x99dc2626);
++        }
++
+         float x = 6 * dp, y = pictureHeight - 26 * dp;
+         text.setTypeface(Typeface.DEFAULT_BOLD);
+         text.setTextSize(11 * dp);
+@@ -112,7 +119,7 @@
+                     break;
+                 }
+                 rect.set(x, y, x + width, y + 20 * dp);
+-                paint.setColor(badge.equals("Locked") ? BLUE : badge.equals("No Internet") ? RED : ORANGE);
++                paint.setColor(badge.equals("Locked") ? BLUE : badge.equals("No Internet") || badge.equals("Needs help") ? RED : ORANGE);
+                 canvas.drawRoundRect(rect, 10 * dp, 10 * dp, paint);
+                 text.setColor(Color.WHITE);
+                 canvas.drawText(badge, x + 7 * dp, y + 14 * dp, text);
+@@ -122,8 +129,8 @@
+         canvas.restore();
+ 
+         paint.setStyle(Paint.Style.STROKE);
+-        paint.setStrokeWidth(chosen ? 4 * dp : dp);
+-        paint.setColor(chosen ? BLUE : 0xffd5dbe5);
++        paint.setStrokeWidth(chosen || computer.needsHelp() ? 4 * dp : dp);
++        paint.setColor(chosen ? BLUE : computer.needsHelp() ? RED : 0xffd5dbe5);
+         float half = paint.getStrokeWidth() / 2;
+         rect.set(half, half, w - half, pictureHeight - half);
+         canvas.drawRoundRect(rect, radius, radius, paint);
+--- old/version
++++ new/version
+@@ -1 +1 @@
+-6
++7
