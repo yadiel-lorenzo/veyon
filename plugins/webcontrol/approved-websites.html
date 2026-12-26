@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approved websites</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:#fff;font-family:"Segoe UI",Inter,Arial,sans-serif;background:#0b2a3f}
+body:before{content:"";position:fixed;inset:0;z-index:-1;background:
+ radial-gradient(60vmax 45vmax at 8% 0,#10b981aa,transparent 70%),
+ radial-gradient(55vmax 45vmax at 96% 100%,#3b82f6aa,transparent 70%),
+ linear-gradient(150deg,#0b3b46,#0c2340 65%,#101b48)}
+main{max-width:1040px;margin:0 auto;padding:7vh 28px}
+header{display:flex;align-items:center;gap:24px;margin-bottom:5vh}
+svg{flex:none;width:96px;height:96px}
+h1{margin:0;font-size:clamp(28px,4vw,44px);letter-spacing:-.02em;line-height:1.15}
+p{margin:.5em 0 0;font-size:19px;line-height:1.45;color:#d5e9f5}
+ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
+a{display:flex;align-items:center;gap:16px;min-height:76px;padding:14px 18px;border-radius:14px;background:#fff;color:#12263a;text-decoration:none;font-size:18px;font-weight:600;transition:transform .15s}
+a:hover{transform:translateY(-3px)}
+a:focus-visible{outline:4px solid #fbbf24;outline-offset:2px}
+b{flex:none;width:44px;height:44px;border-radius:12px;display:grid;place-items:center;color:#fff;font-size:21px;text-transform:uppercase}
+span{min-width:0;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){a{transition:none}a:hover{transform:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 96 96" aria-hidden="true"><circle cx="44" cy="44" r="38" fill="#38a5f5"/><g fill="none" stroke="#fff" stroke-opacity=".65" stroke-width="3"><circle cx="44" cy="44" r="38"/><ellipse cx="44" cy="44" rx="17" ry="38"/><path d="M6 44h76M12 25h64M12 63h64"/></g><circle cx="70" cy="70" r="22" fill="#16a34a" stroke="#fff" stroke-width="4"/><path d="M60 70l7 8 13-15" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div><h1 id="title"></h1><p id="text"></p></div>
+</header>
+<ul id="list"></ul>
+</main>
+<script>
+var es = (navigator.language || '').toLowerCase().indexOf('es') === 0;
+var texts = es ? {
+  some: ['Páginas permitidas', 'Tu maestro permite solo estas páginas por el momento. Haz clic en una para abrirla.'],
+  all: ['Todas las páginas están disponibles', 'Puedes volver a usar cualquier página.']
+} : {
+  some: ['Approved websites', 'Your teacher allows only these websites for now. Click one to open it.'],
+  all: ['All websites are available', 'You can use any website again.']
+};
+var colors = ['#2563eb', '#c2410c', '#15803d', '#a21caf', '#b91c1c', '#0f766e', '#6d28d9'];
+var current;
+// null: no restriction
+function setWebsites(websites) {
+  var state = JSON.stringify(websites);
+  if (state === current) return;
+  current = state;
+  var t = websites ? texts.some : texts.all;
+  document.title = document.getElementById('title').textContent = t[0];
+  document.getElementById('text').textContent = t[1];
+  var list = document.getElementById('list');
+  list.textContent = '';
+  (websites || []).forEach(function (website, i) {
+    var item = document.createElement('li'), link = document.createElement('a');
+    var letter = document.createElement('b'), name = document.createElement('span');
+    letter.textContent = website.charAt(0);
+    letter.style.background = colors[i % colors.length];
+    name.textContent = website;
+    link.href = 'https://' + website;
+    link.append(letter, name);
+    item.append(link);
+    list.append(item);
+  });
+}
+// Veyon writes the current list into this file
+function update() {
+  var script = document.createElement('script');
+  script.src = 'approved-websites.js?' + Date.now();
+  script.onload = script.onerror = function () { script.remove(); };
+  document.head.appendChild(script);
+}
+update();
+setInterval(update, 3000);
+</script>
+</body>
+</html>

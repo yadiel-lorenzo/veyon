@@ -1,0 +1,238 @@
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -213,2 +213,3 @@ void ExamSession::startEdge()
+ 						   QStringLiteral("--no-first-run"),
++						   QStringLiteral("--disable-features=Translate"),
+ 						   QStringLiteral("--user-data-dir=%1").arg(QDir::toNativeSeparators(m_profile.path()))});
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -2,13 +2,7 @@
+ 
+-#include <array>
+-
+ #include <QDateTime>
+-#include <QProcess>
+ #include <QRegularExpression>
+ #include <QSettings>
+-#include <QThread>
+ 
+ #include "BrowserPolicy.h"
+-#include "PlatformCoreFunctions.h"
+-#include "PlatformUserFunctions.h"
+ #include "VeyonCore.h"
+@@ -18,2 +12,3 @@
+ #include <windows.h>
++#include <userenv.h>
+ #endif
+@@ -32,3 +27,2 @@ struct Browser
+ 	QString newTabPage;
+-	QString executable;
+ };
+@@ -38,4 +32,4 @@ const QList<Browser>& browsers()
+ 	static const QList<Browser> list{
+-		{QStringLiteral("Edge"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Edge\\"), QStringLiteral("edge://newtab"), QStringLiteral("msedge.exe")},
+-		{QStringLiteral("Chrome"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Google\\Chrome\\"), QStringLiteral("chrome://newtab"), QStringLiteral("chrome.exe")},
++		{QStringLiteral("Edge"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Edge\\"), QStringLiteral("edge://newtab")},
++		{QStringLiteral("Chrome"), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Google\\Chrome\\"), QStringLiteral("chrome://newtab")},
+ 	};
+@@ -76,2 +70,7 @@ QString sinceKey()
+ 
++QString websitesKey()
++{
++	return QStringLiteral("Websites");
++}
++
+ QString backupKey(const Browser& browser, const QString& policy)
+@@ -106,69 +105,8 @@ bool writePolicy(const Browser& browser, const QString& policy, const QStringLis
+ 
+-// returns the program files of all browsers with visible windows
+-QStringList openBrowsers()
+-{
+-	QStringList programs;
+-	EnumWindows([](HWND window, LPARAM param) -> BOOL {
+-		if (IsWindowVisible(window) == FALSE || GetWindowTextLengthW(window) == 0)
+-		{
+-			return TRUE;
+-		}
+-
+-		DWORD processId = 0;
+-		GetWindowThreadProcessId(window, &processId);
+-		const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+-		if (process)
+-		{
+-			std::array<wchar_t, 1024> path{};
+-			auto size = DWORD(path.size());
+-			if (QueryFullProcessImageNameW(process, 0, path.data(), &size))
+-			{
+-				const auto program = QString::fromWCharArray(path.data(), int(size));
+-				auto& list = *reinterpret_cast<QStringList*>(param);
+-				for (const auto& browser : browsers())
+-				{
+-					if (program.endsWith(QLatin1Char('\\') + browser.executable, Qt::CaseInsensitive) && list.contains(program) == false)
+-					{
+-						list.append(program);
+-					}
+-				}
+-			}
+-			CloseHandle(process);
+-		}
+-		return TRUE;
+-	}, reinterpret_cast<LPARAM>(&programs));
+-	return programs;
+-}
+-
+-// browsers read their policies at startup only, so close them and open them again with the same tabs
+-void restartBrowsers()
++// makes running browsers read their policies again instead of having to restart them
++void refreshBrowsers()
+ {
+-	const auto programs = openBrowsers();
+-
+-	const auto closeBrowsers = [](const QStringList& options) {
+-		for (const auto& browser : browsers())
+-		{
+-			QProcess process;
+-			process.start(QStringLiteral("taskkill"), options + QStringList{QStringLiteral("/IM"), browser.executable});
+-			process.waitForFinished(5000);
+-		}
+-	};
+-
+-	if (programs.isEmpty() == false)
++	if (RefreshPolicyEx(TRUE, RP_FORCE) == FALSE)
+ 	{
+-		// let them save their state first
+-		closeBrowsers({});
+-		QThread::msleep(1500);
+-	}
+-	closeBrowsers({QStringLiteral("/F")});
+-
+-	auto& platform = VeyonCore::platform();
+-	const auto user = platform.userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
+-	for (const auto& program : programs)
+-	{
+-		if (platform.coreFunctions().runProgramAsUser(program, {QStringLiteral("--restore-last-session")}, user,
+-													  platform.coreFunctions().activeDesktopName()) == false)
+-		{
+-			vWarning() << "could not restart" << program;
+-		}
++		vWarning() << "could not refresh policies" << GetLastError();
+ 	}
+@@ -227,2 +165,59 @@ qint64 BrowserPolicy::activeSince()
+ 
++QStringList BrowserPolicy::currentWebsites()
++{
++	return StateStore().value(websitesKey()).toStringList();
++}
++
++
++
++// same rules as the ones of the web browsers, the address is the text of the address bar
++bool BrowserPolicy::isAllowed(const QString& address, Mode mode, const QStringList& websites)
++{
++	static const QRegularExpression addressRX{QStringLiteral("^(?:([a-z][a-z0-9+.-]*)://)?([a-z0-9.-]+\\.[a-z0-9-]+)(:[0-9]{1,5})?([/?#].*)?$"),
++											  QRegularExpression::CaseInsensitiveOption};
++
++	const auto match = addressRX.match(address.trimmed());
++	const auto scheme = match.captured(1).toLower();
++	if (mode == Unrestricted || match.hasMatch() == false ||
++		(scheme.isEmpty() == false && scheme != QStringLiteral("http") && scheme != QStringLiteral("https")))
++	{
++		// pages of the browser itself
++		return true;
++	}
++
++	const auto host = match.captured(2).toLower();
++	const auto port = match.captured(3);
++	const auto path = match.captured(4);
++
++	for (const auto& website : websites)
++	{
++		const auto websiteMatch = addressRX.match(website);
++		const auto websiteHost = websiteMatch.captured(2).toLower();
++		if (websiteMatch.hasMatch() && (host == websiteHost || host.endsWith(QLatin1Char('.') + websiteHost)) &&
++			(websiteMatch.captured(3).isEmpty() || websiteMatch.captured(3) == port) &&
++			path.startsWith(websiteMatch.captured(4)))
++		{
++			return mode == ApprovedOnly;
++		}
++	}
++
++	return mode != ApprovedOnly;
++}
++
++
++
++bool BrowserPolicy::isTitleOfBlockedPage(const QString& title, const QString& address)
++{
++	const auto simplify = [](QString text) {
++		static const QRegularExpression prefixRX{QStringLiteral("^([a-z]+://)?(www\\.)?"), QRegularExpression::CaseInsensitiveOption};
++		return text.trimmed().remove(prefixRX).toLower();
++	};
++	static const QRegularExpression endRX{QStringLiteral("[:/?#]")};
++	const auto host = simplify(address).section(endRX, 0, 0);
++
++	return host.isEmpty() == false && simplify(title).startsWith(host);
++}
++
++
++
+ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+@@ -286,2 +281,3 @@ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+ 		store.setValue(sinceKey(), QDateTime::currentSecsSinceEpoch());
++		store.setValue(websitesKey(), websites);
+ 	}
+@@ -289,3 +285,3 @@ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+ 
+-	restartBrowsers();
++	refreshBrowsers();
+ 
+diff --git a/plugins/webcontrol/BrowserPolicy.h b/plugins/webcontrol/BrowserPolicy.h
+--- a/plugins/webcontrol/BrowserPolicy.h
++++ b/plugins/webcontrol/BrowserPolicy.h
+@@ -24,2 +24,8 @@ public:
+ 
++	static QStringList currentWebsites();
++
++	static bool isAllowed(const QString& address, Mode mode, const QStringList& websites);
++
++	static bool isTitleOfBlockedPage(const QString& title, const QString& address);
++
+ 	static bool apply(Mode mode, const QStringList& websites);
+diff --git a/plugins/webcontrol/CMakeLists.txt b/plugins/webcontrol/CMakeLists.txt
+--- a/plugins/webcontrol/CMakeLists.txt
++++ b/plugins/webcontrol/CMakeLists.txt
+@@ -10,2 +10,9 @@ build_veyon_plugin(webcontrol
+ 	WebsiteListDialog.cpp
+-	WebsiteListDialog.h)
++	WebsiteGuard.cpp
++	WebsiteGuard.h
++	WebsiteListDialog.h
++	webcontrol.qrc)
++
++if(VEYON_BUILD_WINDOWS)
++	target_link_libraries(webcontrol PRIVATE -luserenv -lole32 -loleaut32 -luuid)
++endif()
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.cpp b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+--- a/plugins/webcontrol/WebControlFeaturePlugin.cpp
++++ b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+@@ -50,2 +50,3 @@ WebControlFeaturePlugin::WebControlFeaturePlugin(QObject* parent) :
+ 		m_mode = BrowserPolicy::currentMode();
++		m_websiteGuard.setRules(m_mode, BrowserPolicy::currentWebsites());
+ 	}
+@@ -151,2 +152,3 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 	m_mode = BrowserPolicy::currentMode();
++	m_websiteGuard.setRules(m_mode, websites);
+ 
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -5,2 +5,3 @@
+ #include "BrowserPolicy.h"
++#include "WebsiteGuard.h"
+ #include "FeatureProviderInterface.h"
+@@ -95,2 +96,3 @@ private:
+ 	BrowserPolicy::Mode m_mode{BrowserPolicy::Unrestricted};
++	WebsiteGuard m_websiteGuard;
+ };

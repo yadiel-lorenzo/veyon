@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/webcontrol" >
+        <file>approved-websites.html</file>
+    </qresource>
+</RCC>
