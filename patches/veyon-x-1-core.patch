@@ -1,0 +1,528 @@
+diff --git a/cmake/modules/WindowsBuildHelpers.cmake b/cmake/modules/WindowsBuildHelpers.cmake
+--- a/cmake/modules/WindowsBuildHelpers.cmake
++++ b/cmake/modules/WindowsBuildHelpers.cmake
+@@ -63,3 +63,3 @@ function(add_windows_resources TARGET)
+ 	if (arg_WINDOWS_ICON)
+-		string(APPEND RESOURCE_DATA "icon ICON ${arg_WINDOWS_ICON}\n")
++		string(APPEND RESOURCE_DATA "icon ICON \"${arg_WINDOWS_ICON}\"\n")
+ 	endif()
+diff --git a/cmake/modules/WindowsInstaller.cmake b/cmake/modules/WindowsInstaller.cmake
+--- a/cmake/modules/WindowsInstaller.cmake
++++ b/cmake/modules/WindowsInstaller.cmake
+@@ -79,2 +79,4 @@ add_custom_target(windows-binaries
+ 	COMMAND cp -ra ${CMAKE_SOURCE_DIR}/nsis ${WINDOWS_INSTALL_FILES}
++	COMMAND cp ${CMAKE_SOURCE_DIR}/core/resources/veyon.ico ${WINDOWS_INSTALL_FILES}/nsis/installer.ico
++	COMMAND cp ${CMAKE_SOURCE_DIR}/core/resources/veyon.ico ${WINDOWS_INSTALL_FILES}/nsis/uninstaller.ico
+ 	COMMAND cp ${CMAKE_BINARY_DIR}/nsis/veyon.nsi ${WINDOWS_INSTALL_FILES}
+diff --git a/configurator/CMakeLists.txt b/configurator/CMakeLists.txt
+--- a/configurator/CMakeLists.txt
++++ b/configurator/CMakeLists.txt
+@@ -4,3 +4,3 @@ build_veyon_application(veyon-configurator
+ 	NAME Configurator
+-	WINDOWS_ICON "data/veyon-configurator.ico"
++	WINDOWS_ICON "${CMAKE_SOURCE_DIR}/core/resources/veyon.ico"
+ 	REQUIRE_ADMINISTRATOR_PRIVILEGES
+@@ -31,2 +31,4 @@ build_veyon_application(veyon-configurator
+ 	src/ServiceConfigurationPage.ui
++	src/SetupPage.cpp
++	src/SetupPage.h
+ 	resources/configurator.qrc)
+diff --git a/configurator/src/MainWindow.cpp b/configurator/src/MainWindow.cpp
+--- a/configurator/src/MainWindow.cpp
++++ b/configurator/src/MainWindow.cpp
+@@ -12,2 +12,3 @@
+ #include <QPushButton>
++#include <QScreen>
+ #include <QScrollBar>
+@@ -24,2 +25,3 @@
+ #include "PluginManager.h"
++#include "SetupPage.h"
+ #include "VeyonConfiguration.h"
+@@ -39,2 +41,3 @@ MainWindow::MainWindow(QWidget* parent) :
+ 	loadConfigurationPagePlugins();
++	addSetupPage();
+ 
+@@ -69,2 +72,3 @@ MainWindow::MainWindow(QWidget* parent) :
+ 	auto viewModeGroup = new QActionGroup(this);
++	viewModeGroup->addAction(ui->viewModeSimple);
+ 	viewModeGroup->addAction(ui->viewModeStandard);
+@@ -72,3 +76,3 @@ MainWindow::MainWindow(QWidget* parent) :
+ 	viewModeGroup->setExclusive(true);
+-	ui->viewModeStandard->setChecked(true);
++	ui->viewModeSimple->setChecked(true);
+ 
+@@ -85,2 +89,9 @@ MainWindow::MainWindow(QWidget* parent) :
+ 
++	// show the start page completely if the screen is large enough
++	if (screen())
++	{
++		const auto available = screen()->availableGeometry().size() * 9 / 10;
++		resize(std::min(available.width(), std::max(width(), StartWidth)), std::min(available.height(), std::max(height(), StartHeight)));
++	}
++
+ 	updateView();
+@@ -303,2 +314,6 @@ void MainWindow::updateView()
+ 		switchToStandardView();
++		if (ui->viewModeSimple->isChecked())
++		{
++			switchToSimpleView();
++		}
+ 	}
+@@ -310,2 +325,71 @@ void MainWindow::updateView()
+ 
++void MainWindow::addSetupPage()
++{
++	auto page = new SetupPage;
++	ui->configPages->insertWidget(0, page);
++
++	auto item = new QListWidgetItem(page->windowIcon(), page->windowTitle());
++	item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
++	item->setData(Qt::UserRole, QVariant::fromValue(static_cast<ConfigurationPage*>(page)));
++	ui->pageSelector->insertItem(0, item);
++	ui->pageSelector->setCurrentRow(0);
++	ui->configPages->setCurrentIndex(0);
++
++	connect(page, &SetupPage::pageRequested, this, &MainWindow::openPage);
++	connect(page, &SetupPage::allSettingsRequested, this, [this]() {
++		ui->viewModeStandard->setChecked(true);
++		updateView();
++	});
++
++	// other pages may have changed the same settings
++	connect(ui->configPages, &QStackedWidget::currentChanged, page, [this, page]() {
++		const auto current = ui->configPages->currentWidget();
++		if (current == page)
++		{
++			page->resetWidgets();
++		}
++		else if (current == ui->generalConfigurationPage)
++		{
++			ui->generalConfigurationPage->resetWidgets();
++		}
++		else if (current == ui->masterConfigurationPage)
++		{
++			ui->masterConfigurationPage->resetWidgets();
++		}
++	});
++}
++
++
++
++void MainWindow::openPage(const QString& className)
++{
++	for (int i = 0; i < ui->configPages->count(); ++i)
++	{
++		if (className == QLatin1String(ui->configPages->widget(i)->metaObject()->className()))
++		{
++			ui->pageSelector->setCurrentRow(i);
++		}
++	}
++}
++
++
++
++void MainWindow::switchToSimpleView()
++{
++	static const QStringList simplePages{QStringLiteral("SetupPage"), QStringLiteral("BuiltinDirectoryConfigurationPage"),
++										 QStringLiteral("AuthKeysConfigurationPage"), QStringLiteral("DesktopServicesConfigurationPage")};
++
++	for (int i = 0; i < ui->pageSelector->count(); ++i)
++	{
++		const auto isSimple = simplePages.contains(QLatin1String(ui->configPages->widget(i)->metaObject()->className()));
++		ui->pageSelector->setRowHidden(i, isSimple == false);
++		if (isSimple == false && i == ui->pageSelector->currentRow())
++		{
++			ui->pageSelector->setCurrentRow(0);
++		}
++	}
++}
++
++
++
+ void MainWindow::switchToStandardView()
+diff --git a/configurator/src/MainWindow.h b/configurator/src/MainWindow.h
+--- a/configurator/src/MainWindow.h
++++ b/configurator/src/MainWindow.h
+@@ -38,2 +38,5 @@ private:
+ 
++	void addSetupPage();
++	void openPage(const QString& className);
++	void switchToSimpleView();
+ 	void switchToStandardView();
+@@ -45,2 +48,5 @@ private:
+ 
++	static constexpr int StartWidth = 860;
++	static constexpr int StartHeight = 780;
++
+ 	Ui::MainWindow* ui;
+diff --git a/configurator/src/MainWindow.ui b/configurator/src/MainWindow.ui
+--- a/configurator/src/MainWindow.ui
++++ b/configurator/src/MainWindow.ui
+@@ -174,2 +174,3 @@
+     </property>
++    <addaction name="viewModeSimple"/>
+     <addaction name="viewModeStandard"/>
+@@ -239,2 +240,10 @@
+   </action>
++  <action name="viewModeSimple">
++   <property name="checkable">
++    <bool>true</bool>
++   </property>
++   <property name="text">
++    <string>S&amp;imple</string>
++   </property>
++  </action>
+   <action name="viewModeStandard">
+diff --git a/core/resources/core.qrc b/core/resources/core.qrc
+--- a/core/resources/core.qrc
++++ b/core/resources/core.qrc
+@@ -23,2 +23,3 @@
+     <file>help-about.png</file>
++    <file>changes.md</file>
+     <file>help-about-dark.png</file>
+diff --git a/core/src/AboutDialog.cpp b/core/src/AboutDialog.cpp
+--- a/core/src/AboutDialog.cpp
++++ b/core/src/AboutDialog.cpp
+@@ -5,4 +5,7 @@
+ #include <QFile>
++#include <QTextBrowser>
++#include <QVBoxLayout>
+ 
+ #include "AboutDialog.h"
++#include "SoftwareUpdate.h"
+ #include "VeyonCore.h"
+@@ -20,3 +23,16 @@ AboutDialog::AboutDialog(QWidget* parent) :
+ 
+-	ui->versionLabel->setText(VeyonCore::versionString());
++	ui->versionLabel->setText(SoftwareUpdate::currentVersion().toString());
++
++	QFile changes(QStringLiteral(":/core/changes.md"));
++	if (changes.open(QFile::ReadOnly))
++	{
++		auto browser = new QTextBrowser;
++		browser->setFrameShape(QFrame::NoFrame);
++		browser->setMarkdown(QString::fromUtf8(changes.readAll()));
++
++		auto page = new QWidget;
++		auto layout = new QVBoxLayout(page);
++		layout->addWidget(browser);
++		ui->tabWidget->insertTab(1, page, QIcon(QStringLiteral(":/core/help-about.png")), tr("What's new"));
++	}
+ 
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -393,3 +393,3 @@ void ComputerControlInterface::setMinimumFramebufferUpdateInterval()
+ 	case UpdateMode::Monitoring:
+-		updateInterval = VeyonCore::config().computerMonitoringUpdateInterval();
++		updateInterval = VeyonCore::config().computerMonitoringUpdateInterval() * (s_thumbnailSlowDowns > 0 ? ThumbnailSlowDownFactor : 1);
+ 		break;
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -5,2 +5,4 @@
+ 
++#include <atomic>
++
+ #include "Computer.h"
+@@ -151,2 +153,8 @@ public:
+ 	void setUpdateMode(UpdateMode updateMode);
++
++	// updates thumbnails less often while other computers need the network
++	static void setThumbnailsSlowedDown(bool slowedDown)
++	{
++		s_thumbnailSlowDowns += slowedDown ? 1 : -1;
++	}
+ 	UpdateMode updateMode() const
+@@ -223,2 +231,5 @@ private:
+ 
++	static constexpr int ThumbnailSlowDownFactor = 3;
++	static inline std::atomic<int> s_thumbnailSlowDowns{0};
++
+ Q_SIGNALS:
+diff --git a/core/src/SoftwareUpdate.cpp b/core/src/SoftwareUpdate.cpp
+--- a/core/src/SoftwareUpdate.cpp
++++ b/core/src/SoftwareUpdate.cpp
+@@ -96,6 +96,3 @@ void SoftwareUpdate::download(const Info& info, const QString& directory)
+ 	m_info = info;
+-	m_hash.reset();
+-
+-	m_file.setFileName(QDir(directory).filePath(QStringLiteral("veyon-%1-setup.exe").arg(info.version.toString())));
+-	if (QDir().mkpath(directory) == false || m_file.open(QFile::WriteOnly | QFile::Truncate) == false)
++	if (openFile(directory) == false)
+ 	{
+@@ -128,2 +125,58 @@ void SoftwareUpdate::download(const Info& info, const QString& directory)
+ 
++bool SoftwareUpdate::openFile(const QString& directory)
++{
++	if (m_file.isOpen())
++	{
++		m_file.close();
++	}
++
++	m_hash.reset();
++	m_file.setFileName(QDir(directory).filePath(QStringLiteral("veyon-%1-setup.exe").arg(m_info.version.toString())));
++	removeInstallers(directory, m_file.fileName());
++
++	return QDir().mkpath(directory) && m_file.open(QFile::WriteOnly | QFile::Truncate);
++}
++
++
++
++void SoftwareUpdate::removeInstallers(const QString& directory, const QString& exceptFileName)
++{
++	const auto files = QDir(directory).entryInfoList({QStringLiteral("veyon-*-setup.exe")}, QDir::Files);
++	for (const auto& file : files)
++	{
++		if (file.absoluteFilePath() != QFileInfo(exceptFileName).absoluteFilePath())
++		{
++			QFile::remove(file.absoluteFilePath());
++		}
++	}
++}
++
++
++
++bool SoftwareUpdate::receive(const Info& info, const QString& directory)
++{
++	m_info = info;
++	return m_reply == nullptr && openFile(directory);
++}
++
++
++
++void SoftwareUpdate::addData(const QByteArray& data)
++{
++	if (m_file.isOpen() && m_file.size() + data.size() <= MaximumInstallerSize)
++	{
++		m_hash.addData(data);
++		m_file.write(data);
++	}
++}
++
++
++
++void SoftwareUpdate::finishReceiving()
++{
++	finishFile({});
++}
++
++
++
+ void SoftwareUpdate::cancel()
+@@ -144,2 +197,9 @@ void SoftwareUpdate::finishDownload()
+ 
++	finishFile(reply->error() == QNetworkReply::NoError ? QString{} : reply->errorString());
++}
++
++
++
++void SoftwareUpdate::finishFile(const QString& networkError)
++{
+ 	const auto written = m_file.flush();
+@@ -147,8 +207,4 @@ void SoftwareUpdate::finishDownload()
+ 
+-	QString error;
+-	if (reply->error() != QNetworkReply::NoError)
+-	{
+-		error = reply->errorString();
+-	}
+-	else if (written == false || m_hash.result() != m_info.sha256)
++	auto error = networkError;
++	if (error.isEmpty() && (written == false || m_hash.result() != m_info.sha256))
+ 	{
+diff --git a/core/src/SoftwareUpdate.h b/core/src/SoftwareUpdate.h
+--- a/core/src/SoftwareUpdate.h
++++ b/core/src/SoftwareUpdate.h
+@@ -42,2 +42,15 @@ public:
+ 
++	// same as download(), but somebody else provides the data
++	bool receive(const Info& info, const QString& directory);
++	void addData(const QByteArray& data);
++	void finishReceiving();
++
++	qint64 receivedSize() const
++	{
++		return m_file.size();
++	}
++
++	// removes installers of other versions
++	static void removeInstallers(const QString& directory, const QString& exceptFileName = {});
++
+ Q_SIGNALS:
+@@ -52,2 +65,4 @@ private:
+ 	void finishDownload();
++	bool openFile(const QString& directory);
++	void finishFile(const QString& networkError);
+ 
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -15,2 +15,3 @@
+ #include "PlatformCoreFunctions.h"
++#include "StudentNotice.h"
+ #include "SystemTrayIcon.h"
+@@ -202,4 +203,7 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 			{
+-				m_systemTrayIcon->showMessage(tr("You can hand in your work now"),
+-											  tr("Click the Veyon icon next to the clock and choose \"Hand in files\"."));
++				showHandInNotice();
++			}
++			else if (enabled == false && m_handInNotice)
++			{
++				m_handInNotice->hide();
+ 			}
+@@ -237,2 +241,18 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++void SystemTrayIcon::showHandInNotice()
++{
++	if (m_handInNotice == nullptr)
++	{
++		m_handInNotice = new StudentNotice(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("You can hand in your work now"),
++										   tr("You can also do it later: click the Veyon icon next to the clock and choose \"Hand in files\"."),
++										   tr("Hand in files"));
++		connect(m_handInNotice, &StudentNotice::accepted, m_handInAction, &QAction::trigger);
++		connect(this, &QObject::destroyed, m_handInNotice, &QObject::deleteLater);
++	}
++
++	m_handInNotice->showInCorner();
++}
++
++
++
+ // Windows 11 hides icons until the user drags them out of the menu next to the clock
+diff --git a/core/src/SystemTrayIcon.h b/core/src/SystemTrayIcon.h
+--- a/core/src/SystemTrayIcon.h
++++ b/core/src/SystemTrayIcon.h
+@@ -10,2 +10,3 @@ class QMenu;
+ class QSystemTrayIcon;
++class StudentNotice;
+ class FeatureWorkerManager;
+@@ -126,2 +127,3 @@ private:
+ 	void keepVisible();
++	void showHandInNotice();
+ 
+@@ -146,2 +148,3 @@ private:
+ 	QAction* m_handInAction = nullptr;
++	StudentNotice* m_handInNotice = nullptr;
+ 	bool m_hidden = false;
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -109,2 +109,3 @@ const QHash<QString, FeaturePicture>& featurePictures()
+ 		{QStringLiteral("UpdateComputers"), {Picture::Monitor, Badge::ArrowIn}},
++		{QStringLiteral("CheckWindowsUpdates"), {Picture::Refresh, Badge::Check}},
+ 		{QStringLiteral("UserLogin"), {Picture::Person, Badge::Check}},
+diff --git a/master/CMakeLists.txt b/master/CMakeLists.txt
+--- a/master/CMakeLists.txt
++++ b/master/CMakeLists.txt
+@@ -11,3 +11,3 @@ build_veyon_application(veyon-master
+ 	NAME Master
+-	WINDOWS_ICON data/veyon-master.ico
++	WINDOWS_ICON ${CMAKE_SOURCE_DIR}/core/resources/veyon.ico
+ 	SOURCES
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -11,2 +11,3 @@
+ #include <QMenu>
++#include <QMessageBox>
+ #include <QMouseEvent>
+@@ -129,4 +130,4 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		  QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"), {}, refreshCommand()}},
+-		{tr("Send"),
+-		 {QStringLiteral("ClassChat"), studentChatCommand(), QStringLiteral("TextMessage"), {}, QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), {},
++		{tr("Send/Receive"),
++		 {QStringLiteral("ClassChat"), studentChatCommand(), QStringLiteral("TextMessage"), {}, QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
+ 		  QStringLiteral("OpenWebsite"), QStringLiteral("StartApp")}},
+@@ -141,3 +142,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		 {QStringLiteral("PowerOn"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"), {},
+-		  QStringLiteral("UserLogin"), QStringLiteral("UserLogoff"), {}, QStringLiteral("UpdateComputers")}},
++		  QStringLiteral("UserLogin"), QStringLiteral("UserLogoff"), {}, QStringLiteral("UpdateComputers"), QStringLiteral("CheckWindowsUpdates")}},
+ 	};
+@@ -565,2 +566,3 @@ void Ribbon::fillCommandMenu(QMenu* menu, const CommandMenu& commandMenu)
+ 			}
++			addRemoveMenu(subMenu, feature, subFeatures);
+ 			continue;
+@@ -897,12 +899,5 @@ void Ribbon::shareWhiteboard(const QString& demoFeature)
+ 
+-// Uses the app from the Microsoft Store if it's installed
++// Microsoft retired the app in October 2026, only the website is left
+ void Ribbon::openWhiteboard()
+ {
+-#ifdef Q_OS_WIN
+-	const QSettings protocol(QStringLiteral("HKEY_CLASSES_ROOT\\ms-whiteboard-cmd"), QSettings::NativeFormat);
+-	if (protocol.contains(QStringLiteral("URL Protocol")) && QDesktopServices::openUrl(QUrl(QStringLiteral("ms-whiteboard-cmd:"))))
+-	{
+-		return;
+-	}
+-#endif
+ 	QDesktopServices::openUrl(QUrl(QStringLiteral("https://whiteboard.cloud.microsoft")));
+@@ -967,2 +962,4 @@ void Ribbon::updateMenu(const Button& button)
+ 
++	addRemoveMenu(menu, feature, subFeatures);
++
+ 	button.button->setMenu(menu);
+@@ -973,2 +970,33 @@ void Ribbon::updateMenu(const Button& button)
+ 
++// removes saved programs and websites
++void Ribbon::addRemoveMenu(QMenu* menu, const Feature& feature, const FeatureList& subFeatures)
++{
++	if (feature.name() != QLatin1String("StartApp") && feature.name() != QLatin1String("OpenWebsite"))
++	{
++		return;
++	}
++
++	menu->addSeparator();
++	auto removeMenu = menu->addMenu(tr("Remove from list"));
++	for (const auto& subFeature : subFeatures)
++	{
++		// the first item opens the dialog
++		if (subFeature.uid() == feature.uid())
++		{
++			continue;
++		}
++		removeMenu->addAction(subFeature.displayName(), this, [this, feature, subFeature]() {
++			if (QMessageBox::question(this, tr("Remove from list"), tr("Remove \"%1\" from the list?").arg(subFeature.displayName())) == QMessageBox::Yes &&
++				VeyonCore::featureManager().controlFeature(feature.uid(), FeatureProviderInterface::Operation::Stop,
++														   {{QStringLiteral("removeItem"), subFeature.uid().toString()}}, {}) == false)
++			{
++				QMessageBox::information(this, tr("Remove from list"), tr("This item was added in Veyon Configurator. Please remove it there."));
++			}
++		});
++	}
++	removeMenu->setEnabled(removeMenu->isEmpty() == false);
++}
++
++
++
+ // shows which mode is active and what is in effect on the computers
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -109,2 +109,3 @@ private:
+ 	void updateMenu(const Button& button);
++	void addRemoveMenu(QMenu* menu, const Feature& feature, const FeatureList& subFeatures);
+ 
+diff --git a/master/src/UpdateChecker.cpp b/master/src/UpdateChecker.cpp
+--- a/master/src/UpdateChecker.cpp
++++ b/master/src/UpdateChecker.cpp
+@@ -51,2 +51,5 @@ void UpdateChecker::start()
+ {
++	// installers of finished updates
++	SoftwareUpdate::removeInstallers(QStandardPaths::writableLocation(QStandardPaths::TempLocation));
++
+ 	QTimer::singleShot(StartDelay, &m_update, &SoftwareUpdate::check);
+diff --git a/nsis/veyon.nsi.in b/nsis/veyon.nsi.in
+--- a/nsis/veyon.nsi.in
++++ b/nsis/veyon.nsi.in
+@@ -255,2 +255,9 @@ pop $0
+ ${If} $0 != "admin"
++	# usually Windows asks for an administrator, but not if the user account control is turned off
++	${IfNot} ${Silent}
++		ExecWait `powershell.exe -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '$EXEPATH' -WorkingDirectory '$WINDIR' -Credential (Get-Credential -Message 'Enter the name and password of an administrator to install Veyon.')"` $1
++		${If} $1 == 0
++			Quit
++		${EndIf}
++	${EndIf}
+ 	MessageBox mb_iconstop "Please run the installer with administrative rights!" /SD IDOK
