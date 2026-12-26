@@ -1,0 +1,63 @@
+diff --git a/core/src/VncViewWidget.cpp b/core/src/VncViewWidget.cpp
+--- a/core/src/VncViewWidget.cpp
++++ b/core/src/VncViewWidget.cpp
+@@ -276,3 +276,5 @@ void VncViewWidget::paintEvent(QPaintEvent* paintEvent)
+ 		// made again only after an update, or when the scaled size or the viewport changed.
+-		const auto targetSize = scaledSize();
++		// use all pixels of screens with a scale factor
++		const auto pixelRatio = devicePixelRatioF();
++		const auto targetSize = (QSizeF(scaledSize()) * pixelRatio).toSize();
+ 		if (m_scaledImageOutdated || m_scaledImage.size() != targetSize || m_scaledImageSource != source)
+@@ -281,2 +283,3 @@ void VncViewWidget::paintEvent(QPaintEvent* paintEvent)
+ 								.scaled(targetSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
++			m_scaledImage.setDevicePixelRatio(pixelRatio);
+ 			m_scaledImageSource = source;
+diff --git a/core/src/VeyonConfigurationProperties.h b/core/src/VeyonConfigurationProperties.h
+--- a/core/src/VeyonConfigurationProperties.h
++++ b/core/src/VeyonConfigurationProperties.h
+@@ -97,3 +97,3 @@
+ 	OP(VeyonConfiguration, VeyonCore::config(), int, computerMonitoringUpdateInterval, setComputerMonitoringUpdateInterval, "ComputerMonitoringUpdateInterval", "Master", 1000, Configuration::Property::Flag::Standard) \
+-	OP(VeyonConfiguration, VeyonCore::config(), VncConnectionConfiguration::Quality, computerMonitoringImageQuality, setComputerMonitoringImageQuality, "ComputerMonitoringImageQuality", "Master", QVariant::fromValue(VncConnectionConfiguration::Quality::Medium), Configuration::Property::Flag::Standard) \
++	OP(VeyonConfiguration, VeyonCore::config(), VncConnectionConfiguration::Quality, computerMonitoringImageQuality, setComputerMonitoringImageQuality, "ComputerMonitoringImageQuality", "Master", QVariant::fromValue(VncConnectionConfiguration::Quality::High), Configuration::Property::Flag::Standard) \
+ 	OP(VeyonConfiguration, VeyonCore::config(), VncConnectionConfiguration::Quality, remoteAccessImageQuality, setRemoteAccessImageQuality, "RemoteAccessImageQuality", "Master", QVariant::fromValue(VncConnectionConfiguration::Quality::Highest), Configuration::Property::Flag::Standard) \
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -3,2 +3,3 @@
+ 
++#include <QGuiApplication>
+ #include <QPainter>
+@@ -110,2 +111,10 @@ QVariant ComputerControlListModel::data(const QModelIndex& index, int role) cons
+ 
++// use all pixels of screens with a scale factor
++static QSize pixelSize(const QSize& size)
++{
++	return (QSizeF(size) * qGuiApp->devicePixelRatio()).toSize();
++}
++
++
++
+ void ComputerControlListModel::updateComputerScreenSize()
+@@ -128,3 +137,3 @@ void ComputerControlListModel::updateComputerScreenSize()
+ 	{
+-		controlInterface->setScaledFramebufferSize(newSize);
++		controlInterface->setScaledFramebufferSize(pixelSize(newSize));
+ 	}
+@@ -327,3 +336,3 @@ void ComputerControlListModel::startComputerControlInterface(ComputerControlInte
+ {
+-	controlInterface->start(computerScreenSize(), ComputerControlInterface::UpdateMode::Monitoring);
++	controlInterface->start(pixelSize(computerScreenSize()), ComputerControlInterface::UpdateMode::Monitoring);
+ 
+diff --git a/master/src/ComputerItemDelegate.cpp b/master/src/ComputerItemDelegate.cpp
+--- a/master/src/ComputerItemDelegate.cpp
++++ b/master/src/ComputerItemDelegate.cpp
+@@ -139,3 +139,8 @@ void ComputerItemDelegate::drawScreen(QPainter* painter, const QRect& rect, cons
+ 			painter->fillRect(rect, QColor(15, 23, 42));
+-			const auto size = image.size().scaled(rect.size(), Qt::KeepAspectRatio);
++			auto size = image.size().scaled(rect.size(), Qt::KeepAspectRatio);
++			// no visible gaps because of rounding
++			if (rect.width() - size.width() <= 2 && rect.height() - size.height() <= 2)
++			{
++				size = rect.size();
++			}
+ 			painter->drawImage(QRect(rect.x() + (rect.width() - size.width()) / 2, rect.y() + (rect.height() - size.height()) / 2, size.width(), size.height()), image);
