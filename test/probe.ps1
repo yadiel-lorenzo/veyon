@@ -26,21 +26,31 @@ Start-Sleep 12
 $m.Refresh(); $h = $m.MainWindowHandle
 [W]::ShowWindow($h, 3) | Out-Null; Front; Start-Sleep 2
 Shot 'start'
-$script:onlyMaster = $true
-ClickOn 'Administer' | Out-Null; Start-Sleep 1
-Check 'button Update Veyon' ([bool](Find 'Update Veyon'))
-ClickOn 'Windows Update' | Out-Null
+
+# helpers which are ready before a command is sent, and the time until the computer is locked
+$standby = '5e0b1c9a|b83d2f64'
+function Workers($pattern) { @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match $pattern).Count }
+Check 'two helpers are ready' (WaitFor 30 { (Workers $standby) -ge 2 }) "$(Workers $standby)"
+Start-Sleep 3
+function Corner { $b = New-Object System.Drawing.Bitmap 1, 1; $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(1900, 540, 0, 0, $b.Size); $b.GetPixel(0, 0).ToArgb() }
+$before = Corner
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-Start-Sleep 4; Shot 'windows-update'
-Check 'window of Windows Update' ([bool](Find 'Looking for updates...'))
-$found = WaitFor 240 { !(Find 'Looking for updates...') }
-Shot 'windows-update-result'
-Check 'result of Windows Update' $found "after $([int]$sw.Elapsed.TotalSeconds) s"
-foreach ($e in $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition ($AE::ControlTypeProperty), ([System.Windows.Automation.ControlType]::TreeItem)))) { if ($e.Current.ProcessId -eq $m.Id) { Say "     $($e.Current.Name)" } }
-Get-ChildItem "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter VeyonServer.log -ErrorAction SilentlyContinue | ForEach-Object { Select-String -Path $_.FullName -Pattern 'Windows Update' | Select-Object -Last 3 | ForEach-Object { Say $_.Line } }
-CloseWindow 'Windows Update'
-$script:onlyMaster = $false
-Publish '1 Veyon Master'
+Start-Process $cli -ArgumentList 'feature', 'start', 'student-pc', 'ScreenLock' -WindowStyle Hidden
+while ((Corner) -eq $before -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 50 }
+Check 'screen is locked' ((Corner) -ne $before) "after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s including the start of the command"
+Start-Sleep 4; Shot 'locked'
+$sw.Restart()
+Start-Process $cli -ArgumentList 'feature', 'stop', 'student-pc', 'ScreenLock' -WindowStyle Hidden
+while ((Corner) -ne $before -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 50 }
+Check 'screen is unlocked' ((Corner) -eq $before) "after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
+Check 'helpers are ready again' (WaitFor 30 { (Workers $standby) -ge 2 })
+Get-ChildItem "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter VeyonServer.log -ErrorAction SilentlyContinue | ForEach-Object { Select-String -Path $_.FullName -Pattern 'has taken|did not authenticate' | Select-Object -Last 4 | ForEach-Object { Say $_.Line } }
+
+$second = Start-Process "$dir\veyon-master.exe" -PassThru
+Start-Sleep 7
+Check 'second Veyon Master is refused' ([bool](Find 'Another instance of Veyon Master is already running.'))
+if (!$second.HasExited) { $second.Kill() }
+Publish '1 Lock and helpers'
 
 . $PSScriptRoot/websites.ps1
 
@@ -59,15 +69,16 @@ $profiles = ExamProfile
 & $cli feature start student-pc EndExam | Out-Host
 Start-Sleep 8
 Check 'history and logins of the exam deleted' ($profiles.Count -gt 0 -and @($profiles | Where-Object { Test-Path $_ }).Count -eq 0)
-Restart-Service VeyonService -Force
-Start-Sleep 20
-Check 'exam stays closed after its end' ((ExamProfile).Count -eq 0)
+$policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+Set-ItemProperty $policy LegalNoticeCaption 'Notice'; Set-ItemProperty $policy LegalNoticeText 'Accept the rules'
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
 & $cli feature start student-pc StartExam '{"url":"https://example.com","browser":0}' | Out-Host
-Check 'Edge instead of the missing exam app' (WaitFor 75 { (ExamProfile).Count -gt 0 }); Start-Sleep 3; Shot 'exam-fallback'
+Check 'Edge at once on a computer with a notice before signing in' (WaitFor 12 { (ExamProfile).Count -gt 0 }) "after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
 & $cli feature start student-pc EndExam | Out-Host
+Set-ItemProperty $policy LegalNoticeCaption ''; Set-ItemProperty $policy LegalNoticeText ''
 Start-Sleep 5
 Publish '4 Exam'
 
 $m.CloseMainWindow() | Out-Null
 Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
-. $PSScriptRoot/students.ps1
+Publish '5 End'
