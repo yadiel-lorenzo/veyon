@@ -29,7 +29,6 @@ jobs:
             qt6-base:p
             qt6-tools:p
             qt6-5compat:p
-            qt6-translations:p
             qca-qt6:p
             openssl:p
             lzo2:p
@@ -49,9 +48,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DWITH_BUNDLED_LIBVNC=ON \
             -DWITH_WEBAPI=OFF \
+            -DWITH_TRANSLATIONS=OFF \
             -DWITH_LTO=OFF -DWITH_PCH=OFF -DWITH_UNITY_BUILD=OFF \
-            -DWITH_STACK_PROTECTION=OFF \
-            -DQT_TRANSLATIONS_DIR=$MSYSTEM_PREFIX/share/qt6/translations
+            -DWITH_STACK_PROTECTION=OFF
 
       - name: Build
         run: cmake --build build -j 4
@@ -60,14 +59,13 @@ jobs:
         run: |
           set -e
           S=stage
-          rm -rf $S && mkdir -p $S/plugins $S/translations $S/interception $S/imageformats $S/platforms $S/styles $S/tls $S/crypto
+          rm -rf $S && mkdir -p $S/plugins $S/interception $S/imageformats $S/platforms $S/styles $S/tls $S/crypto
           cp 3rdparty/interception/* $S/interception/
           cp 3rdparty/ddengine/ddengine64.dll $S/
           cp build/core/veyon-core.dll $S/
           find build -mindepth 2 -name 'veyon-*.exe' -exec cp '{}' $S/ \;
           find build/plugins -name '*.dll' -exec cp '{}' $S/plugins/ \;
           [ -f $S/plugins/vnchooks.dll ] && mv $S/plugins/vnchooks.dll $S/
-          cp build/translations/*.qm $S/translations/ || true
           P=$MSYSTEM_PREFIX
           cp $P/share/qt6/plugins/imageformats/qjpeg.dll $S/imageformats/
           cp $P/share/qt6/plugins/platforms/qwindows.dll $S/platforms/
@@ -86,6 +84,8 @@ jobs:
           cp README.md $S/README.TXT
           cp -ra nsis $S/
           cp build/nsis/veyon.nsi $S/
+          # translations are not built in this installer
+          sed -i '/translations/d' $S/veyon.nsi
           cd $S && makensis veyon.nsi
           cd .. && mkdir -p out && mv $S/veyon-*setup.exe out/ && ls -la out
 
