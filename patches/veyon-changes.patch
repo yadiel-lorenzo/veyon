@@ -1,0 +1,268 @@
+diff --git a/core/src/ModernTheme.cpp b/core/src/ModernTheme.cpp
+index 439149e..6c21758 100644
+--- a/core/src/ModernTheme.cpp
++++ b/core/src/ModernTheme.cpp
+@@ -68,2 +68,3 @@ QHeaderView::section { background: @background; color: @muted; border: none; bor
+ QTreeView, QListView, QTableView, QPlainTextEdit, QTextEdit { border: 1px solid @border; border-radius: 8px; }
++QListWidget::item { padding: 6px; }
+ QComboBox QAbstractItemView { border-radius: 0px; }
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+index e2cfe26..9b1617b 100644
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -72,2 +72,5 @@ const QHash<QString, FeatureIcon>& featureIcons()
+ 		{QStringLiteral("TextMessage"), {0xE789, ThemeIcons::Violet}},
++		{QStringLiteral("ExamMode"), {0xE7BE, ThemeIcons::Violet}},
++		{QStringLiteral("StartExam"), {0xE768, ThemeIcons::Green}},
++		{QStringLiteral("EndExam"), {0xE71A, ThemeIcons::Red}},
+ 		{QStringLiteral("StartApp"), {0xE7AC, ThemeIcons::Teal}},
+diff --git a/core/src/VeyonCore.cpp b/core/src/VeyonCore.cpp
+index 835803f..d711b58 100644
+--- a/core/src/VeyonCore.cpp
++++ b/core/src/VeyonCore.cpp
+@@ -23,2 +23,3 @@
+ #include "Logger.h"
++#include "ModernTheme.h"
+ #include "NetworkObjectDirectoryManager.h"
+@@ -603,6 +604,2 @@ void VeyonCore::initUi()
+ 
+-		app->setStyleSheet(QStringLiteral(
+-			"QToolButton:checked {background-color:#88ddff;}"
+-			"QToolTip {padding:5px; border:0px;}"));
+-
+ 		auto toolTipPalette = QToolTip::palette();
+@@ -627,2 +624,4 @@ void VeyonCore::initUi()
+ #endif
++
++		ModernTheme::apply(app, useDarkMode());
+ 	}
+diff --git a/master/src/ComputerItemDelegate.cpp b/master/src/ComputerItemDelegate.cpp
+index 9a9b050..2eeab2d 100644
+--- a/master/src/ComputerItemDelegate.cpp
++++ b/master/src/ComputerItemDelegate.cpp
+@@ -9,2 +9,3 @@
+ #include "FeatureManager.h"
++#include "ThemeIcons.h"
+ 
+@@ -64,3 +65,3 @@ void ComputerItemDelegate::initFeaturePixmaps()
+ 		{
+-			m_featurePixmaps[feature.uid()] = QIcon(feature.iconUrl()).pixmap(QSize(OverlayIconSize, OverlayIconSize));
++			m_featurePixmaps[feature.uid()] = ThemeIcons::featureIcon(feature).pixmap(QSize(OverlayIconSize, OverlayIconSize));
+ 		}
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+index 6b8fa9e..24ba1cb 100644
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -14,2 +14,3 @@
+ #include "FeatureManager.h"
++#include "ThemeIcons.h"
+ #include "VeyonConfiguration.h"
+@@ -260,3 +261,3 @@ void ComputerMonitoringWidget::addFeatureToMenu(const Feature& feature, const QS
+ {
+-	m_featureMenu->addAction(QIcon(feature.iconUrl()),
++	m_featureMenu->addAction(ThemeIcons::featureIcon(feature),
+ 							 label,
+@@ -269,3 +270,3 @@ void ComputerMonitoringWidget::addSubFeaturesToMenu(const Feature& parentFeature
+ {
+-	auto menu = m_featureMenu->addMenu(QIcon(parentFeature.iconUrl()), label);
++	auto menu = m_featureMenu->addMenu(ThemeIcons::featureIcon(parentFeature), label);
+ 
+@@ -273,3 +274,3 @@ void ComputerMonitoringWidget::addSubFeaturesToMenu(const Feature& parentFeature
+ 	{
+-		menu->addAction(QIcon(subFeature.iconUrl()), subFeature.displayName(),
++		menu->addAction(ThemeIcons::featureIcon(subFeature), subFeature.displayName(),
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+diff --git a/master/src/FeatureGroupButton.cpp b/master/src/FeatureGroupButton.cpp
+index c0d66f2..300beee 100644
+--- a/master/src/FeatureGroupButton.cpp
++++ b/master/src/FeatureGroupButton.cpp
+@@ -35,5 +35,8 @@ const QList<FeatureGroupButton::Group>& FeatureGroupButton::groups()
+ 		 {QStringLiteral("RemoteView"), QStringLiteral("RemoteControl")}, false},
+-		{tr("Open"), tr("Open an application or a website on the computers"),
++		{tr("Quick launch"), tr("Open an application or a website on the computers"),
+ 		 icon(0xE8A7, ThemeIcons::Teal, QStringLiteral(":/desktopservices/preferences-desktop-launch-feedback.png")),
+ 		 {QStringLiteral("StartApp"), QStringLiteral("OpenWebsite")}, false},
++		{tr("Messages"), tr("Chat with students or send them a message"),
++		 icon(0xE8BD, ThemeIcons::Violet, QStringLiteral(":/textmessage/dialog-information.png")),
++		 {QStringLiteral("ClassChat"), QStringLiteral("TextMessage")}, false},
+ 		{tr("Files"), tr("Send files to students or collect their files"),
+@@ -122,2 +125,4 @@ void FeatureGroupButton::reload()
+ 				subMenu->setToolTipsVisible(true);
++				// allows plugins to find the menu
++				subMenu->setObjectName(feature.name());
+ 			}
+@@ -145,2 +150,3 @@ void FeatureGroupButton::addFeature(QMenu* menu, const Feature& feature)
+ 	action->setToolTip(feature.description());
++	action->setObjectName(feature.uid().toString());
+ 	connect(action, &QAction::triggered, this, [this, feature]() { m_master.runFeature(feature); });
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+index 124e90e..dd6a9f3 100644
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -19,2 +19,3 @@
+ #include "ComputerSelectPanel.h"
++#include "FeatureGroupButton.h"
+ #include "FeatureManager.h"
+@@ -28,2 +29,3 @@
+ #include "SpotlightPanel.h"
++#include "ThemeIcons.h"
+ #include "ToolButton.h"
+@@ -254,2 +256,11 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 
++	auto refreshButton = new ToolButton(ThemeIcons::isAvailable() ? ThemeIcons::icon(0xE895, ThemeIcons::Blue) :
++																	QIcon(QStringLiteral(":/powercontrol/system-reboot.png")),
++										tr("Refresh"), {},
++										tr("Check again which computers are powered on"));
++	connect(refreshButton, &QToolButton::clicked, this, &MainWindow::refreshComputers);
++	refreshButton->setObjectName(QStringLiteral("Refresh"));
++	ui->toolBar->addSeparator();
++	refreshButton->addTo(ui->toolBar);
++
+ 	const auto monitoringModeButton = m_modeGroup->button(int(qHash(VeyonCore::builtinFeatures().monitoringMode().feature().uid()))); // clazy:exclude=qt6-qhash-signature
+@@ -332,2 +343,8 @@ void MainWindow::reloadSubFeatures()
+ 	}
++
++	const auto groupButtons = ui->toolBar->findChildren<FeatureGroupButton*>();
++	for (auto groupButton : groupButtons)
++	{
++		groupButton->reload();
++	}
+ }
+@@ -433,2 +450,18 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
+ 
++// connects to all computers anew without interrupting active features
++void MainWindow::refreshComputers()
++{
++	VeyonCore::networkObjectDirectoryManager().configuredDirectory()->update();
++
++	for (const auto& controlInterface : m_master.allComputerControlInterfaces())
++	{
++		if (controlInterface->vncConnection())
++		{
++			controlInterface->vncConnection()->restart();
++		}
++	}
++}
++
++
++
+ void MainWindow::showAboutDialog()
+@@ -442,5 +475,7 @@ void MainWindow::addFeaturesToToolBar()
+ {
++	auto groupsAdded = false;
++
+ 	for (const auto& feature : m_master.features())
+ 	{
+-		if (feature.testFlag(Feature::Flag::Meta))
++		if (feature.testFlag(Feature::Flag::Meta) || FeatureGroupButton::isGrouped(feature))
+ 		{
+@@ -449,3 +484,10 @@ void MainWindow::addFeaturesToToolBar()
+ 
+-		auto btn = new ToolButton(QIcon(feature.iconUrl()),
++		// modes come first, followed by the groups and all other features
++		if (groupsAdded == false && feature.testFlag(Feature::Flag::Mode) == false)
++		{
++			FeatureGroupButton::addGroups(m_master, ui->toolBar);
++			groupsAdded = true;
++		}
++
++		auto btn = new ToolButton(ThemeIcons::featureIcon(feature),
+ 								  feature.displayName(),
+@@ -499,3 +541,3 @@ void MainWindow::addSubFeaturesToToolButton(QToolButton* button, const Feature&
+ 	{
+-		auto action = menu->addAction(QIcon(subFeature.iconUrl()), subFeature.displayName(),
++		auto action = menu->addAction(ThemeIcons::featureIcon(subFeature), subFeature.displayName(),
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+diff --git a/master/src/MainWindow.h b/master/src/MainWindow.h
+index df8e97b..90f7536 100644
+--- a/master/src/MainWindow.h
++++ b/master/src/MainWindow.h
+@@ -45,2 +45,3 @@ protected:
+ private Q_SLOTS:
++	void refreshComputers();
+ 	void showAboutDialog();
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+index e7936c4..8362060 100644
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -145,5 +145,4 @@ void ChatMasterWindow::receive(const ComputerControlInterface::Pointer& sender,
+ 
+-			const auto classmateMessage = FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::ClassmateMessage}
+-											  .addArgument(Argument::Text, text)
+-											  .addArgument(Argument::Sender, name);
++			FeatureMessage classmateMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::ClassmateMessage};
++			classmateMessage.addArgument(Argument::Text, text).addArgument(Argument::Sender, name);
+ 			for (const auto& controlInterface : controlInterfaces(classmates))
+@@ -237,6 +236,6 @@ void ChatMasterWindow::send()
+ 
+-	const auto message = FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::TeacherMessage}
+-							 .addArgument(Argument::Text, text)
+-							 .addArgument(Argument::Channel, int(id.isNull() ? Channel::Class : Channel::Private))
+-							 .addArgument(Argument::GroupChat, m_groupChat->isChecked());
++	FeatureMessage message{ClassChatFeaturePlugin::chatFeatureUid(), Command::TeacherMessage};
++	message.addArgument(Argument::Text, text)
++		.addArgument(Argument::Channel, int(id.isNull() ? Channel::Class : Channel::Private))
++		.addArgument(Argument::GroupChat, m_groupChat->isChecked());
+ 	for (const auto& receiver : receivers)
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+index c268fcd..165f9c0 100644
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+@@ -235,12 +235,10 @@ void DesktopServicesFeaturePlugin::updateFeatures()
+ 
+-		auto startAppButton = master->mainWindow()->findChild<QToolButton*>(m_startAppFeature.name());
+-		if (startAppButton && startAppButton->menu())
++		// saved applications and websites can be removed from the menus with the delete key
++		for (const auto& name : {m_startAppFeature.name(), m_openWebsiteFeature.name()})
+ 		{
+-			startAppButton->menu()->installEventFilter(this);
+-		}
+-
+-		auto openWebsiteButton = master->mainWindow()->findChild<QToolButton*>(m_openWebsiteFeature.name());
+-		if (openWebsiteButton && openWebsiteButton->menu())
+-		{
+-			openWebsiteButton->menu()->installEventFilter(this);
++			const auto menus = master->mainWindow()->findChildren<QMenu*>(name);
++			for (auto menu : menus)
++			{
++				menu->installEventFilter(this);
++			}
+ 		}
+diff --git a/plugins/filetransfer/FileTransferPlugin.cpp b/plugins/filetransfer/FileTransferPlugin.cpp
+index f6840ec..fcc008b 100644
+--- a/plugins/filetransfer/FileTransferPlugin.cpp
++++ b/plugins/filetransfer/FileTransferPlugin.cpp
+@@ -647,3 +647,3 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 
+-					destDir = resolvePathToHome(customDestinationDirectory);
++					destDir = resolvePathToHome(VeyonCore::filesystem().expandPath(customDestinationDirectory));
+ 					vInfo() << "using custom file transfer destination directory from master" << destDir;
+@@ -675,2 +675,12 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 		}
++		if (message.argument(Argument::OverwriteExistingFile).toBool() == false)
++		{
++			// keep the existing file and store the new one with a number
++			const QFileInfo fileInfo(m_currentFileName);
++			const auto suffix = fileInfo.suffix().isEmpty() ? QString() : QLatin1Char('.') + fileInfo.suffix();
++			for (int i = 2; QFileInfo::exists(m_currentFileName) && i < 1000; ++i)
++			{
++				m_currentFileName = QStringLiteral("%1/%2 (%3)%4").arg(fileInfo.absolutePath(), fileInfo.completeBaseName()).arg(i).arg(suffix);
++			}
++		}
+ 		m_currentFile.setFileName(m_currentFileName);
+@@ -742,3 +752,3 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 	case FeatureCommand::OpenTransferFolder:
+-		QDesktopServices::openUrl(QUrl::fromLocalFile(destinationDirectory()));
++		QDesktopServices::openUrl(QUrl::fromLocalFile(m_currentFileName.isEmpty() ? destinationDirectory() : QFileInfo(m_currentFileName).absolutePath()));
+ 		return true;
+diff --git a/plugins/platform/windows/WindowsPlatformConfiguration.h b/plugins/platform/windows/WindowsPlatformConfiguration.h
+index e95f1ea..e675bd7 100644
+--- a/plugins/platform/windows/WindowsPlatformConfiguration.h
++++ b/plugins/platform/windows/WindowsPlatformConfiguration.h
+@@ -20,5 +20,5 @@
+ 	OP(WindowsPlatformConfiguration, m_configuration, bool, disableMouseDevicesForScreenLock, setDisableMouseDevicesForScreenLock, "DisableMouseDevicesForScreenLock", "Windows", false, Configuration::Property::Flag::Advanced) \
+-	OP(WindowsPlatformConfiguration, m_configuration, int, logonInputStartDelay, setLogonInputStartDelay, "LogonInputStartDelay", "Windows", 1000, Configuration::Property::Flag::Advanced) \
++	OP(WindowsPlatformConfiguration, m_configuration, int, logonInputStartDelay, setLogonInputStartDelay, "LogonInputStartDelay", "Windows", 2000, Configuration::Property::Flag::Advanced) \
+ 	OP(WindowsPlatformConfiguration, m_configuration, int, logonKeyPressInterval, setLogonKeyPressInterval, "LogonKeyPressInterval", "Windows", 10, Configuration::Property::Flag::Advanced) \
+-	OP(WindowsPlatformConfiguration, m_configuration, bool, logonConfirmLegalNotice, setLogonConfirmLegalNotice, "LogonConfirmLegalNotice", "Windows", false, Configuration::Property::Flag::Advanced)
++	OP(WindowsPlatformConfiguration, m_configuration, bool, logonConfirmLegalNotice, setLogonConfirmLegalNotice, "LogonConfirmLegalNotice", "Windows", true, Configuration::Property::Flag::Advanced)
