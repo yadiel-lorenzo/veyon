@@ -7,10 +7,19 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
     defaults:
       run:
         shell: msys2 {0}
     steps:
+      # keep Unix line endings, so that the patches apply
+      - name: Configure Git
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -23,6 +32,7 @@ jobs:
           install: git zip unzip
           pacboy: >-
             toolchain:p
+            ccache:p
             cmake:p
             ninja:p
             nsis:p
@@ -40,6 +50,8 @@ jobs:
       - name: Prepare sources
         run: |
           git config --global --add safe.directory '*'
+          # Changes to existing Veyon files
+          git apply --verbose patches/*.patch
           # The LDAP plugin is not needed for this build
           rm -rf plugins/ldap
           sh .ci/common/strip-ultravnc-sources.sh || true
@@ -72,10 +84,18 @@ jobs:
           cp libinterception.dll.a "$MSYSTEM_PREFIX/lib/"
           cp interception.dll "$MSYSTEM_PREFIX/bin/"
 
+      # Reuse everything which did not change since the last build
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DWITH_BUNDLED_LIBVNC=ON \
             -DWITH_WEBAPI=OFF \
             -DWITH_TRANSLATIONS=OFF \
@@ -84,7 +104,7 @@ jobs:
 
       - name: Build
         # -k 0: keep going, so that one run shows every error
-        run: cmake --build build -j 4 -- -k 0
+        run: cmake --build build -j 4 -- -k 0 && ccache -s
 
       - name: Package
         run: |
@@ -147,7 +167,7 @@ jobs:
           # Stop here if anything important is missing
           for f in veyon-master.exe veyon-server.exe veyon-service.exe veyon-configurator.exe \
                    veyon-cli.exe veyon-wcli.exe veyon-worker.exe veyon-core.dll vnchooks.dll interception.dll \
-                   Qt6Core.dll Qt6Widgets.dll plugins/internetaccess.dll plugins/windows-platform.dll \
+                   Qt6Core.dll Qt6Widgets.dll plugins/internetaccess.dll plugins/classchat.dll plugins/exam.dll plugins/windows-platform.dll \
                    plugins/builtin-ultravnc-server.dll; do
             test -f "$f" || { echo "MISSING: $f"; exit 1; }
           done
@@ -160,6 +180,8 @@ jobs:
           PATH=/c/Windows/System32:/c/Windows ./veyon-cli.exe plugin show > ../plugins.txt 2>&1 || true
           cat ../plugins.txt
           grep -i "InternetAccess" ../plugins.txt
+          grep -i "ClassChat" ../plugins.txt
+          grep "| Exam " ../plugins.txt
 
       - name: Create installer
         run: |

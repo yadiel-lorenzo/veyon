@@ -3,71 +3,127 @@
  <author>Tobias Junghans</author>
  <class>FileTransferDialog</class>
  <widget class="QDialog" name="FileTransferDialog">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>560</width>
+    <height>430</height>
+   </rect>
+  </property>
   <property name="windowTitle">
-   <string>File transfer</string>
+   <string>Send files to students</string>
   </property>
   <property name="windowIcon">
    <iconset resource="filetransfer.qrc">
     <normaloff>:/filetransfer/distribute-files.png</normaloff>:/filetransfer/distribute-files.png</iconset>
   </property>
-  <layout class="QVBoxLayout" name="verticalLayout_3">
+  <layout class="QVBoxLayout" name="mainLayout">
+   <property name="spacing">
+    <number>12</number>
+   </property>
+   <property name="leftMargin">
+    <number>18</number>
+   </property>
+   <property name="topMargin">
+    <number>18</number>
+   </property>
+   <property name="rightMargin">
+    <number>18</number>
+   </property>
+   <property name="bottomMargin">
+    <number>18</number>
+   </property>
    <item>
-    <widget class="QGroupBox" name="optionsGroupBox">
-     <property name="title">
-      <string>Options</string>
+    <layout class="QHBoxLayout" name="filesLayout">
+     <item>
+      <widget class="QLabel" name="filesLabel">
+       <property name="text">
+        <string>Files (you can also drag files here)</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <spacer name="filesSpacer">
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="addFilesButton">
+       <property name="text">
+        <string>Add files...</string>
+       </property>
+       <property name="autoDefault">
+        <bool>false</bool>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QListView" name="fileListView">
+     <property name="editTriggers">
+      <set>QAbstractItemView::NoEditTriggers</set>
      </property>
-     <layout class="QGridLayout" name="gridLayout">
-      <item row="4" column="0">
-       <widget class="QLabel" name="label">
+     <property name="textElideMode">
+      <enum>Qt::ElideMiddle</enum>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QWidget" name="options" native="true">
+     <layout class="QFormLayout" name="optionsLayout">
+      <property name="fieldGrowthPolicy">
+       <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
+      </property>
+      <property name="leftMargin">
+       <number>0</number>
+      </property>
+      <property name="topMargin">
+       <number>0</number>
+      </property>
+      <property name="rightMargin">
+       <number>0</number>
+      </property>
+      <property name="bottomMargin">
+       <number>0</number>
+      </property>
+      <item row="0" column="0">
+       <widget class="QLabel" name="destinationLabel">
         <property name="text">
-         <string>Destination directory on remote computers:</string>
+         <string>Save in:</string>
         </property>
        </widget>
       </item>
-      <item row="4" column="1">
-       <widget class="QLineEdit" name="destinationDirectoryEdit">
+      <item row="0" column="1">
+       <widget class="QComboBox" name="destination"/>
+      </item>
+      <item row="1" column="1">
+       <widget class="QLineEdit" name="otherDestination">
         <property name="placeholderText">
-         <string>Relative (Desktop/) or absolute (/tmp/ or C:\TMP) or empty for configured directory</string>
+         <string>For example: C:\Class or Documents\Homework</string>
         </property>
        </widget>
       </item>
-      <item row="3" column="0" colspan="2">
-       <widget class="QRadioButton" name="transferAndOpenFolder">
+      <item row="2" column="0">
+       <widget class="QLabel" name="afterTransferLabel">
         <property name="text">
-         <string>Transfer and open destination folder</string>
+         <string>Then:</string>
         </property>
-        <attribute name="buttonGroup">
-         <string notr="true">buttonGroup</string>
-        </attribute>
        </widget>
       </item>
-      <item row="2" column="0" colspan="2">
-       <widget class="QRadioButton" name="transferAndOpenProgram">
-        <property name="text">
-         <string>Transfer and open file(s) with associated program</string>
-        </property>
-        <attribute name="buttonGroup">
-         <string notr="true">buttonGroup</string>
-        </attribute>
-       </widget>
+      <item row="2" column="1">
+       <widget class="QComboBox" name="afterTransfer"/>
       </item>
-      <item row="1" column="0" colspan="2">
-       <widget class="QRadioButton" name="transferOnly">
-        <property name="text">
-         <string>Transfer only</string>
-        </property>
-        <property name="checked">
-         <bool>true</bool>
-        </property>
-        <attribute name="buttonGroup">
-         <string notr="true">buttonGroup</string>
-        </attribute>
-       </widget>
-      </item>
-      <item row="0" column="0" colspan="2">
+      <item row="3" column="1">
        <widget class="QCheckBox" name="overwriteExistingFiles">
+        <property name="toolTip">
+         <string>If this is not checked, both files are kept and the new one gets a number.</string>
+        </property>
         <property name="text">
-         <string>Overwrite existing files</string>
+         <string>Replace files with the same name</string>
         </property>
        </widget>
       </item>
@@ -75,40 +131,24 @@
     </widget>
    </item>
    <item>
-    <widget class="QGroupBox" name="groupBox_2">
-     <property name="title">
-      <string>Files</string>
-     </property>
-     <layout class="QVBoxLayout" name="verticalLayout_2">
-      <item>
-       <widget class="QListView" name="fileListView">
-        <property name="editTriggers">
-         <set>QAbstractItemView::EditTrigger::NoEditTriggers</set>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QProgressBar" name="progressBar"/>
-      </item>
-     </layout>
-    </widget>
+    <widget class="QProgressBar" name="progressBar"/>
    </item>
    <item>
-    <widget class="QDialogButtonBox" name="buttonBox">
-     <property name="standardButtons">
-      <set>QDialogButtonBox::StandardButton::Cancel|QDialogButtonBox::StandardButton::Ok</set>
-     </property>
-    </widget>
+    <layout class="QHBoxLayout" name="bottomLayout">
+     <item>
+      <widget class="QLabel" name="statusLabel"/>
+     </item>
+     <item>
+      <widget class="QDialogButtonBox" name="buttonBox">
+       <property name="standardButtons">
+        <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
+       </property>
+      </widget>
+     </item>
+    </layout>
    </item>
   </layout>
  </widget>
- <tabstops>
-  <tabstop>overwriteExistingFiles</tabstop>
-  <tabstop>transferOnly</tabstop>
-  <tabstop>transferAndOpenProgram</tabstop>
-  <tabstop>transferAndOpenFolder</tabstop>
-  <tabstop>fileListView</tabstop>
- </tabstops>
  <resources>
   <include location="filetransfer.qrc"/>
  </resources>
@@ -118,35 +158,12 @@
    <signal>rejected()</signal>
    <receiver>FileTransferDialog</receiver>
    <slot>reject()</slot>
-   <hints>
-    <hint type="sourcelabel">
-     <x>251</x>
-     <y>508</y>
-    </hint>
-    <hint type="destinationlabel">
-     <x>251</x>
-     <y>268</y>
-    </hint>
-   </hints>
   </connection>
   <connection>
    <sender>buttonBox</sender>
    <signal>accepted()</signal>
    <receiver>FileTransferDialog</receiver>
    <slot>accept()</slot>
-   <hints>
-    <hint type="sourcelabel">
-     <x>251</x>
-     <y>508</y>
-    </hint>
-    <hint type="destinationlabel">
-     <x>251</x>
-     <y>268</y>
-    </hint>
-   </hints>
   </connection>
  </connections>
- <buttongroups>
-  <buttongroup name="buttonGroup"/>
- </buttongroups>
 </ui>

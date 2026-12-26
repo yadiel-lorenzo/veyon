@@ -2,12 +2,12 @@
 
 #pragma once
 
+#include <QTimer>
+
 #include "FeatureProviderInterface.h"
 
-// Internet Access Control: lets the teacher block or allow Internet access on
-// selected computers or on an entire class. While active, all traffic to public
-// (non-private) IP addresses is blocked by the local firewall of each computer,
-// while the local network (including Veyon itself) keeps working.
+// Lets the teacher block Internet access, cameras and printing on selected computers or an entire
+// class. The restrictions are independent of each other and of modes such as the screen lock.
 class InternetAccessFeaturePlugin : public QObject, FeatureProviderInterface, PluginInterface
 {
 	Q_OBJECT
@@ -24,7 +24,7 @@ public:
 
 	QVersionNumber version() const override
 	{
-		return QVersionNumber(1, 0);
+		return QVersionNumber(2, 0);
 	}
 
 	QString name() const override
@@ -34,7 +34,7 @@ public:
 
 	QString description() const override
 	{
-		return tr("Control and restrict Internet access for individual workstations or entire classes");
+		return tr("Block Internet access, cameras and printing for individual computers or entire classes");
 	}
 
 	QString vendor() const override
@@ -55,6 +55,18 @@ public:
 	bool controlFeature(Feature::Uid featureUid, Operation operation, const QVariantMap& arguments,
 						const ComputerControlInterfaceList& computerControlInterfaces) override;
 
+	// Veyon Master stops all features whenever a mode (e.g. screen lock) is started or stopped.
+	// Restrictions have to stay active until the teacher lifts them explicitly.
+	bool stopFeature(VeyonMasterInterface& master, const Feature& feature,
+					 const ComputerControlInterfaceList& computerControlInterfaces) override
+	{
+		Q_UNUSED(master)
+		Q_UNUSED(feature)
+		Q_UNUSED(computerControlInterfaces)
+
+		return false;
+	}
+
 	bool handleFeatureMessage(VeyonServerInterface& server,
 							  const MessageContext& messageContext,
 							  const FeatureMessage& message) override;
@@ -63,14 +75,45 @@ public:
 
 private:
 	enum class FeatureCommand {
-		BlockInternet,
-		AllowInternet
+		Block,
+		Allow
 	};
 
-	static bool setInternetBlocked(bool blocked);
+	enum class Type {
+		Internet,
+		Camera,
+		Printing
+	};
 
-	const Feature m_internetAccessFeature;
-	const FeatureList m_features;
+	struct Restriction
+	{
+		Type type;
+		QString key;
+		Feature parent;
+		Feature block;
+		Feature allow;
+		bool active = false;
+	};
 
-	bool m_blocked = false;
+	static QList<Restriction> createRestrictions();
+
+	void initService();
+	void initServer();
+	void enforce();
+
+	void apply(Restriction& restriction, bool block);
+
+	static bool blockInternet();
+	static void allowInternet();
+	static bool blockCamera();
+	static void allowCamera();
+	static bool blockPrinting();
+	static void allowPrinting();
+
+	static constexpr int EnforceInterval = 10000;
+	static constexpr qint64 MaximumAgeAfterRestart = 2 * 60 * 60;
+
+	QList<Restriction> m_restrictions;
+	FeatureList m_features;
+	QTimer m_enforceTimer;
 };
