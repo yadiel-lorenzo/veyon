@@ -1,0 +1,519 @@
+diff --git a/plugins/clientupdate/ClientUpdateDialog.cpp b/plugins/clientupdate/ClientUpdateDialog.cpp
+--- a/plugins/clientupdate/ClientUpdateDialog.cpp
++++ b/plugins/clientupdate/ClientUpdateDialog.cpp
+@@ -63,2 +63,3 @@ ClientUpdateDialog::ClientUpdateDialog(const ComputerControlInterfaceList& compu
+ 			m_newestVersion = info.version;
++			Q_EMIT newVersionFound(info);
+ 			updateSummary();
+@@ -185,3 +186,3 @@ void ClientUpdateDialog::updateSummary()
+ 	m_updateButton->setText(count > 0 ? tr("Update %1 PCs").arg(count) : tr("Update"));
+-	m_summary->setText(tr("Newest version: %1. Each computer downloads it from the Internet, so the Internet must not be blocked.").arg(m_newestVersion.toString()));
++	m_summary->setText(tr("Newest version: %1. This computer downloads it once and passes it on to the others. Do not block the Internet until all of them are done.").arg(m_newestVersion.toString()));
+ }
+diff --git a/plugins/clientupdate/ClientUpdateDialog.h b/plugins/clientupdate/ClientUpdateDialog.h
+--- a/plugins/clientupdate/ClientUpdateDialog.h
++++ b/plugins/clientupdate/ClientUpdateDialog.h
+@@ -26,2 +26,5 @@ public:
+ 
++Q_SIGNALS:
++	void newVersionFound(const SoftwareUpdate::Info& info);
++
+ private:
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+@@ -4,3 +4,5 @@
+ #include <QDir>
++#include <QFileInfo>
+ #include <QProcess>
++#include <QStandardPaths>
+ 
+@@ -8,2 +10,3 @@
+ #include "ClientUpdateFeaturePlugin.h"
++#include "PlatformServiceFunctions.h"
+ #include "VeyonMasterInterface.h"
+@@ -20,3 +23,9 @@ ClientUpdateFeaturePlugin::ClientUpdateFeaturePlugin(QObject* parent) :
+ 					QStringLiteral(":/powercontrol/system-reboot.png")),
+-	m_features({m_updateFeature})
++	m_windowsUpdateFeature(QStringLiteral("CheckWindowsUpdates"),
++						   Feature::Flag::Action | Feature::Flag::Master | Feature::Flag::Service,
++						   Feature::Uid("e2b94c60-8f1d-4a37-b5c8-70d3a9f6124e"), Feature::Uid(),
++						   tr("Windows Update"), {},
++						   tr("Start the Windows Update service on the computers and check for updates of Windows."),
++						   QStringLiteral(":/powercontrol/system-reboot.png")),
++	m_features({m_updateFeature, m_windowsUpdateFeature})
+ {
+@@ -36,2 +45,8 @@ bool ClientUpdateFeaturePlugin::controlFeature(Feature::Uid featureUid, Operatio
+ 
++	if (featureUid == m_windowsUpdateFeature.uid() && operation == Operation::Start)
++	{
++		sendFeatureMessage(FeatureMessage{featureUid}, computerControlInterfaces);
++		return true;
++	}
++
+ 	if (featureUid != m_updateFeature.uid() || operation != Operation::Start)
+@@ -65,2 +80,4 @@ bool ClientUpdateFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
++	connect(m_dialog, &ClientUpdateDialog::newVersionFound, this, &ClientUpdateFeaturePlugin::prepareInstaller);
++
+ 	return true;
+@@ -70,2 +87,45 @@ bool ClientUpdateFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
++void ClientUpdateFeaturePlugin::prepareInstaller(const SoftwareUpdate::Info& info)
++{
++	if (m_installer.isOpen() || m_installerDownload)
++	{
++		return;
++	}
++
++	m_installerDownload = new SoftwareUpdate(this);
++	connect(m_installerDownload, &SoftwareUpdate::downloaded, this, [this](const QString& fileName) {
++		m_installer.setFileName(fileName);
++		if (m_installer.open(QFile::ReadOnly) == false)
++		{
++			vWarning() << "could not open" << fileName;
++		}
++	});
++	connect(m_installerDownload, &SoftwareUpdate::failed, this, [this](const QString& error) {
++		vWarning() << "could not download the installer:" << error;
++		m_installerDownload->deleteLater();
++		m_installerDownload = nullptr;
++	});
++	m_installerDownload->download(info, QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/VeyonStudentUpdate"));
++}
++
++
++
++void ClientUpdateFeaturePlugin::sendInstallerData(const ComputerControlInterface::Pointer& computer, const FeatureMessage& message)
++{
++	// computers ask again or use the Internet if the installer is not available yet
++	const auto offset = message.argument(Argument::Offset).toLongLong();
++	if (m_installer.isOpen() == false || offset < 0 || offset >= m_installer.size() || m_installer.seek(offset) == false)
++	{
++		return;
++	}
++
++	computer->sendFeatureMessage(FeatureMessage{m_updateFeature.uid(), Command::SendData}
++									 .addArgument(Argument::Version, QFileInfo(m_installer).fileName())
++									 .addArgument(Argument::Offset, offset)
++									 .addArgument(Argument::Size, m_installer.size())
++									 .addArgument(Argument::Data, m_installer.read(ChunkSize)));
++}
++
++
++
+ bool ClientUpdateFeaturePlugin::handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface,
+@@ -73,2 +133,8 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(ComputerControlInterface::P
+ {
++	if (message.featureUid() == m_updateFeature.uid() && message.command<Command>() == Command::RequestData)
++	{
++		sendInstallerData(computerControlInterface, message);
++		return true;
++	}
++
+ 	if (message.featureUid() == m_updateFeature.uid() && message.command<Command>() == Command::ReportState)
+@@ -90,2 +156,8 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ {
++	if (message.featureUid() == m_windowsUpdateFeature.uid())
++	{
++		checkWindowsUpdates();
++		return true;
++	}
++
+ 	if (message.featureUid() != m_updateFeature.uid())
+@@ -97,3 +169,8 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 	{
++	case Command::SendData:
++		receiveInstallerData(message);
++		return true;
+ 	case Command::Update:
++		m_server = &server;
++		m_teacher = messageContext;
+ 		startUpdate();
+@@ -117,2 +194,26 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 
++void ClientUpdateFeaturePlugin::checkWindowsUpdates()
++{
++#ifdef Q_OS_WIN
++	const auto system = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\");
++	const auto service = QStringLiteral("wuauserv");
++	auto& services = VeyonCore::platform().serviceFunctions();
++
++	// it cannot be started if it has been disabled
++	services.setStartMode(service, PlatformServiceFunctions::StartMode::Manual);
++	if (services.isRunning(service) == false && services.start(service) == false)
++	{
++		vWarning() << "could not start the Windows Update service";
++	}
++
++	// Windows downloads and installs what it finds with its own settings
++	if (QProcess::startDetached(system + QStringLiteral("UsoClient.exe"), {QStringLiteral("StartInteractiveScan")}) == false)
++	{
++		vWarning() << "could not look for updates of Windows";
++	}
++#endif
++}
++
++
++
+ void ClientUpdateFeaturePlugin::startUpdate()
+@@ -140,3 +241,12 @@ void ClientUpdateFeaturePlugin::startUpdate()
+ 				setState(State::Downloading, QStringLiteral("0"));
+-				m_update->download(info, updateDirectory());
++				m_info = info;
++				m_teacherRequests = 0;
++				if (m_update->receive(info, updateDirectory()))
++				{
++					requestInstallerData();
++				}
++				else
++				{
++					downloadInstaller();
++				}
+ 			}
+@@ -146,2 +256,6 @@ void ClientUpdateFeaturePlugin::startUpdate()
+ 		connect(m_update, &SoftwareUpdate::downloaded, this, &ClientUpdateFeaturePlugin::install);
++
++		m_teacherTimer.setSingleShot(true);
++		m_teacherTimer.setInterval(TeacherTimeout);
++		connect(&m_teacherTimer, &QTimer::timeout, this, &ClientUpdateFeaturePlugin::downloadInstaller);
+ 	}
+@@ -154,2 +268,62 @@ void ClientUpdateFeaturePlugin::startUpdate()
+ 
++void ClientUpdateFeaturePlugin::requestInstallerData()
++{
++	if (m_server && m_teacher.ioDevice())
++	{
++		m_server->sendFeatureMessageReply(m_teacher, FeatureMessage{m_updateFeature.uid(), Command::RequestData}
++														 .addArgument(Argument::Offset, m_update->receivedSize()));
++	}
++	if (m_update->receivedSize() == 0 && m_teacherRequests++ < MaximumTeacherRequests)
++	{
++		QTimer::singleShot(TeacherRetryInterval, this, [this]() {
++			if (m_teacherTimer.isActive() && m_update->receivedSize() == 0)
++			{
++				requestInstallerData();
++			}
++		});
++	}
++	if (m_update->receivedSize() > 0 || m_teacherTimer.isActive() == false)
++	{
++		m_teacherTimer.start();
++	}
++}
++
++
++
++void ClientUpdateFeaturePlugin::receiveInstallerData(const FeatureMessage& message)
++{
++	const auto data = message.argument(Argument::Data).toByteArray();
++	const auto size = message.argument(Argument::Size).toLongLong();
++
++	if (m_state != State::Downloading || m_teacherTimer.isActive() == false || data.isEmpty() || size <= 0 ||
++		message.argument(Argument::Offset).toLongLong() != m_update->receivedSize())
++	{
++		return;
++	}
++
++	m_update->addData(data);
++	m_details = QString::number(m_update->receivedSize() * 100 / size);
++
++	if (m_update->receivedSize() >= size)
++	{
++		// checks the checksum
++		m_teacherTimer.stop();
++		m_update->finishReceiving();
++	}
++	else
++	{
++		requestInstallerData();
++	}
++}
++
++
++
++void ClientUpdateFeaturePlugin::downloadInstaller()
++{
++	m_teacherTimer.stop();
++	m_update->download(m_info, updateDirectory());
++}
++
++
++
+ // The installer replaces the running service including this process, keeps the settings and starts
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.h b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.h
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+@@ -4,3 +4,5 @@
+ 
++#include <QFile>
+ #include <QPointer>
++#include <QTimer>
+ 
+@@ -11,4 +13,5 @@ class ClientUpdateDialog;
+ 
+-// Updates Veyon on the computers of the students. The teacher's computer only sends the request. The
+-// computers download the published installer on their own, so nobody can make them run anything else.
++// Updates Veyon on the computers of the students. They get the installer from the teacher's computer, or
++// from the Internet if that does not work. They always compare it with the published checksum on their
++// own, so nobody can make them run anything else.
+ class ClientUpdateFeaturePlugin : public QObject, FeatureProviderInterface, PluginInterface
+@@ -22,3 +25,6 @@ public:
+ 		State,
+-		Details
++		Details,
++		Offset,
++		Data,
++		Size
+ 	};
+@@ -29,3 +35,6 @@ public:
+ 		Update,
+-		ReportState
++		ReportState,
++		// the teacher's computer passes the installer on so that it is downloaded only once
++		RequestData,
++		SendData
+ 	};
+@@ -107,2 +116,7 @@ private:
+ 	void startUpdate();
++	void prepareInstaller(const SoftwareUpdate::Info& info);
++	void sendInstallerData(const ComputerControlInterface::Pointer& computer, const FeatureMessage& message);
++	void requestInstallerData();
++	void receiveInstallerData(const FeatureMessage& message);
++	void downloadInstaller();
+ 	void install(const QString& fileName);
+@@ -111,6 +125,17 @@ private:
+ 
++	static void checkWindowsUpdates();
++
+ 	const Feature m_updateFeature;
++	const Feature m_windowsUpdateFeature;
+ 	const FeatureList m_features;
+ 
++	static constexpr qint64 ChunkSize = 512 * 1024;
++	// the teacher's computer may still be downloading it
++	static constexpr int TeacherTimeout = 30000;
++	static constexpr int TeacherRetryInterval = 1500;
++	static constexpr int MaximumTeacherRequests = 25;
++
+ 	QPointer<ClientUpdateDialog> m_dialog;
++	SoftwareUpdate* m_installerDownload{nullptr};
++	QFile m_installer;
+ 
+@@ -120,2 +145,7 @@ private:
+ 	QString m_details;
++	VeyonServerInterface* m_server{nullptr};
++	MessageContext m_teacher;
++	SoftwareUpdate::Info m_info;
++	QTimer m_teacherTimer;
++	int m_teacherRequests{0};
+ };
+diff --git a/plugins/demo/DemoConfiguration.h b/plugins/demo/DemoConfiguration.h
+--- a/plugins/demo/DemoConfiguration.h
++++ b/plugins/demo/DemoConfiguration.h
+@@ -13,3 +13,3 @@
+ 	OP(DemoConfiguration, m_configuration, int, framebufferUpdateInterval, setFramebufferUpdateInterval, "FramebufferUpdateInterval", "Demo", 50, Configuration::Property::Flag::Advanced) \
+-	OP(DemoConfiguration, m_configuration, int, keyFrameInterval, setKeyFrameInterval, "KeyFrameInterval", "Demo", 10, Configuration::Property::Flag::Advanced) \
++	OP(DemoConfiguration, m_configuration, int, keyFrameInterval, setKeyFrameInterval, "KeyFrameInterval", "Demo", 60, Configuration::Property::Flag::Advanced) \
+ 	OP(DemoConfiguration, m_configuration, int, memoryLimit, setMemoryLimit, "MemoryLimit", "Demo", 128, Configuration::Property::Flag::Advanced)
+diff --git a/plugins/demo/DemoServer.cpp b/plugins/demo/DemoServer.cpp
+--- a/plugins/demo/DemoServer.cpp
++++ b/plugins/demo/DemoServer.cpp
+@@ -55,2 +55,5 @@ DemoServer::DemoServer(int vncServerPort, const Password& vncServerPassword, con
+ 
++	m_reconnectTimer.setSingleShot(true);
++	connect(&m_reconnectTimer, &QTimer::timeout, this, &DemoServer::reconnectToVncServer);
++
+ 	if (listen(QHostAddress::Any, demoServerPort) == false)
+@@ -148,3 +151,3 @@ void DemoServer::acceptPendingConnections()
+ 			{
+-				reconnectToVncServer();
++				scheduleReconnect();
+ 			}
+@@ -160,2 +163,16 @@ void DemoServer::acceptPendingConnections()
+ 
++// Everybody has to start again if one computer connects late or cannot keep up. Wait for others first
++// so that it does not happen once per computer when a whole class connects.
++void DemoServer::scheduleReconnect()
++{
++	if (m_reconnectTimer.isActive() == false)
++	{
++		m_reconnectTimer.start(m_lastReconnect.isValid() ?
++								   int(std::max<qint64>(0, MinimumReconnectInterval - m_lastReconnect.elapsed())) :
++								   0);
++	}
++}
++
++
++
+ void DemoServer::reconnectToVncServer()
+@@ -164,2 +181,5 @@ void DemoServer::reconnectToVncServer()
+ 
++	m_reconnectTimer.stop();
++	m_lastReconnect.start();
++
+ 	++m_epochId;
+@@ -285,3 +305,12 @@ void DemoServer::enqueueFramebufferUpdateMessage(const QByteArray& message)
+ 		auto newQuality = m_quality;
+-		if (totalKBytesPerSecond > m_maxKBytesPerSecond)
++		if (totalKBytesPerSecond > m_maxKBytesPerSecond && m_quality <= MinimumQuality)
++		{
++			adjustUpdateRate(false);
++		}
++		else if (totalKBytesPerSecond < m_maxKBytesPerSecond * 4 / 5 &&
++				 m_framebufferUpdateTimer.interval() > m_configuration.framebufferUpdateInterval())
++		{
++			adjustUpdateRate(true);
++		}
++		else if (totalKBytesPerSecond > m_maxKBytesPerSecond)
+ 		{
+@@ -316,7 +345,4 @@ void DemoServer::enqueueFramebufferUpdateMessage(const QByteArray& message)
+ 		timestamp - m_framebufferUpdateMessages.constFirst().first > FramebufferUpdateMessageMaxAge;
+-	if (!needReconnect)
+-	{
+-		m_framebufferUpdateMessages.append({timestamp, message});
+-		m_bytesSinceLastQualityAdjust += message.size();
+-	}
++	m_framebufferUpdateMessages.append({timestamp, message});
++	m_bytesSinceLastQualityAdjust += message.size();
+ 
+@@ -327,3 +353,3 @@ void DemoServer::enqueueFramebufferUpdateMessage(const QByteArray& message)
+ 		vWarning() << "restarting due to lagging or reconnected client";
+-		reconnectToVncServer();
++		scheduleReconnect();
+ 	}
+@@ -333,2 +359,11 @@ void DemoServer::enqueueFramebufferUpdateMessage(const QByteArray& message)
+ 
++void DemoServer::adjustUpdateRate(bool faster)
++{
++	const auto interval = m_framebufferUpdateTimer.interval();
++	m_framebufferUpdateTimer.setInterval(faster ? std::max(m_configuration.framebufferUpdateInterval(), interval * 2 / 3) :
++												  std::max(interval, std::min<int>(MaximumUpdateInterval, interval * 3 / 2)));
++}
++
++
++
+ void DemoServer::discardUnusedFramebufferUpdateMessages()
+diff --git a/plugins/demo/DemoServer.h b/plugins/demo/DemoServer.h
+--- a/plugins/demo/DemoServer.h
++++ b/plugins/demo/DemoServer.h
+@@ -65,2 +65,4 @@ private:
+ 	void reconnectToVncServer();
++	void scheduleReconnect();
++	void adjustUpdateRate(bool faster);
+ 	void readFromVncServer();
+@@ -83,4 +85,7 @@ private:
+ 	static constexpr auto FramebufferUpdateMessageMaxAge = 20000;
+-	static constexpr auto MinimumQuality = 0;
+-	static constexpr auto DefaultQuality = 6;
++	// keep the image sharp and send fewer images per second instead if the network is too slow
++	static constexpr auto MinimumQuality = 7;
++	static constexpr auto DefaultQuality = 8;
++	static constexpr auto MaximumUpdateInterval = 250;
++	static constexpr auto MinimumReconnectInterval = 5000;
+ 	static constexpr auto MaximumQuality = 9;
+@@ -105,2 +110,4 @@ private:
+ 	QElapsedTimer m_qualityAdjustTimer;
++	QTimer m_reconnectTimer;
++	QElapsedTimer m_lastReconnect;
+ 	bool m_requestFullFramebufferUpdate;
+diff --git a/plugins/demo/DemoServerConnection.cpp b/plugins/demo/DemoServerConnection.cpp
+--- a/plugins/demo/DemoServerConnection.cpp
++++ b/plugins/demo/DemoServerConnection.cpp
+@@ -49,2 +49,5 @@ void DemoServerConnection::run()
+ 
++	m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
++	m_socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, SendBufferSize);
++
+ 	connect(m_socket, &QTcpSocket::readyRead, this, &DemoServerConnection::processClient, Qt::DirectConnection);
+diff --git a/plugins/demo/DemoServerConnection.h b/plugins/demo/DemoServerConnection.h
+--- a/plugins/demo/DemoServerConnection.h
++++ b/plugins/demo/DemoServerConnection.h
+@@ -36,2 +36,5 @@ Q_SIGNALS:
+ private:
++	// enough for a full image with high quality
++	static constexpr auto SendBufferSize = 2 * 1024 * 1024;
++
+ 	void run() override;
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+@@ -64,2 +64,7 @@ bool DesktopServicesFeaturePlugin::controlFeature(Feature::Uid featureUid, Opera
+ {
++	if (operation == Operation::Stop && arguments.contains(QStringLiteral("removeItem")))
++	{
++		return removeItem(featureUid, DesktopServiceObject::Uid(arguments.value(QStringLiteral("removeItem")).toString()));
++	}
++
+ 	if (operation != Operation::Start)
+@@ -184,2 +189,40 @@ ConfigurationPage* DesktopServicesFeaturePlugin::createConfigurationPage()
+ 
++// returns false if the item does not belong to the settings of the teacher
++bool DesktopServicesFeaturePlugin::removeItem(Feature::Uid featureUid, const DesktopServiceObject::Uid& uid)
++{
++	auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master == nullptr)
++	{
++		return false;
++	}
++
++	DesktopServicesConfiguration userConfig(master->userConfigurationObject());
++
++	const auto isApplication = featureUid == m_startAppFeature.uid();
++	const auto items = isApplication ? userConfig.predefinedApplications() : userConfig.predefinedWebsites();
++
++	ObjectManager<DesktopServiceObject> objectManager(items);
++	objectManager.remove(uid);
++	if (objectManager.objects().size() == items.size())
++	{
++		return false;
++	}
++
++	if (isApplication)
++	{
++		userConfig.setPredefinedApplications(objectManager.objects());
++	}
++	else
++	{
++		userConfig.setPredefinedWebsites(objectManager.objects());
++	}
++	userConfig.flushStore();
++
++	QTimer::singleShot(0, this, &DesktopServicesFeaturePlugin::updateFeatures);
++
++	return true;
++}
++
++
++
+ bool DesktopServicesFeaturePlugin::eventFilter(QObject* object, QEvent* event)
+@@ -195,20 +238,4 @@ bool DesktopServicesFeaturePlugin::eventFilter(QObject* object, QEvent* event)
+ 	{
+-		DesktopServicesConfiguration userConfig(master->userConfigurationObject());
+-
+-		if (menu->objectName() == m_startAppFeature.name())
+-		{
+-			ObjectManager<DesktopServiceObject> objectManager(userConfig.predefinedApplications());
+-			objectManager.remove(DesktopServiceObject::Uid(menu->activeAction()->objectName()));
+-			userConfig.setPredefinedApplications(objectManager.objects());
+-		}
+-		else if (menu->objectName() == m_openWebsiteFeature.name())
+-		{
+-			ObjectManager<DesktopServiceObject> objectManager(userConfig.predefinedWebsites());
+-			objectManager.remove(DesktopServiceObject::Uid(menu->activeAction()->objectName()));
+-			userConfig.setPredefinedWebsites(objectManager.objects());
+-		}
+-
+-		userConfig.flushStore();
+-
+-		QTimer::singleShot(0, this, &DesktopServicesFeaturePlugin::updateFeatures);
++		removeItem(menu->objectName() == m_startAppFeature.name() ? m_startAppFeature.uid() : m_openWebsiteFeature.uid(),
++				   DesktopServiceObject::Uid(menu->activeAction()->objectName()));
+ 		QTimer::singleShot(0, this, [=, this]() { openMenu(menu->objectName()); });
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.h b/plugins/desktopservices/DesktopServicesFeaturePlugin.h
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.h
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.h
+@@ -86,2 +86,3 @@ private:
+ 	void updateFeatures();
++	bool removeItem(Feature::Uid featureUid, const DesktopServiceObject::Uid& uid);
+ 	void openMenu(const QString& objectName);
