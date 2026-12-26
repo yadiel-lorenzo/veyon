@@ -1,0 +1,33 @@
+--- old/news.txt
++++ new/news.txt
+@@ -1,2 +1 @@
+-- The app stays connected for 15 minutes when you open another app.
+-- Help: students who ask for help are red. The phone makes a sound and vibrates, and you can see their screen or mark them as helped.
++- The app stays connected in the background until you tap Disconnect in its notification or close it.
+--- old/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -54,7 +54,7 @@
+ 
+ public final class MainActivity extends Activity implements Room.Observer, Room.MainThread, ShareService.Listener {
+     private static final int PICK_KEY = 1, CONFIRM = 2, SHARE = 3, NOTIFICATIONS = 4, MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+-    private static final long LOCK_AFTER = 2 * 60 * 1000, STAY_CONNECTED = 15 * 60 * 1000;
++    private static final long LOCK_AFTER = 2 * 60 * 1000, STAY_CONNECTED = 8 * 60 * 60 * 1000;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private final Room room = new Room(this, this);
+--- old/src/io/github/yadiellorenzo/veyonteacher/StayService.java
++++ new/src/io/github/yadiellorenzo/veyonteacher/StayService.java
+@@ -37,7 +37,7 @@
+             int count = intent.getIntExtra(COUNT, 0);
+             PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, StayService.class).setAction(STOP), IMMUTABLE);
+             startForeground(2, builder(this, CONNECTED, "Connection", 2).setSmallIcon(R.drawable.ic_demo)
+-                    .setContentTitle("Connected to " + count + (count == 1 ? " PC" : " PCs")).setContentText("Ends by itself after 15 minutes.")
++                    .setContentTitle("Connected to " + count + (count == 1 ? " PC" : " PCs")).setContentText("Tap Disconnect when the class is over.")
+                     .addAction(R.drawable.ic_close, "Disconnect", stop).setOngoing(true).build());
+         } catch (Exception e) {
+             stopSelf();
+--- old/version
++++ new/version
+@@ -1 +1 @@
+-7
++8
