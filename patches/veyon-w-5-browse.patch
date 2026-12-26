@@ -1,0 +1,119 @@
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -111,2 +111,3 @@ bool TeacherWatchPlugin::handleFeatureMessage(VeyonServerInterface& server, cons
+ 		m_teacherHasLeft = true;
++		m_leaveTimer.start();
+ 		return true;
+@@ -150,2 +151,5 @@ void TeacherWatchPlugin::noteTeacher(QIODevice* device)
+ 
++	// a teacher who connects now is not leaving
++	m_teacherHasLeft = false;
++
+ 	Teacher teacher;
+@@ -164,13 +168,16 @@ void TeacherWatchPlugin::check()
+ 	{
+-		m_teacherHasLeft = false;
+-
+-		// another teacher may still be there
+-		for (const auto& teacher : std::as_const(m_teachers))
++		// Another teacher may still be there. Check it several times since Veyon Master can have more
++		// than one connection, e.g. for the remote control, which are not closed at the same time.
++		const auto otherTeacher = std::any_of(m_teachers.constBegin(), m_teachers.constEnd(), [](const Teacher& teacher) {
++			return teacher.lastMessage.elapsed() < OtherTeacherTimeout;
++		});
++		if (otherTeacher == false)
+ 		{
+-			if (teacher.lastMessage.elapsed() < OtherTeacherTimeout)
+-			{
+-				return;
+-			}
++			m_teacherHasLeft = false;
++			liftRestrictions(true);
++		}
++		else if (m_leaveTimer.elapsed() > LeaveTimeout)
++		{
++			m_teacherHasLeft = false;
+ 		}
+-		liftRestrictions(true);
+ 	}
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.h b/plugins/teacherwatch/TeacherWatchPlugin.h
+--- a/plugins/teacherwatch/TeacherWatchPlugin.h
++++ b/plugins/teacherwatch/TeacherWatchPlugin.h
+@@ -123,2 +123,3 @@ private:
+ 	static constexpr qint64 OtherTeacherTimeout = 60 * 1000;
++	static constexpr qint64 LeaveTimeout = 30 * 1000;
+ 
+@@ -135,2 +136,3 @@ private:
+ 	bool m_teacherHasLeft{false};
++	QElapsedTimer m_leaveTimer;
+ };
+diff --git a/plugins/desktopservices/StartAppDialog.cpp b/plugins/desktopservices/StartAppDialog.cpp
+--- a/plugins/desktopservices/StartAppDialog.cpp
++++ b/plugins/desktopservices/StartAppDialog.cpp
+@@ -3,2 +3,4 @@
+ 
++#include <QDir>
++#include <QFileDialog>
+ #include <QPushButton>
+@@ -22,2 +24,8 @@ StartAppDialog::StartAppDialog(QWidget* parent) :
+ 
++	auto browseButton = new QPushButton(tr("Browse..."), this);
++	browseButton->setAutoDefault(false);
++	browseButton->setToolTip(tr("Choose a program of this computer. It has to be installed in the same folder on the computers of the students."));
++	connect(browseButton, &QPushButton::clicked, this, &StartAppDialog::browse);
++	ui->gridLayout->addWidget(browseButton, 2, 0, 1, 2, Qt::AlignLeft);
++
+ 	validate();
+@@ -43,2 +51,36 @@ void StartAppDialog::validate()
+ 
++void StartAppDialog::browse()
++{
++#ifdef Q_OS_WIN
++	// the start menu shows programs with their usual names
++	const auto directory = qEnvironmentVariable("ProgramData") + QStringLiteral("/Microsoft/Windows/Start Menu/Programs");
++	const auto filter = tr("Programs (*.exe *.lnk *.bat *.cmd)");
++#else
++	const auto directory = QStringLiteral("/usr/bin");
++	const auto filter = QString{};
++#endif
++
++	const auto files = QFileDialog::getOpenFileNames(this, tr("Choose a program"), directory, filter);
++	for (const auto& file : files)
++	{
++		const QFileInfo fileInfo(file);
++		const auto isShortcut = fileInfo.suffix().compare(QLatin1String("lnk"), Qt::CaseInsensitive) == 0;
++		const auto program = QDir::toNativeSeparators(isShortcut ? fileInfo.symLinkTarget() : file);
++		if (program.isEmpty())
++		{
++			continue;
++		}
++
++		const auto text = ui->appInputTextEdit->toPlainText().trimmed();
++		ui->appInputTextEdit->setPlainText((text.isEmpty() ? QString{} : text + QLatin1Char('\n')) + QLatin1Char('"') + program + QLatin1Char('"'));
++
++		if (ui->presetNameEdit->text().isEmpty())
++		{
++			ui->presetNameEdit->setText(fileInfo.completeBaseName());
++		}
++	}
++}
++
++
++
+ void StartAppDialog::accept()
+diff --git a/plugins/desktopservices/StartAppDialog.h b/plugins/desktopservices/StartAppDialog.h
+--- a/plugins/desktopservices/StartAppDialog.h
++++ b/plugins/desktopservices/StartAppDialog.h
+@@ -35,2 +35,3 @@ private:
+ 	void validate();
++	void browse();
+ 	void accept() override;
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+@@ -357,3 +357,3 @@ void DesktopServicesFeaturePlugin::runApplicationAsUser(const QString& commandLi
+ 		program = commandLineSplit.value(1);
+-		parameters = commandLine.mid(program.size() + 2).split(QLatin1Char(' '));
++		parameters = commandLine.mid(program.size() + 2).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+ 	}
