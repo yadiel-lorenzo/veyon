@@ -209,6 +209,50 @@ Ribbon 'Restrict' 'Allow everything' 8
 Check 'printing allowed' ((Get-Service Spooler).Status -eq 'Running')
 Publish '5 Restrictions'
 
+# blocking the Internet must not open a browser, but a browser opened later shows the page with the lock
+$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+function Windows { @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -notmatch '^(veyon|explorer|TextInputHost|ShellExperienceHost|StartMenuExperienceHost|SearchHost|SystemSettings|ApplicationFrameHost)' }) }
+# the window of the test itself must stay open
+Windows | ForEach-Object { Say "hiding $($_.ProcessName)"; [W]::ShowWindow($_.MainWindowHandle, 0) | Out-Null }
+Front
+ClickOn 'Class' | Out-Null
+Start-Sleep 1
+$script:onlyMaster = $true
+Check 'title bar: Block Internet' (ClickOn 'Block Internet')
+Check 'title bar: Internet blocked' (WaitFor 8 { Rule })
+Start-Sleep 8
+Shot 'title-bar'
+Check 'no browser opened by itself' (@(Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle).Count -eq 0)
+Start-Process $edge -ArgumentList '--no-first-run', 'about:blank'
+Check 'page with the lock in the opened browser' (WaitFor 25 { @(Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -match 'Internet').Count -gt 0 }) ((Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle).MainWindowTitle -join ' | ')
+Shot 'blocked-browser'
+Front
+ClickOn 'Block Internet' | Out-Null
+Check 'title bar: Internet allowed' (WaitFor 8 { !(Rule) })
+Check 'title bar: Mute' (ClickOn 'Mute computers'); Start-Sleep 4; ClickOn 'Mute computers' | Out-Null
+$script:onlyMaster = $false
+
+# close programs
+Start-Process notepad; Start-Process mspaint -ErrorAction SilentlyContinue; Start-Process explorer 'C:\Student'
+Start-Sleep 6
+$n = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
+if ($n) { [W]::SetForegroundWindow($n.MainWindowHandle) | Out-Null; Start-Sleep 1; Keys 'unsaved work' }
+Say "open: $((Windows).ProcessName -join ', ')"
+$services = @(Get-Service | Where-Object Status -eq 'Running').Count
+Ribbon 'Manage' 'Close programs' 2
+Shot 'close-question'
+ClickOn 'Let students save' | Out-Null
+Start-Sleep 6
+Shot 'close-save'
+Say "after let students save: $((Windows).ProcessName -join ', ')"
+Ribbon 'Manage' 'Close programs' 2
+ClickOn 'Close now' | Out-Null
+Start-Sleep 8
+Shot 'close-now'
+Check 'all programs closed' ((Windows).Count -eq 0) ((Windows).ProcessName -join ', ')
+Check 'Windows and Veyon keep running' ((Get-Process explorer -ErrorAction SilentlyContinue) -and !$m.HasExited -and (Get-Service VeyonService).Status -eq 'Running') "services: $services, now $(@(Get-Service | Where-Object Status -eq 'Running').Count)"
+Publish '5b New functions'
+
 # lock
 Ribbon 'Manage' 'Lock' 8
 Shot 'locked'
@@ -291,3 +335,4 @@ Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id 
 Get-ChildItem "$env:TEMP\Veyon*.log", "$env:SystemRoot\Temp\Veyon*.log", "$env:SystemRoot\SystemTemp\Veyon*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ results; $n = $_.Name; Get-Content $_ | Where-Object { $_ -match 'WARN|CRIT|ERR' } | Select-Object -Last 25 | ForEach-Object { Write-Host "[LOG:$n] $_" } }
 Say 'done'
 Publish '8 Six computers'
+exit 0
