@@ -1,0 +1,219 @@
+diff --git a/plugins/filetransfer/FileTransferDialog.cpp b/plugins/filetransfer/FileTransferDialog.cpp
+--- a/plugins/filetransfer/FileTransferDialog.cpp
++++ b/plugins/filetransfer/FileTransferDialog.cpp
+@@ -107,3 +107,3 @@ void FileTransferDialog::dropEvent(QDropEvent* event)
+ {
+-	QStringList files;
++	QStringList paths;
+ 	const auto urls = event->mimeData()->urls();
+@@ -111,6 +111,20 @@ void FileTransferDialog::dropEvent(QDropEvent* event)
+ 	{
+-		const QFileInfo fileInfo(url.toLocalFile());
++		paths.append(url.toLocalFile());
++	}
++
++	addPaths(paths);
++	event->acceptProposedAction();
++}
++
++
++
++void FileTransferDialog::addPaths(const QStringList& paths)
++{
++	QStringList files;
++	for (const auto& path : paths)
++	{
++		const QFileInfo fileInfo(path);
+ 		if (fileInfo.isFile())
+ 		{
+-			files.append(url.toLocalFile());
++			files.append(path);
+ 		}
+@@ -118,3 +132,3 @@ void FileTransferDialog::dropEvent(QDropEvent* event)
+ 		{
+-			addFolder(url.toLocalFile());
++			addFolder(path);
+ 		}
+@@ -123,3 +137,2 @@ void FileTransferDialog::dropEvent(QDropEvent* event)
+ 	addFiles(files);
+-	event->acceptProposedAction();
+ }
+diff --git a/plugins/filetransfer/FileTransferDialog.h b/plugins/filetransfer/FileTransferDialog.h
+--- a/plugins/filetransfer/FileTransferDialog.h
++++ b/plugins/filetransfer/FileTransferDialog.h
+@@ -26,2 +26,5 @@ public:
+ 
++	// adds files and folders
++	void addPaths(const QStringList& paths);
++
+ protected:
+diff --git a/plugins/filetransfer/FileTransferPlugin.cpp b/plugins/filetransfer/FileTransferPlugin.cpp
+--- a/plugins/filetransfer/FileTransferPlugin.cpp
++++ b/plugins/filetransfer/FileTransferPlugin.cpp
+@@ -5,2 +5,4 @@
+ 
++#include <memory>
++
+ #include <QApplication>
+@@ -25,5 +27,8 @@
+ #include "Filesystem.h"
++#include "FeatureManager.h"
+ #include "PlatformCoreFunctions.h"
+ #include "PlatformFilesystemFunctions.h"
++#include "ShareServer.h"
+ #include "SystemTrayIcon.h"
++#include "Toast.h"
+ #include "VeyonMasterInterface.h"
+@@ -182,2 +187,8 @@ FileTransferPlugin::FileTransferPlugin(QObject* parent) :
+ {
++	if (VeyonCore::component() == VeyonCore::Component::Master)
++	{
++		connect(VeyonCore::instance(), &VeyonCore::initialized, this, [this]() {
++			connect(new ShareServer(ShareServer::Role::Teacher, this), &ShareServer::filesShared, this, &FileTransferPlugin::shareFiles);
++		});
++	}
+ }
+@@ -251,3 +262,3 @@ bool FileTransferPlugin::startFeature(VeyonMasterInterface& master, const Featur
+ 		{
+-			auto dialog = new FileTransferDialog(m_fileTransferController, m_lastFileTransferSourceDirectory, master.mainWindow());
++			const auto dialog = new FileTransferDialog(m_fileTransferController, m_lastFileTransferSourceDirectory, master.mainWindow());
+ 			connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
+@@ -257,2 +268,3 @@ bool FileTransferPlugin::startFeature(VeyonMasterInterface& master, const Featur
+ 			dialog->open();
++			m_fileTransferDialog = dialog;
+ 		}
+@@ -632,3 +644,5 @@ bool FileTransferPlugin::handleDistributeFilesMessage(const FeatureMessage& mess
+ 				const auto customDestinationDirectory = message.argument(Argument::DestinationDirectory).toString();
+-				if (m_configuration.allowCustomDestinationDirectory())
++				// the desktop is always fine
++				if (m_configuration.allowCustomDestinationDirectory() ||
++					customDestinationDirectory == QLatin1String("%DESKTOP%"))
+ 				{
+@@ -923,2 +937,8 @@ bool FileTransferPlugin::controlDistributeFilesFeature(Operation operation, cons
+ 
++	if (operation == Operation::Start && VeyonCore::component() == VeyonCore::Component::Master &&
++		arguments.contains(argToString(Argument::Files)))
++	{
++		return sendDroppedFiles(arguments, computerControlInterfaces);
++	}
++
+ 	if (operation == Operation::Start)
+@@ -976,2 +996,96 @@ bool FileTransferPlugin::controlDistributeFilesFeature(Operation operation, cons
+ 
++// files chosen in Windows Explorer
++void FileTransferPlugin::shareFiles(const QStringList& files)
++{
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master == nullptr)
++	{
++		return;
++	}
++
++	if (m_fileTransferDialog == nullptr)
++	{
++		VeyonCore::featureManager().startFeature(*master, m_distributeFilesFeature, master->filteredComputerControlInterfaces());
++	}
++
++	if (m_fileTransferDialog)
++	{
++		m_fileTransferDialog->addPaths(files);
++		VeyonCore::platform().coreFunctions().raiseWindow(m_fileTransferDialog->window(), false);
++	}
++}
++
++
++
++// files which have been dropped on the window for remote control
++bool FileTransferPlugin::sendDroppedFiles(const QVariantMap& arguments, const ComputerControlInterfaceList& computerControlInterfaces)
++{
++	const auto showMessage = [](const QString& title, const QString& text, Toast::Preset preset) {
++		auto toast = new Toast(QApplication::activeWindow());
++		toast->setTitle(title);
++		toast->setText(text.toHtmlEscaped());
++		toast->applyPreset(preset);
++		toast->setDuration(5000);
++		toast->show();
++	};
++
++	if (m_fileTransferController && m_fileTransferController->isRunning())
++	{
++		showMessage(tr("Files not copied"), tr("Other files are still being sent. Please try again in a moment."), Toast::Preset::Warning);
++		return false;
++	}
++
++	auto files = arguments.value(argToString(Argument::Files)).toStringList();
++	QStringList folders;
++	files.removeIf([&folders](const QString& path) {
++		if (QFileInfo(path).isDir())
++		{
++			folders.append(path);
++			return true;
++		}
++		return false;
++	});
++
++	if (controlDistributeFilesFeature(Operation::Initialize,
++									  {{argToString(Argument::Files), files},
++									   {argToString(Argument::DestinationDirectory), arguments.value(argToString(Argument::DestinationDirectory))}},
++									  computerControlInterfaces) == false)
++	{
++		return false;
++	}
++
++	m_fileTransferController->setFlags({});
++	for (const auto& folder : std::as_const(folders))
++	{
++		m_fileTransferController->addFolder(folder);
++	}
++
++	const auto count = m_fileTransferController->files().size();
++	if (count < 1)
++	{
++		return false;
++	}
++
++	const auto errors = std::make_shared<QStringList>();
++	const auto context = new QObject(m_fileTransferController);
++	connect(m_fileTransferController, &FileTransferController::errorOccurred, context, [errors](const QString& error) { errors->append(error); });
++	connect(m_fileTransferController, &FileTransferController::finished, context, [=]() {
++		context->deleteLater();
++		if (errors->isEmpty())
++		{
++			showMessage(tr("Copied to the desktop"), tr("%1 files have been copied.").arg(count), Toast::Preset::Success);
++		}
++		else
++		{
++			showMessage(tr("Files not copied"), errors->constFirst(), Toast::Preset::Error);
++		}
++	});
++
++	m_fileTransferController->start();
++
++	return true;
++}
++
++
++
+ bool FileTransferPlugin::controlCollectFilesFeature(Operation operation, const QVariantMap& arguments,
+diff --git a/plugins/filetransfer/FileTransferPlugin.h b/plugins/filetransfer/FileTransferPlugin.h
+--- a/plugins/filetransfer/FileTransferPlugin.h
++++ b/plugins/filetransfer/FileTransferPlugin.h
+@@ -6,2 +6,3 @@
+ #include <QFile>
++#include <QPointer>
+ 
+@@ -14,2 +15,3 @@ class FileCollectWorker;
+ class FileTransferController;
++class FileTransferDialog;
+ 
+@@ -156,2 +158,6 @@ private:
+ 
++	bool sendDroppedFiles(const QVariantMap& arguments, const ComputerControlInterfaceList& computerControlInterfaces);
++
++	void shareFiles(const QStringList& files);
++
+ 	QString destinationDirectory() const;
+@@ -171,2 +177,3 @@ private:
+ 	FileTransferController* m_fileTransferController{nullptr};
++	QPointer<FileTransferDialog> m_fileTransferDialog;
+ 

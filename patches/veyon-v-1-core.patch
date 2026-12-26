@@ -1,0 +1,374 @@
+diff --git a/core/CMakeLists.txt b/core/CMakeLists.txt
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -17,2 +17,6 @@ set(core_RESOURCES
+ 
++# version number of the installer
++set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/SoftwareUpdate.cpp PROPERTIES COMPILE_DEFINITIONS
++	"VEYON_FULL_VERSION=\"${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${VERSION_BUILD}\"")
++
+ add_library(veyon-core SHARED ${veyoncore_SOURCES} ${core_RESOURCES} ${libvncclient_SOURCES})
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -4,2 +4,4 @@
+ #include <QCoreApplication>
++#include <QCursor>
++#include <QMenu>
+ #include <QMessageBox>
+@@ -13,2 +15,3 @@
+ #include "SystemTrayIcon.h"
++#include "ThemeIcons.h"
+ #include "VeyonConfiguration.h"
+@@ -16,2 +19,3 @@
+ #include "VeyonServerInterface.h"
++#include "VeyonWorkerInterface.h"
+ 
+@@ -45,2 +49,35 @@ void SystemTrayIcon::setToolTip(const QString& toolTipText,
+ 
++void SystemTrayIcon::setHandInEnabled(bool enabled, FeatureWorkerManager& featureWorkerManager)
++{
++	if (m_hidden == false)
++	{
++		featureWorkerManager.sendMessageToUnmanagedSessionWorker(
++			FeatureMessage{m_systemTrayIconFeature.uid(), FeatureCommand::SetHandInEnabled}.addArgument(Argument::HandInEnabled, enabled));
++	}
++}
++
++
++
++void SystemTrayIcon::setChatEnabled(bool enabled, FeatureWorkerManager& featureWorkerManager)
++{
++	if (m_hidden == false)
++	{
++		featureWorkerManager.sendMessageToUnmanagedSessionWorker(
++			FeatureMessage{m_systemTrayIconFeature.uid(), FeatureCommand::SetChatEnabled}.addArgument(Argument::ChatEnabled, enabled));
++	}
++}
++
++
++
++void SystemTrayIcon::setHelpRequested(bool requested, FeatureWorkerManager& featureWorkerManager)
++{
++	if (m_hidden == false)
++	{
++		featureWorkerManager.sendMessageToUnmanagedSessionWorker(
++			FeatureMessage{m_systemTrayIconFeature.uid(), FeatureCommand::SetHelpRequested}.addArgument(Argument::HelpRequested, requested));
++	}
++}
++
++
++
+ void SystemTrayIcon::showMessage(const QString& messageTitle,
+@@ -102,4 +139,2 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ {
+-	Q_UNUSED(worker)
+-
+ 	if (message.featureUid() != m_systemTrayIconFeature.uid())
+@@ -114,2 +149,3 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 		updateIcon();
++		createMenu(worker);
+ 
+@@ -151,2 +187,34 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++	case FeatureCommand::SetHandInEnabled:
++		if (m_handInAction)
++		{
++			const auto enabled = message.argument(Argument::HandInEnabled).toBool();
++			if (enabled && m_handInAction->isEnabled() == false)
++			{
++				m_systemTrayIcon->showMessage(tr("You can hand in your work now"),
++											  tr("Click the Veyon icon next to the clock and choose \"Hand in files\"."));
++			}
++			m_handInAction->setEnabled(enabled);
++		}
++		return true;
++
++	case FeatureCommand::SetChatEnabled:
++		if (m_chatAction)
++		{
++			m_chatAction->setEnabled(message.argument(Argument::ChatEnabled).toBool());
++		}
++		return true;
++
++	case FeatureCommand::SetHelpRequested:
++		if (m_helpAction)
++		{
++			const auto requested = message.argument(Argument::HelpRequested).toBool();
++			m_helpAction->setText(requested ? tr("Cancel help request") : tr("Ask for help"));
++			if (requested)
++			{
++				m_systemTrayIcon->showMessage(tr("You asked for help"), tr("Your teacher can see that you need help."));
++			}
++		}
++		return true;
++
+ 	default:
+@@ -160,2 +228,30 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++void SystemTrayIcon::createMenu(VeyonWorkerInterface& worker)
++{
++	m_menu = new QMenu;
++	connect(this, &QObject::destroyed, m_menu, &QObject::deleteLater);
++
++	// the plugins in the server do the actual work
++	const auto notify = [this, &worker](Notification notification) {
++		worker.sendFeatureMessageReply(FeatureMessage{m_systemTrayIconFeature.uid(), notification});
++	};
++
++	m_helpAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::LifeRing), tr("Ask for help"), this, [notify]() { notify(Notification::HelpRequested); });
++	m_chatAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat with teacher"), this, [notify]() { notify(Notification::ChatRequested); });
++	m_handInAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Hand in files"), this, [notify]() { notify(Notification::HandInRequested); });
++	m_handInAction->setEnabled(false);
++
++	m_systemTrayIcon->setContextMenu(m_menu);
++
++	// also open the menu with the left mouse button
++	connect(m_systemTrayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
++		if (reason == QSystemTrayIcon::Trigger)
++		{
++			m_menu->popup(QCursor::pos());
++		}
++	});
++}
++
++
++
+ void SystemTrayIcon::updateIcon(const QString& overlayIconUrl)
+diff --git a/core/src/SystemTrayIcon.h b/core/src/SystemTrayIcon.h
+--- a/core/src/SystemTrayIcon.h
++++ b/core/src/SystemTrayIcon.h
+@@ -7,4 +7,7 @@
+ 
++class QAction;
++class QMenu;
+ class QSystemTrayIcon;
+ class FeatureWorkerManager;
++class VeyonWorkerInterface;
+ 
+@@ -19,3 +22,6 @@ public:
+ 		MessageText,
+-		OverlayIconUrl
++		OverlayIconUrl,
++		HandInEnabled,
++		HelpRequested,
++		ChatEnabled
+ 	};
+@@ -23,2 +29,11 @@ public:
+ 
++	// messages sent by the worker when the user has chosen something from the menu
++	enum class Notification {
++		HandInRequested = 100,
++		HelpRequested,
++		ChatRequested,
++		// files chosen in Windows Explorer
++		FilesShared
++	};
++
+ 	explicit SystemTrayIcon(QObject* parent = nullptr);
+@@ -29,2 +44,15 @@ public:
+ 
++	// lets the user send files to the teacher
++	void setHandInEnabled(bool enabled, FeatureWorkerManager& featureWorkerManager);
++
++	void setChatEnabled(bool enabled, FeatureWorkerManager& featureWorkerManager);
++
++	// tells the user that the teacher sees the request for help
++	void setHelpRequested(bool requested, FeatureWorkerManager& featureWorkerManager);
++
++	bool isHidden() const
++	{
++		return m_hidden;
++	}
++
+ 	void showMessage(const QString& messageTitle,
+@@ -95,2 +123,3 @@ public:
+ private:
++	void createMenu(VeyonWorkerInterface& worker);
+ 	void updateIcon(const QString& overlayIconUrl = {});
+@@ -102,3 +131,6 @@ private:
+ 		ShowMessage,
+-		SetOverlayIcon
++		SetOverlayIcon,
++		SetHandInEnabled,
++		SetHelpRequested,
++		SetChatEnabled
+ 	};
+@@ -109,2 +141,6 @@ private:
+ 	QSystemTrayIcon* m_systemTrayIcon = nullptr;
++	QMenu* m_menu = nullptr;
++	QAction* m_helpAction = nullptr;
++	QAction* m_chatAction = nullptr;
++	QAction* m_handInAction = nullptr;
+ 	bool m_hidden = false;
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -10,2 +10,3 @@
+ #include "ThemeIcons.h"
++#include "ThemePictures.h"
+ 
+@@ -13,7 +14,6 @@ namespace {
+ 
+-struct FeatureIcon
++struct FeaturePicture
+ {
+-	char16_t glyph;
+-	ThemeIcons::Color color;
+-	bool crossedOut = false;
++	ThemeIcons::Picture picture;
++	ThemeIcons::Badge badge{ThemeIcons::Badge::None};
+ };
+@@ -52,47 +52,62 @@ QColor colorValue(ThemeIcons::Color color)
+ 
+-const QHash<QString, FeatureIcon>& featureIcons()
++const QHash<QString, FeaturePicture>& featurePictures()
+ {
+-	static const QHash<QString, FeatureIcon> icons{
+-		{QStringLiteral("Monitoring"), {0xE8A9, ThemeIcons::Blue}},
+-		{QStringLiteral("Demo"), {0xE786, ThemeIcons::Blue}},
+-		{QStringLiteral("ScreenLock"), {0xE72E, ThemeIcons::Blue}},
+-		{QStringLiteral("InputDevicesLock"), {0xE765, ThemeIcons::Blue}},
+-		{QStringLiteral("InternetAccessControl"), {0xE774, ThemeIcons::Orange}},
+-		{QStringLiteral("BlockInternet"), {0xE774, ThemeIcons::Red, true}},
+-		{QStringLiteral("AllowInternet"), {0xE774, ThemeIcons::Green}},
+-		{QStringLiteral("WebControl"), {0xE774, ThemeIcons::Orange}},
+-		{QStringLiteral("ApprovedWebsitesOnly"), {0xE73E, ThemeIcons::Orange}},
+-		{QStringLiteral("BlockRestrictedWebsites"), {0xE711, ThemeIcons::Orange}},
+-		{QStringLiteral("AllWebsites"), {0xE774, ThemeIcons::Green}},
+-		{QStringLiteral("EditWebsiteLists"), {0xE70F, ThemeIcons::Gray}},
+-		{QStringLiteral("StudentRegister"), {0xE779, ThemeIcons::Blue}},
+-		{QStringLiteral("RequestStudentNames"), {0xE77B, ThemeIcons::Blue}},
+-		{QStringLiteral("CloseStudentRegister"), {0xE711, ThemeIcons::Orange}},
+-		{QStringLiteral("SignOutStudents"), {0xE89B, ThemeIcons::Red}},
+-		{QStringLiteral("SaveAttendance"), {0xE74E, ThemeIcons::Gray}},
+-		{QStringLiteral("CameraControl"), {0xE714, ThemeIcons::Orange}},
+-		{QStringLiteral("BlockCamera"), {0xE714, ThemeIcons::Red, true}},
+-		{QStringLiteral("AllowCamera"), {0xE714, ThemeIcons::Green}},
+-		{QStringLiteral("PrintingControl"), {0xE749, ThemeIcons::Orange}},
+-		{QStringLiteral("BlockPrinting"), {0xE749, ThemeIcons::Red, true}},
+-		{QStringLiteral("AllowPrinting"), {0xE749, ThemeIcons::Green}},
+-		{QStringLiteral("RemoteView"), {0xE7B3, ThemeIcons::Teal}},
+-		{QStringLiteral("RemoteControl"), {0xE962, ThemeIcons::Teal}},
+-		{QStringLiteral("ClassChat"), {0xE8BD, ThemeIcons::Violet}},
+-		{QStringLiteral("TextMessage"), {0xE789, ThemeIcons::Violet}},
+-		{QStringLiteral("ExamMode"), {0xE7BE, ThemeIcons::Violet}},
+-		{QStringLiteral("StartExam"), {0xE768, ThemeIcons::Green}},
+-		{QStringLiteral("EndExam"), {0xE71A, ThemeIcons::Red}},
+-		{QStringLiteral("StartApp"), {0xE7AC, ThemeIcons::Teal}},
+-		{QStringLiteral("OpenWebsite"), {0xE774, ThemeIcons::Teal}},
+-		{QStringLiteral("DistributeFiles"), {0xE898, ThemeIcons::Green}},
+-		{QStringLiteral("FileCollect"), {0xE896, ThemeIcons::Green}},
+-		{QStringLiteral("Screenshot"), {0xE722, ThemeIcons::Violet}},
+-		{QStringLiteral("PowerOn"), {0xE945, ThemeIcons::Green}},
+-		{QStringLiteral("Reboot"), {0xE72C, ThemeIcons::Orange}},
+-		{QStringLiteral("PowerDown"), {0xE7E8, ThemeIcons::Red}},
+-		{QStringLiteral("UserLogin"), {0xE77B, ThemeIcons::Gray}},
+-		{QStringLiteral("UserLogoff"), {0xE89B, ThemeIcons::Gray}},
++	using Badge = ThemeIcons::Badge;
++	using Picture = ThemeIcons::Picture;
++
++	static const QHash<QString, FeaturePicture> pictures{
++		{QStringLiteral("Monitoring"), {Picture::Thumbnails}},
++		{QStringLiteral("MonitoringMode"), {Picture::Thumbnails}},
++		{QStringLiteral("Demo"), {Picture::Presentation}},
++		{QStringLiteral("ScreenLock"), {Picture::Padlock}},
++		{QStringLiteral("InputDevicesLock"), {Picture::Keyboard, Badge::Blocked}},
++		{QStringLiteral("InternetAccessControl"), {Picture::Globe}},
++		{QStringLiteral("BlockInternet"), {Picture::Globe, Badge::Blocked}},
++		{QStringLiteral("AllowInternet"), {Picture::Globe, Badge::Check}},
++		{QStringLiteral("WebControl"), {Picture::Globe}},
++		{QStringLiteral("ApprovedWebsitesOnly"), {Picture::Globe, Badge::Check}},
++		{QStringLiteral("BlockRestrictedWebsites"), {Picture::Globe, Badge::Cross}},
++		{QStringLiteral("AllWebsites"), {Picture::Globe}},
++		{QStringLiteral("EditWebsiteLists"), {Picture::EditList}},
++		{QStringLiteral("StudentRegister"), {Picture::People}},
++		{QStringLiteral("RequestStudentNames"), {Picture::Person, Badge::Play}},
++		{QStringLiteral("CloseStudentRegister"), {Picture::Person, Badge::Stop}},
++		{QStringLiteral("SignOutStudents"), {Picture::Person, Badge::ArrowRight}},
++		{QStringLiteral("SaveAttendance"), {Picture::Clipboard}},
++		{QStringLiteral("CameraControl"), {Picture::Webcam}},
++		{QStringLiteral("BlockCamera"), {Picture::Webcam, Badge::Blocked}},
++		{QStringLiteral("AllowCamera"), {Picture::Webcam, Badge::Check}},
++		{QStringLiteral("PrintingControl"), {Picture::Printer}},
++		{QStringLiteral("BlockPrinting"), {Picture::Printer, Badge::Blocked}},
++		{QStringLiteral("AllowPrinting"), {Picture::Printer, Badge::Check}},
++		{QStringLiteral("SoundControl"), {Picture::Speaker}},
++		{QStringLiteral("MuteSound"), {Picture::Speaker, Badge::Cross}},
++		{QStringLiteral("AllowSound"), {Picture::Speaker, Badge::Check}},
++		{QStringLiteral("HelpSound"), {Picture::Speaker}},
++		{QStringLiteral("RemoteView"), {Picture::MonitorEye}},
++		{QStringLiteral("RemoteControl"), {Picture::MonitorPointer}},
++		{QStringLiteral("ClassChat"), {Picture::Callout}},
++		{QStringLiteral("StudentChat"), {Picture::Callout, Badge::Check}},
++		{QStringLiteral("TextMessage"), {Picture::Envelope}},
++		{QStringLiteral("ExamMode"), {Picture::Exam}},
++		{QStringLiteral("StartExam"), {Picture::Exam, Badge::Play}},
++		{QStringLiteral("EndExam"), {Picture::Exam, Badge::Stop}},
++		{QStringLiteral("StartApp"), {Picture::Apps, Badge::Play}},
++		{QStringLiteral("OpenWebsite"), {Picture::Globe, Badge::Play}},
++		{QStringLiteral("DistributeFiles"), {Picture::FolderFiles, Badge::ArrowOut}},
++		{QStringLiteral("FileCollect"), {Picture::FolderFiles, Badge::ArrowIn}},
++		{QStringLiteral("HandIn"), {Picture::PaperPlane}},
++		{QStringLiteral("OpenHandInFolder"), {Picture::Folder}},
++		{QStringLiteral("HelpRequest"), {Picture::LifeRing}},
++		{QStringLiteral("FinishHelpRequest"), {Picture::LifeRing, Badge::Check}},
++		{QStringLiteral("ClearHelpRequests"), {Picture::LifeRing, Badge::Cross}},
++		{QStringLiteral("Screenshot"), {Picture::Camera}},
++		{QStringLiteral("PowerOn"), {Picture::PowerOn}},
++		{QStringLiteral("Reboot"), {Picture::Restart}},
++		{QStringLiteral("PowerDown"), {Picture::PowerOff}},
++		{QStringLiteral("UpdateComputers"), {Picture::Monitor, Badge::ArrowIn}},
++		{QStringLiteral("UserLogin"), {Picture::Person, Badge::Check}},
++		{QStringLiteral("UserLogoff"), {Picture::Person, Badge::Cross}},
+ 	};
+-	return icons;
++	return pictures;
+ }
+@@ -155,8 +170,30 @@ QIcon ThemeIcons::icon(char16_t glyph, Color color, bool crossedOut)
+ 
++QIcon ThemeIcons::picture(Picture picture, Badge badge)
++{
++	QIcon icon;
++	for (const auto size : {16, 20, 24, 32, 48, 64, 96})
++	{
++		QPixmap pixmap(size, size);
++		pixmap.fill(Qt::transparent);
++
++		QPainter painter(&pixmap);
++		painter.setRenderHint(QPainter::Antialiasing);
++		painter.scale(size / 32.0, size / 32.0);
++		ThemePictures::draw(painter, picture);
++		ThemePictures::drawBadge(painter, badge);
++		painter.end();
++
++		icon.addPixmap(pixmap);
++	}
++
++	return icon;
++}
++
++
++
+ QIcon ThemeIcons::featureIcon(const Feature& feature)
+ {
+-	const auto it = featureIcons().constFind(feature.name());
+-	if (it != featureIcons().constEnd() && isAvailable())
++	if (const auto it = featurePictures().constFind(feature.name()); it != featurePictures().constEnd())
+ 	{
+-		return icon(it->glyph, it->color, it->crossedOut);
++		return picture(it->picture, it->badge);
+ 	}
+diff --git a/core/src/Toast.h b/core/src/Toast.h
+--- a/core/src/Toast.h
++++ b/core/src/Toast.h
+@@ -31,2 +31,4 @@
+ 
++#include "VeyonCore.h"
++
+ class QGraphicsOpacityEffect;
+@@ -34,3 +36,3 @@ class QLabel;
+ 
+-class Toast : public QDialog
++class VEYON_CORE_EXPORT Toast : public QDialog
+ {
