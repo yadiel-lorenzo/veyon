@@ -17,8 +17,9 @@ public class W {
  delegate bool P(IntPtr h,IntPtr l);
  // windows which receive the clicks on the icons next to the clock
  public static System.Collections.Generic.List<IntPtr> TrayWindows(){ var r=new System.Collections.Generic.List<IntPtr>(); EnumWindows((h,l)=>{ var s=new System.Text.StringBuilder(256); GetClassName(h,s,256); uint p; GetWindowThreadProcessId(h,out p); string n=""; try{n=System.Diagnostics.Process.GetProcessById((int)p).ProcessName;}catch{} if(s.ToString().Contains("TrayIcon")&&n.StartsWith("veyon-worker")) r.Add(h); return true;},IntPtr.Zero); return r; }
+ [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
  public static bool Alive(IntPtr h){ UIntPtr r; return SendMessageTimeout(h,0,UIntPtr.Zero,IntPtr.Zero,2,500,out r)!=IntPtr.Zero; }
- public static void Click(int x,int y){ SetCursorPos(x,y); System.Threading.Thread.Sleep(150); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
+ public static void Click(int x,int y){ SetCursorPos(x-9,y-3); System.Threading.Thread.Sleep(120); SetCursorPos(x,y); System.Threading.Thread.Sleep(150); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
 '@
 # results are also shown on the page of the run
@@ -33,7 +34,7 @@ function Shot($name) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
     $bmp.Save("$pwd\results\$name.png")
-    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.5)), ([int]($b.Height * 0.5))
+    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.4)), ([int]($b.Height * 0.4))
     $ms = New-Object System.IO.MemoryStream
     $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
     Write-Host "[SHOT:$name]$([Convert]::ToBase64String($ms.ToArray()))"
@@ -77,7 +78,7 @@ $AE = [System.Windows.Automation.AutomationElement]
 # visible element with the given name in any Veyon process
 function Find($name) {
   $all = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
-  $ids = @(Get-Process veyon-* | ForEach-Object Id)
+  $ids = if ($script:onlyMaster) { @($m.Id) } else { @(Get-Process veyon-* | ForEach-Object Id) }
   foreach ($w in $all) {
     if ($ids -notcontains $w.Current.ProcessId) { continue }
     if ($w.Current.Name -eq $name) { return $w }
@@ -119,9 +120,12 @@ function Frozen($seconds) {
 }
 function Ribbon($tab, $button, $wait = 6) {
   Front
-  if (!(ClickOn $tab)) { return }
-  Start-Sleep 1
-  if (ClickOn $button) { Say "     $tab > $button $(Frozen $wait)" }
+  $script:onlyMaster = $true
+  if (ClickOn $tab) {
+    Start-Sleep 1
+    if (ClickOn $button) { Say "     $tab > $button $(Frozen $wait)" }
+  }
+  $script:onlyMaster = $false
 }
 function Rule { netsh advfirewall firewall show rule name="Veyon Internet Access Control" | Out-Null; $LASTEXITCODE -eq 0 }
 function WaitFor($seconds, $condition) { $sw = [System.Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $seconds) { if (& $condition) { return $true }; Start-Sleep 1 }; $false }
@@ -222,10 +226,12 @@ Shot 'share-closed'
 Publish '6 Lock and share'
 
 # closing Veyon Master lifts the restrictions
+Ribbon 'Manage' 'Monitoring' 4
 Ribbon 'Restrict' 'Block Internet' 8
 $before = Rule
 if (!$m.HasExited) { $m.CloseMainWindow() | Out-Null }
 Start-Sleep 3
+if (!$m.HasExited) { Say "windows: $(Names)" }
 Shot 'closed'
 Check 'closing Veyon allows the Internet again' ($before -and (WaitFor 40 { !(Rule) })) "blocked before: $before, closed: $($m.HasExited)"
 
@@ -245,18 +251,11 @@ Get-Process veyon-master -ErrorAction SilentlyContinue | Stop-Process -Force
 & $cli networkobjects add location 'Room 237' | Out-Null
 & $cli service restart | Out-Null
 Start-Sleep 6
-$numbers = @((Get-Process -Id $PID).SessionId) + (21..25)
-foreach ($n in 21..25) { $env:VEYON_SESSION_ID = "$n"; Start-Process "$dir\veyon-server.exe"; Start-Sleep 1 }
+$numbers = 21..26
+foreach ($n in $numbers) { $env:VEYON_SESSION_ID = "$n"; Start-Process "$dir\veyon-server.exe"; Start-Sleep 1 }
 Remove-Item Env:VEYON_SESSION_ID
 $i = 0
 foreach ($n in $numbers) { $i++; & $cli networkobjects add computer "PC-$i" "student-pc:$(11100 + $n)" '' 'Room 237' | Out-Null }
-$dump = & $cli networkobjects dump
-$group = foreach ($k in 2..4) { ($dump | Where-Object { $_ -match "PC-$k\b" } | Select-Object -First 1) -match '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | Out-Null; "{$($Matches[0])}" }
-$file = "$env:APPDATA\Veyon\Config\VeyonMaster.json"
-$json = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
-if (!$json.UI) { $json | Add-Member UI ([pscustomobject]@{}) -Force }
-$json.UI | Add-Member ComputerGroups (ConvertTo-Json -Compress -Depth 5 @(@{name = 'Exam A'; computers = @($group)})) -Force
-$json | ConvertTo-Json -Depth 20 | Set-Content $file
 $m = Start-Process "$dir\veyon-master.exe" -PassThru
 Start-Sleep 20
 $m.Refresh(); $h = $m.MainWindowHandle
@@ -267,6 +266,12 @@ function Servers { Get-NetTCPConnection -State Listen -ErrorAction SilentlyConti
 $ports = @($numbers | ForEach-Object { 11100 + $_ })
 $connected = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $ports -contains $_.LocalPort } | Select-Object -ExpandProperty LocalPort -Unique)
 Check 'six computers connected' ($connected.Count -eq 6) "$($connected -join ',') servers: $((Servers).LocalPort -join ',')"
+[W]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+foreach ($k in 2..4) { ClickOn "$env:USERNAME - PC-$k" | Out-Null; Start-Sleep 1 }
+[W]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+Shot 'six-selected'
+if (ClickOn 'Everyone') { Start-Sleep 1; ClickOn 'New group from selected computers...' | Out-Null; Start-Sleep 2; Keys '^a'; Keys 'Exam A{ENTER}'; Start-Sleep 2; Shot 'six-dialog'; Keys '{ENTER}'; Start-Sleep 2 }
+Front
 if (ClickOn 'Everyone') { Start-Sleep 1; Shot 'six-groups'; ClickOn 'Exam A (3)' | Out-Null; Start-Sleep 2; Shot 'six-group' }
 Ribbon 'Manage' 'Lock' 10
 $servers = @{}; Servers | ForEach-Object { $servers[[int]$_.OwningProcess] = $_.LocalPort }
@@ -278,6 +283,7 @@ Start-Sleep 5
 Shot 'six-unlocked'
 $left = @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match 'ccb535a2').Count
 Check 'all unlocked' ($left -eq 0) "$left"
+netsh advfirewall firewall delete rule name="Veyon Internet Access Control" | Out-Null
 
 Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
 Get-ChildItem "$env:TEMP\Veyon*.log", "$env:SystemRoot\Temp\Veyon*.log", "$env:SystemRoot\SystemTemp\Veyon*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ results; $n = $_.Name; Get-Content $_ | Where-Object { $_ -match 'WARN|CRIT|ERR' } | Select-Object -Last 25 | ForEach-Object { Write-Host "[LOG:$n] $_" } }
