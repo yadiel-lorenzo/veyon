@@ -1,0 +1,110 @@
+diff --git a/plugins/studentregister/RegisterDialog.cpp b/plugins/studentregister/RegisterDialog.cpp
+--- a/plugins/studentregister/RegisterDialog.cpp
++++ b/plugins/studentregister/RegisterDialog.cpp
+@@ -14,5 +14,6 @@ static constexpr int MinimumNameLength = 2;
+ 
+-RegisterDialog::RegisterDialog() :
++RegisterDialog::RegisterDialog(bool optional) :
+ 	QDialog(nullptr, Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint | Qt::WindowStaysOnTopHint),
+-	m_name(new QLineEdit(this))
++	m_name(new QLineEdit(this)),
++	m_optional(optional)
+ {
+@@ -40,3 +41,14 @@ RegisterDialog::RegisterDialog() :
+ 	layout->addWidget(m_name);
+-	layout->addWidget(button, 0, Qt::AlignRight);
++
++	auto buttonLayout = new QHBoxLayout;
++	buttonLayout->addStretch(1);
++	if (m_optional)
++	{
++		auto skipButton = new QPushButton(tr("Continue without name"), this);
++		skipButton->setAutoDefault(false);
++		connect(skipButton, &QPushButton::clicked, this, &RegisterDialog::reject);
++		buttonLayout->addWidget(skipButton);
++	}
++	buttonLayout->addWidget(button);
++	layout->addLayout(buttonLayout);
+ 
+@@ -59,3 +71,3 @@ void RegisterDialog::closeEvent(QCloseEvent* event)
+ {
+-	if (result() != QDialog::Accepted)
++	if (m_optional == false && result() != QDialog::Accepted)
+ 	{
+@@ -79,3 +91,7 @@ void RegisterDialog::reject()
+ {
+-	// ignore the escape key
++	// ignore the escape key if a name is required
++	if (m_optional)
++	{
++		QDialog::reject();
++	}
+ }
+diff --git a/plugins/studentregister/RegisterDialog.h b/plugins/studentregister/RegisterDialog.h
+--- a/plugins/studentregister/RegisterDialog.h
++++ b/plugins/studentregister/RegisterDialog.h
+@@ -13,3 +13,4 @@ class RegisterDialog : public QDialog
+ public:
+-	RegisterDialog();
++	// students can continue without a name if it's optional
++	explicit RegisterDialog(bool optional = false);
+ 	~RegisterDialog() override = default;
+@@ -26,2 +27,3 @@ private:
+ 	QLineEdit* m_name;
++	const bool m_optional;
+ };
+diff --git a/plugins/studentregister/StudentRegisterFeaturePlugin.cpp b/plugins/studentregister/StudentRegisterFeaturePlugin.cpp
+--- a/plugins/studentregister/StudentRegisterFeaturePlugin.cpp
++++ b/plugins/studentregister/StudentRegisterFeaturePlugin.cpp
+@@ -103,3 +103,2 @@ StudentRegisterFeaturePlugin::StudentRegisterFeaturePlugin(QObject* parent) :
+ 		m_name = StudentName::sanitize(StateStore().value(nameKey()).toString());
+-		m_nameVersion = m_name.isEmpty() ? 0 : 1;
+ 	}
+@@ -220,3 +219,14 @@ bool StudentRegisterFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInt
+ {
+-	if (message.featureUid() != m_registerFeature.uid() || message.command<Command>() != Command::SubmitName)
++	if (message.featureUid() != m_registerFeature.uid())
++	{
++		return false;
++	}
++
++	if (message.command<Command>() == Command::CancelName)
++	{
++		server.featureWorkerManager().stopWorker(m_registerFeature.uid());
++		return true;
++	}
++
++	if (message.command<Command>() != Command::SubmitName)
+ 	{
+@@ -261,3 +271,3 @@ bool StudentRegisterFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& wo
+ 
+-		m_dialog = new RegisterDialog;
++		m_dialog = new RegisterDialog(message.argument(Argument::Optional).toBool());
+ 		m_dialog->setAttribute(Qt::WA_DeleteOnClose);
+@@ -267,2 +277,5 @@ bool StudentRegisterFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& wo
+ 		});
++		connect(m_dialog, &QDialog::rejected, this, [this, &worker]() {
++			worker.sendFeatureMessageReply(FeatureMessage{m_registerFeature.uid(), Command::CancelName});
++		});
+ 		m_dialog->show();
+diff --git a/plugins/studentregister/StudentRegisterFeaturePlugin.h b/plugins/studentregister/StudentRegisterFeaturePlugin.h
+--- a/plugins/studentregister/StudentRegisterFeaturePlugin.h
++++ b/plugins/studentregister/StudentRegisterFeaturePlugin.h
+@@ -18,3 +18,4 @@ public:
+ 	enum class Argument {
+-		Name
++		Name,
++		Optional
+ 	};
+@@ -101,3 +102,5 @@ private:
+ 		NameChanged,
+-		CloseRegister
++		CloseRegister,
++		// the student has closed the window without entering a name
++		CancelName
+ 	};
+@@ -124,3 +127,3 @@ private:
+ 	QString m_name;
+-	int m_nameVersion{0};
++	int m_nameVersion{1};
+ 

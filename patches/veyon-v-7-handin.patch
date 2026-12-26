@@ -1,0 +1,41 @@
+diff --git a/plugins/handin/HandInFeaturePlugin.cpp b/plugins/handin/HandInFeaturePlugin.cpp
+--- a/plugins/handin/HandInFeaturePlugin.cpp
++++ b/plugins/handin/HandInFeaturePlugin.cpp
+@@ -27,2 +27,3 @@
+ static constexpr auto RequestNameCommand = FeatureMessage::Command(0);
++static constexpr auto OptionalNameArgument = 1;
+ 
+@@ -205,5 +206,5 @@ bool HandInFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, con
+ 
+-void HandInFeaturePlugin::showStudentWindow(VeyonServerInterface& server)
++void HandInFeaturePlugin::showStudentWindow(VeyonServerInterface& server, bool askForName)
+ {
+-	if (isStudentRegistered())
++	if (askForName == false || isStudentRegistered())
+ 	{
+@@ -217,3 +218,3 @@ void HandInFeaturePlugin::showStudentWindow(VeyonServerInterface& server)
+ 	m_waitingForRegistration = true;
+-	VeyonCore::featureManager().handleFeatureMessage(server, MessageContext{}, FeatureMessage{registerFeatureUid(), RequestNameCommand});
++	VeyonCore::featureManager().handleFeatureMessage(server, MessageContext{}, FeatureMessage{registerFeatureUid(), RequestNameCommand}.addArgument(OptionalNameArgument, true));
+ }
+@@ -254,3 +255,3 @@ bool HandInFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& s
+ 
+-	// the student has signed in
++	// the student has signed in or does not want to enter a name, then the name of the computer is used
+ 	if (message.featureUid() == registerFeatureUid() && m_waitingForRegistration)
+@@ -260,5 +261,5 @@ bool HandInFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& s
+ 		QTimer::singleShot(0, this, [this, &server]() {
+-			if ((m_enabled || m_sharedFiles.isEmpty() == false) && isStudentRegistered())
++			if (m_enabled || m_sharedFiles.isEmpty() == false)
+ 			{
+-				showStudentWindow(server);
++				showStudentWindow(server, false);
+ 			}
+diff --git a/plugins/handin/HandInFeaturePlugin.h b/plugins/handin/HandInFeaturePlugin.h
+--- a/plugins/handin/HandInFeaturePlugin.h
++++ b/plugins/handin/HandInFeaturePlugin.h
+@@ -159,3 +159,3 @@ private:
+ 	HandInReceiver* receiver();
+-	void showStudentWindow(VeyonServerInterface& server);
++	void showStudentWindow(VeyonServerInterface& server, bool askForName = true);
+ 	static bool isStudentRegistered();

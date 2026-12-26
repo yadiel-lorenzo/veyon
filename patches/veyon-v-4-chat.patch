@@ -1,0 +1,497 @@
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -62,4 +62,5 @@ QIcon createDot(const QColor& color)
+ 
+-ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent) :
++ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterInterface& master, QWidget* parent) :
+ 	QDialog(parent, Qt::Window),
++	m_plugin(plugin),
+ 	m_master(master),
+@@ -70,3 +71,4 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 	m_teacherName(new QLineEdit(this)),
+-	m_groupChat(new QCheckBox(tr("Students can see each other's class messages"), this))
++	m_groupChat(new QCheckBox(tr("Students can see each other's class messages"), this)),
++	m_studentsCanWrite(new QCheckBox(tr("Students can write to me"), this))
+ {
+@@ -112,3 +114,5 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 	auto optionsLayout = new QHBoxLayout;
+-	optionsLayout->addWidget(m_groupChat, 1);
++	optionsLayout->addWidget(m_studentsCanWrite);
++	optionsLayout->addWidget(m_groupChat);
++	optionsLayout->addStretch(1);
+ 	optionsLayout->addWidget(saveButton);
+@@ -131,2 +135,4 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 	connect(endButton, &QPushButton::clicked, this, &ChatMasterWindow::endChat);
++	updateStudentsCanWrite();
++	connect(m_studentsCanWrite, &QCheckBox::toggled, this, [this](bool enabled) { m_plugin.setStudentsCanWrite(m_master, enabled); });
+ 	connect(m_groupChat, &QCheckBox::toggled, this, &ChatMasterWindow::setGroupChat);
+@@ -145,2 +151,18 @@ ChatMasterWindow::ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent
+ 
++void ChatMasterWindow::setClass(const ComputerControlInterfaceList& participants)
++{
++	m_class.clear();
++	for (const auto& computer : participants)
++	{
++		const auto id = computer->computer().networkObjectUid();
++		m_class.append(id);
++		m_names[id] = displayName(computer);
++		conversation(id);
++	}
++	updateItem(conversation({}));
++	updateConnectionStates();
++}
++
++
++
+ void ChatMasterWindow::open(const ComputerControlInterfaceList& participants)
+@@ -156,10 +178,3 @@ void ChatMasterWindow::open(const ComputerControlInterfaceList& participants)
+ 	{
+-		m_class.clear();
+-		for (const auto& computer : participants)
+-		{
+-			const auto id = computer->computer().networkObjectUid();
+-			m_class.append(id);
+-			m_names[id] = displayName(computer);
+-			conversation(id);
+-		}
++		setClass(participants);
+ 		m_conversations->setCurrentItem(conversation({}));
+@@ -216,7 +231,45 @@ void ChatMasterWindow::receive(const ComputerControlInterface::Pointer& sender,
+ 
+-	if (isVisible() == false)
++	showWithoutActivating(message.argument(Argument::Channel).toInt() == int(Channel::Class) ? ConversationId{} : id);
++}
++
++
++
++void ChatMasterWindow::showStudent(const ComputerControlInterface::Pointer& student)
++{
++	if (student.isNull())
++	{
++		return;
++	}
++
++	const auto id = student->computer().networkObjectUid();
++	m_names[id] = displayName(student);
++	updateItem(conversation(id));
++	showWithoutActivating(id);
++}
++
++
++
++void ChatMasterWindow::updateStudentsCanWrite()
++{
++	m_studentsCanWrite->setChecked(ClassChatFeaturePlugin::studentsCanWrite(m_master));
++}
++
++
++
++// does not interrupt the teacher while writing
++void ChatMasterWindow::showWithoutActivating(ConversationId id)
++{
++	if (isVisible() == false || (m_input->text().isEmpty() && isActiveWindow() == false))
++	{
++		m_conversations->setCurrentItem(conversation(id));
++	}
++
++	updateConnectionStates();
++
++	if (isVisible() == false || isMinimized())
+ 	{
+ 		setAttribute(Qt::WA_ShowWithoutActivating);
+-		show();
++		showNormal();
+ 		setAttribute(Qt::WA_ShowWithoutActivating, false);
++		raise();
+ 	}
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -10,2 +10,3 @@
+ 
++class ClassChatFeaturePlugin;
+ class FeatureMessage;
+@@ -23,6 +24,10 @@ class ChatMasterWindow : public QDialog
+ public:
+-	ChatMasterWindow(VeyonMasterInterface& master, QWidget* parent);
++	ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterInterface& master, QWidget* parent);
+ 	~ChatMasterWindow() override = default;
+ 
++	void setClass(const ComputerControlInterfaceList& participants);
+ 	void open(const ComputerControlInterfaceList& participants);
++	// called if a student has opened the chat
++	void showStudent(const ComputerControlInterface::Pointer& student);
++	void updateStudentsCanWrite();
+ 	void receive(const ComputerControlInterface::Pointer& sender, const FeatureMessage& message);
+@@ -47,2 +52,3 @@ private:
+ 	void append(ConversationId id, const QString& sender, const QString& text);
++	void showWithoutActivating(ConversationId id);
+ 	void showConversation();
+@@ -56,2 +62,3 @@ private:
+ 
++	ClassChatFeaturePlugin& m_plugin;
+ 	VeyonMasterInterface& m_master;
+@@ -69,2 +76,3 @@ private:
+ 	QCheckBox* m_groupChat;
++	QCheckBox* m_studentsCanWrite;
+ 	QTimer m_joinTimer;
+diff --git a/plugins/classchat/ChatStudentWindow.cpp b/plugins/classchat/ChatStudentWindow.cpp
+--- a/plugins/classchat/ChatStudentWindow.cpp
++++ b/plugins/classchat/ChatStudentWindow.cpp
+@@ -9,2 +9,3 @@
+ #include <QTabWidget>
++#include <QTextDocument>
+ #include <QTime>
+@@ -65,2 +66,23 @@ void ChatStudentWindow::receive(const FeatureMessage& message)
+ {
++	// the student has started the chat
++	if (message.command<Command>() == Command::ShowWindow)
++	{
++		if (m_classHistory->document()->isEmpty() && m_input->text().isEmpty())
++		{
++			m_tabs->setCurrentWidget(m_privateHistory);
++		}
++		showNormal();
++		VeyonCore::platform().coreFunctions().raiseWindow(this, false);
++		m_input->setFocus();
++		return;
++	}
++
++	if (message.command<Command>() == Command::SetStudentsCanWrite)
++	{
++		m_canWrite = message.argument(Argument::StudentsCanWrite).toBool();
++		updateInput();
++		updateHint();
++		return;
++	}
++
+ 	if (message.hasArgument(Argument::GroupChat))
+@@ -117,3 +139,3 @@ void ChatStudentWindow::send()
+ 	const auto text = ClassChatFeaturePlugin::sanitize(m_input->text());
+-	if (text.isEmpty() || m_sendButton->isEnabled() == false)
++	if (text.isEmpty() || m_canWrite == false || m_sendButton->isEnabled() == false)
+ 	{
+@@ -134,3 +156,3 @@ void ChatStudentWindow::send()
+ 		m_sendButton->setEnabled(false);
+-		QTimer::singleShot(SendInterval, m_sendButton, [this]() { m_sendButton->setEnabled(true); });
++		QTimer::singleShot(SendInterval, this, &ChatStudentWindow::updateInput);
+ 	}
+@@ -147,4 +169,18 @@ void ChatStudentWindow::append(QPlainTextEdit* history, const QString& sender, c
+ 
++void ChatStudentWindow::updateInput()
++{
++	m_input->setEnabled(m_canWrite);
++	m_sendButton->setEnabled(m_canWrite);
++}
++
++
++
+ void ChatStudentWindow::updateHint()
+ {
++	if (m_canWrite == false)
++	{
++		m_hint->setText(tr("Your teacher has turned off the chat. You can only read messages."));
++		return;
++	}
++
+ 	const auto everyone = m_tabs->currentWidget() == m_classHistory && m_groupChat;
+diff --git a/plugins/classchat/ChatStudentWindow.h b/plugins/classchat/ChatStudentWindow.h
+--- a/plugins/classchat/ChatStudentWindow.h
++++ b/plugins/classchat/ChatStudentWindow.h
+@@ -30,2 +30,3 @@ private:
+ 	void updateHint();
++	void updateInput();
+ 
+@@ -35,2 +36,3 @@ private:
+ 	bool m_groupChat{false};
++	bool m_canWrite{true};
+ 
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.cpp b/plugins/classchat/ClassChatFeaturePlugin.cpp
+--- a/plugins/classchat/ClassChatFeaturePlugin.cpp
++++ b/plugins/classchat/ClassChatFeaturePlugin.cpp
+@@ -2,2 +2,3 @@
+ 
++#include "BuiltinFeatures.h"
+ #include "ChatMasterWindow.h"
+@@ -5,3 +6,5 @@
+ #include "ClassChatFeaturePlugin.h"
++#include "Configuration/Object.h"
+ #include "FeatureWorkerManager.h"
++#include "SystemTrayIcon.h"
+ #include "VeyonMasterInterface.h"
+@@ -19,3 +22,8 @@ ClassChatFeaturePlugin::ClassChatFeaturePlugin(QObject* parent) :
+ 				  QStringLiteral(":/textmessage/dialog-information.png")),
+-	m_features({m_chatFeature})
++	m_studentChatFeature(QStringLiteral("StudentChat"),
++						 Feature::Flag::Action | Feature::Flag::Master,
++						 Feature::Uid("a94e0c6b-52d7-4f18-8b3a-c17f6e2d9085"), Feature::Uid(),
++						 tr("Student chat"), {},
++						 tr("Let students write to you in the chat. Click to turn it on or off.")),
++	m_features({m_chatFeature, m_studentChatFeature})
+ {
+@@ -76,10 +84,11 @@ bool ClassChatFeaturePlugin::startFeature(VeyonMasterInterface& master, const Fe
+ {
+-	if (feature.uid() != m_chatFeature.uid())
++	if (feature.uid() == m_studentChatFeature.uid())
+ 	{
+-		return false;
++		setStudentsCanWrite(master, studentsCanWrite(master) == false);
++		return true;
+ 	}
+ 
+-	if (m_masterWindow == nullptr)
++	if (feature.uid() != m_chatFeature.uid())
+ 	{
+-		m_masterWindow = new ChatMasterWindow(master, master.mainWindow());
++		return false;
+ 	}
+@@ -89,3 +98,3 @@ bool ClassChatFeaturePlugin::startFeature(VeyonMasterInterface& master, const Fe
+ 
+-	m_masterWindow->open(participants);
++	masterWindow(master)->open(participants);
+ 
+@@ -99,13 +108,41 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(ComputerControlInterface::Poin
+ {
+-	if (message.featureUid() == m_chatFeature.uid() &&
+-		message.command<Command>() == Command::StudentMessage)
++	if (message.featureUid() != m_chatFeature.uid())
+ 	{
+-		if (m_masterWindow)
++		return false;
++	}
++
++	// only Veyon Master takes part in the chat, and only with its main connections
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master == nullptr || master->allComputerControlInterfaces().contains(computerControlInterface) == false)
++	{
++		return true;
++	}
++
++	switch (message.command<Command>())
++	{
++	case Command::Hello:
++		// receive messages of students who start the chat
++		computerControlInterface->sendFeatureMessage(FeatureMessage{m_chatFeature.uid(), Command::Join}
++														 .addArgument(Argument::StudentsCanWrite, studentsCanWrite(*master)));
++		break;
++
++	case Command::StudentOpenedChat:
++		if (studentsCanWrite(*master))
+ 		{
+-			m_masterWindow->receive(computerControlInterface, message);
++			masterWindow(*master)->showStudent(computerControlInterface);
+ 		}
+-		return true;
++		break;
++
++	case Command::StudentMessage:
++		if (studentsCanWrite(*master))
++		{
++			masterWindow(*master)->receive(computerControlInterface, message);
++		}
++		break;
++
++	default:
++		break;
+ 	}
+ 
+-	return false;
++	return true;
+ }
+@@ -128,2 +165,23 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 		addContext(messageContext);
++		if (message.hasArgument(Argument::StudentsCanWrite) &&
++			message.argument(Argument::StudentsCanWrite).toBool() != m_studentsCanWrite)
++		{
++			m_studentsCanWrite = message.argument(Argument::StudentsCanWrite).toBool();
++			VeyonCore::builtinFeatures().systemTrayIcon().setChatEnabled(m_studentsCanWrite, workerManager);
++			if (workerManager.isWorkerRunning(m_chatFeature.uid()))
++			{
++				workerManager.sendMessageToUnmanagedSessionWorker(
++					FeatureMessage{m_chatFeature.uid(), Command::SetStudentsCanWrite}.addArgument(Argument::StudentsCanWrite, m_studentsCanWrite));
++			}
++		}
++		if (m_studentsCanWrite == false)
++		{
++			m_pendingMessages.clear();
++			m_openedByStudent = false;
++		}
++		if (m_openedByStudent)
++		{
++			m_openedByStudent = false;
++			server.sendFeatureMessageReply(messageContext, FeatureMessage{m_chatFeature.uid(), Command::StudentOpenedChat});
++		}
+ 		for (const auto& pendingMessage : std::as_const(m_pendingMessages))
+@@ -138,2 +196,7 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 		workerManager.sendMessageToUnmanagedSessionWorker(message);
++		if (m_studentsCanWrite == false)
++		{
++			workerManager.sendMessageToUnmanagedSessionWorker(
++				FeatureMessage{m_chatFeature.uid(), Command::SetStudentsCanWrite}.addArgument(Argument::StudentsCanWrite, false));
++		}
+ 		return true;
+@@ -164,4 +227,27 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++void ClassChatFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext)
++{
++	if (messageContext.ioDevice() && messageContext.ioDevice()->property(helloProperty()).toBool() == false)
++	{
++		messageContext.ioDevice()->setProperty(helloProperty(), true);
++		server.sendFeatureMessageReply(messageContext, FeatureMessage{m_chatFeature.uid(), Command::Hello});
++	}
++}
++
++
++
+ bool ClassChatFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& server, const FeatureMessage& message)
+ {
++	if (message.featureUid() == VeyonCore::builtinFeatures().systemTrayIcon().featureList().constFirst().uid() &&
++		message.command<SystemTrayIcon::Notification>() == SystemTrayIcon::Notification::ChatRequested)
++	{
++		if (m_studentsCanWrite)
++		{
++			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(FeatureMessage{m_chatFeature.uid(), Command::ShowWindow});
++			// tell it later if no teacher is connected
++			m_openedByStudent = sendToMasters(server, FeatureMessage{m_chatFeature.uid(), Command::StudentOpenedChat}) == false;
++		}
++		return true;
++	}
++
+ 	if (message.featureUid() != m_chatFeature.uid() ||
+@@ -172,10 +258,5 @@ bool ClassChatFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface
+ 
+-	auto delivered = false;
+-	for (const auto& context : std::as_const(m_contexts))
++	if (m_studentsCanWrite == false)
+ 	{
+-		// closed connections have ioDevice=nullptr
+-		if (context.ioDevice() && context.ioDevice()->isOpen())
+-		{
+-			delivered |= server.sendFeatureMessageReply(context, message);
+-		}
++		return true;
+ 	}
+@@ -183,3 +264,3 @@ bool ClassChatFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface
+ 	// keep messages until the teacher's computer is connected again
+-	if (delivered == false)
++	if (sendToMasters(server, message) == false)
+ 	{
+@@ -216,2 +297,62 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker,
+ 
++bool ClassChatFeaturePlugin::sendToMasters(VeyonServerInterface& server, const FeatureMessage& message)
++{
++	auto delivered = false;
++	for (const auto& context : std::as_const(m_contexts))
++	{
++		// closed connections have ioDevice=nullptr
++		if (context.ioDevice() && context.ioDevice()->isOpen())
++		{
++			delivered |= server.sendFeatureMessageReply(context, message);
++		}
++	}
++	return delivered;
++}
++
++
++
++ChatMasterWindow* ClassChatFeaturePlugin::masterWindow(VeyonMasterInterface& master)
++{
++	if (m_masterWindow == nullptr)
++	{
++		auto participants = master.filteredComputerControlInterfaces();
++		participants.removeLocalHostInterfaces();
++
++		m_masterWindow = new ChatMasterWindow(*this, master, master.mainWindow());
++		m_masterWindow->setClass(participants);
++	}
++	return m_masterWindow;
++}
++
++
++
++bool ClassChatFeaturePlugin::studentsCanWrite(VeyonMasterInterface& master)
++{
++	return master.userConfigurationObject()->value(QStringLiteral("StudentChat"), QStringLiteral("UI"), true).toBool();
++}
++
++
++
++void ClassChatFeaturePlugin::setStudentsCanWrite(VeyonMasterInterface& master, bool enabled)
++{
++	if (enabled == studentsCanWrite(master))
++	{
++		return;
++	}
++
++	master.userConfigurationObject()->setValue(QStringLiteral("StudentChat"), enabled, QStringLiteral("UI"));
++	master.userConfigurationObject()->flushStore();
++
++	auto computers = master.allComputerControlInterfaces();
++	computers.removeLocalHostInterfaces();
++	sendFeatureMessage(FeatureMessage{m_chatFeature.uid(), Command::Join}.addArgument(Argument::StudentsCanWrite, enabled), computers);
++
++	if (m_masterWindow)
++	{
++		m_masterWindow->updateStudentsCanWrite();
++	}
++}
++
++
++
+ void ClassChatFeaturePlugin::addContext(const MessageContext& messageContext)
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.h b/plugins/classchat/ClassChatFeaturePlugin.h
+--- a/plugins/classchat/ClassChatFeaturePlugin.h
++++ b/plugins/classchat/ClassChatFeaturePlugin.h
+@@ -22,3 +22,4 @@ public:
+ 		Channel,
+-		GroupChat
++		GroupChat,
++		StudentsCanWrite
+ 	};
+@@ -32,3 +33,11 @@ public:
+ 		SetGroupChat,
+-		EndChat
++		EndChat,
++		// server to master when a connection has been established
++		Hello,
++		// server to worker if a student starts the chat
++		ShowWindow,
++		// server to master if a student has opened the chat window
++		StudentOpenedChat,
++		// server to worker
++		SetStudentsCanWrite
+ 	};
+@@ -51,2 +60,6 @@ public:
+ 
++	// the teacher can turn off the chat for students
++	static bool studentsCanWrite(VeyonMasterInterface& master);
++	void setStudentsCanWrite(VeyonMasterInterface& master, bool enabled);
++
+ 	// removes control characters and limits the length; messages are always treated as plain text
+@@ -120,2 +133,4 @@ public:
+ 
++	void sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext) override;
++
+ 	bool handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message) override;
+@@ -123,4 +138,11 @@ public:
+ private:
++	ChatMasterWindow* masterWindow(VeyonMasterInterface& master);
++	bool sendToMasters(VeyonServerInterface& server, const FeatureMessage& message);
+ 	void addContext(const MessageContext& messageContext);
+ 
++	static constexpr const char* helloProperty()
++	{
++		return "classChatHello";
++	}
++
+ 	static constexpr int MaximumPendingMessages = 50;
+@@ -128,2 +150,3 @@ private:
+ 	const Feature m_chatFeature;
++	const Feature m_studentChatFeature;
+ 	const FeatureList m_features;
+@@ -136,2 +159,4 @@ private:
+ 	QList<FeatureMessage> m_pendingMessages;
++	bool m_studentsCanWrite{true};
++	bool m_openedByStudent{false};
+ };
