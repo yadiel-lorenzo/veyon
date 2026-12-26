@@ -1,0 +1,404 @@
+diff --git a/nsis/veyon.nsi.in b/nsis/veyon.nsi.in
+--- a/nsis/veyon.nsi.in
++++ b/nsis/veyon.nsi.in
+@@ -279,2 +279,7 @@ WriteRegStr ${REG_ROOT} "${UNINSTALL_PATH}"  "Publisher" "${COMP_NAME}"
+ WriteRegStr ${REG_ROOT} "${UNINSTALL_PATH}"  "URLInfoAbout" "${WEB_SITE}"
++
++# context menu of Windows Explorer
++WriteRegStr HKLM "Software\Classes\*\shell\VeyonShare" "" "Share with Veyon"
++WriteRegStr HKLM "Software\Classes\*\shell\VeyonShare" "Icon" '"$INSTDIR\veyon-wcli.exe"'
++WriteRegStr HKLM "Software\Classes\*\shell\VeyonShare\command" "" '"$INSTDIR\veyon-wcli.exe" share send "%1"'
+ SectionEnd
+@@ -324,2 +329,3 @@ DeleteRegKey ${REG_ROOT} "${REG_APP_PATH}"
+ DeleteRegKey ${REG_ROOT} "${UNINSTALL_PATH}"
++DeleteRegKey HKLM "Software\Classes\*\shell\VeyonShare"
+ SectionEnd
+diff --git a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+--- a/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
++++ b/plugins/desktopservices/DesktopServicesFeaturePlugin.cpp
+@@ -3,2 +3,3 @@
+ 
++#include <QApplication>
+ #include <QCoreApplication>
+@@ -267,3 +268,4 @@ void DesktopServicesFeaturePlugin::executeStartAppDialog(VeyonMasterInterface& m
+ {
+-	StartAppDialog startAppDialog(master.mainWindow());
++	// show the dialog above the remote control window if it has been opened from there
++	StartAppDialog startAppDialog(QApplication::activeWindow() ? QApplication::activeWindow() : master.mainWindow());
+ 
+@@ -306,3 +308,4 @@ void DesktopServicesFeaturePlugin::executeOpenWebsiteDialog(VeyonMasterInterface
+ {
+-	OpenWebsiteDialog openWebsiteDialog(master.mainWindow());
++	// show the dialog above the remote control window if it has been opened from there
++	OpenWebsiteDialog openWebsiteDialog(QApplication::activeWindow() ? QApplication::activeWindow() : master.mainWindow());
+ 
+diff --git a/plugins/internetaccess/CMakeLists.txt b/plugins/internetaccess/CMakeLists.txt
+--- a/plugins/internetaccess/CMakeLists.txt
++++ b/plugins/internetaccess/CMakeLists.txt
+@@ -9,2 +9,4 @@ build_veyon_plugin(internetaccess
+ 	InternetAccessFeaturePlugin.h
++	SoundControl.cpp
++	SoundControl.h
+ 	BlockedPage.cpp
+@@ -14,3 +16,3 @@ build_veyon_plugin(internetaccess
+ if(VEYON_BUILD_WINDOWS)
+-	target_link_libraries(internetaccess PRIVATE -lsetupapi -lcfgmgr32)
++	target_link_libraries(internetaccess PRIVATE -lsetupapi -lcfgmgr32 -lole32 -luuid)
+ endif()
+diff --git a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+--- a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
++++ b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+@@ -10,2 +10,3 @@
+ #include "PlatformServiceFunctions.h"
++#include "SoundControl.h"
+ #include "VeyonCore.h"
+@@ -37,2 +38,7 @@ QString disabledCamerasKey()
+ 
++QString mutedDevicesKey()
++{
++	return QStringLiteral("MutedDevices");
++}
++
+ QString spoolerStoppedKey()
+@@ -97,2 +103,6 @@ QList<InternetAccessFeaturePlugin::Restriction> InternetAccessFeaturePlugin::cre
+ 						   QStringLiteral(":/core/document-edit.png"));
++	const Feature sound(QStringLiteral("SoundControl"), flags,
++						Feature::Uid("7be4c1f8-03da-4e67-95b2-d8a60f4e2c71"), Feature::Uid(),
++						tr("Sound"), {},
++						tr("Mute the speakers and headphones of the computers."));
+ 
+@@ -113,3 +123,8 @@ QList<InternetAccessFeaturePlugin::Restriction> InternetAccessFeaturePlugin::cre
+ 		 Feature(QStringLiteral("AllowPrinting"), flags, Feature::Uid("625800ac-7f76-4958-bdb1-a1441422b411"),
+-				 printing.uid(), tr("Allow printing"), {}, {}, printing.iconUrl())}
++				 printing.uid(), tr("Allow printing"), {}, {}, printing.iconUrl())},
++		{Type::Sound, QStringLiteral("SoundMutedSince"), sound,
++		 Feature(QStringLiteral("MuteSound"), flags, Feature::Uid("e15a9d36-7c42-4b80-a6fd-2038c5e7b94f"),
++				 sound.uid(), tr("Mute computers"), {}, {}, sound.iconUrl()),
++		 Feature(QStringLiteral("AllowSound"), flags, Feature::Uid("48f2d7b1-e6a9-4035-b81c-9f5d30c6a7e2"),
++				 sound.uid(), tr("Turn sound on"), {}, {}, sound.iconUrl())}
+ 	};
+@@ -229,2 +244,5 @@ void InternetAccessFeaturePlugin::initServer()
+ 
++	connect(&m_soundEnforceTimer, &QTimer::timeout, this, &InternetAccessFeaturePlugin::enforceSound);
++	m_soundEnforceTimer.start(SoundEnforceInterval);
++
+ 	for (const auto& restriction : std::as_const(m_restrictions))
+@@ -256,5 +274,34 @@ void InternetAccessFeaturePlugin::enforce()
+ 		}
+-		else if (restriction.type == Type::Printing && restriction.active)
++		else if (restriction.type == Type::Printing)
+ 		{
+-			blockPrinting();
++			if (restriction.active)
++			{
++				blockPrinting();
++			}
++			else
++			{
++				// try again if the spooler could not be started
++				allowPrinting();
++			}
++		}
++	}
++}
++
++
++
++// handles students who turn on the sound again and headphones which are plugged in later
++void InternetAccessFeaturePlugin::enforceSound()
++{
++	for (const auto& restriction : std::as_const(m_restrictions))
++	{
++		if (restriction.type == Type::Sound)
++		{
++			if (restriction.active)
++			{
++				muteSound();
++			}
++			else
++			{
++				allowSound();
++			}
+ 		}
+@@ -301,2 +348,12 @@ void InternetAccessFeaturePlugin::apply(Restriction& restriction, bool block)
+ 		break;
++	case Type::Sound:
++		if (block)
++		{
++			success = muteSound();
++		}
++		else
++		{
++			allowSound();
++		}
++		break;
+ 	}
+@@ -418,2 +475,48 @@ void InternetAccessFeaturePlugin::allowCamera()
+ 
++bool InternetAccessFeaturePlugin::muteSound()
++{
++	if (SoundControl::isSupported() == false)
++	{
++		return false;
++	}
++
++	const auto newlyMuted = SoundControl::muteDevices();
++	if (newlyMuted.isEmpty() == false)
++	{
++		StateStore store;
++		auto devices = store.value(mutedDevicesKey()).toStringList();
++		devices.append(newlyMuted);
++		devices.removeDuplicates();
++		store.setValue(mutedDevicesKey(), devices);
++	}
++
++	// computers without speakers are fine as well
++	return true;
++}
++
++
++
++// devices which had been muted before stay muted
++void InternetAccessFeaturePlugin::allowSound()
++{
++	StateStore store;
++	const auto devices = store.value(mutedDevicesKey()).toStringList();
++	if (devices.isEmpty())
++	{
++		return;
++	}
++
++	const auto remainingDevices = SoundControl::unmuteDevices(devices);
++	if (remainingDevices.isEmpty())
++	{
++		store.remove(mutedDevicesKey());
++	}
++	else if (remainingDevices != devices)
++	{
++		store.setValue(mutedDevicesKey(), remainingDevices);
++	}
++}
++
++
++
+ bool InternetAccessFeaturePlugin::blockPrinting()
+diff --git a/plugins/internetaccess/InternetAccessFeaturePlugin.h b/plugins/internetaccess/InternetAccessFeaturePlugin.h
+--- a/plugins/internetaccess/InternetAccessFeaturePlugin.h
++++ b/plugins/internetaccess/InternetAccessFeaturePlugin.h
+@@ -9,3 +9,3 @@
+ 
+-// Lets the teacher block Internet access, cameras and printing on selected computers or an entire
++// Lets the teacher block Internet access, cameras, printing and sound on selected computers or an entire
+ // class. The restrictions are independent of each other and of modes such as the screen lock.
+@@ -37,3 +37,3 @@ public:
+ 	{
+-		return tr("Block Internet access, cameras and printing for individual computers or entire classes");
++		return tr("Block Internet access, cameras, printing and sound for individual computers or entire classes");
+ 	}
+@@ -85,3 +85,4 @@ private:
+ 		Camera,
+-		Printing
++		Printing,
++		Sound
+ 	};
+@@ -103,2 +104,3 @@ private:
+ 	void enforce();
++	void enforceSound();
+ 
+@@ -112,4 +114,7 @@ private:
+ 	static void allowPrinting();
++	static bool muteSound();
++	static void allowSound();
+ 
+ 	static constexpr int EnforceInterval = 10000;
++	static constexpr int SoundEnforceInterval = 2000;
+ 	static constexpr qint64 MaximumAgeAfterRestart = 2 * 60 * 60;
+@@ -119,2 +124,3 @@ private:
+ 	QTimer m_enforceTimer;
++	QTimer m_soundEnforceTimer;
+ 	BlockedPage m_blockedPage;
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -3,6 +3,10 @@
+ 
++#include <algorithm>
++
+ #include <QActionGroup>
+ #include <QBitmap>
++#include <QDropEvent>
+ #include <QLayout>
+ #include <QMenu>
++#include <QMimeData>
+ #include <QPaintEvent>
+@@ -13,2 +17,3 @@
+ #include "ComputerControlInterface.h"
++#include "FeatureManager.h"
+ #include "PlatformCoreFunctions.h"
+@@ -17,2 +22,3 @@
+ #include "Screenshot.h"
++#include "ThemeIcons.h"
+ #include "ToolButton.h"
+@@ -33,4 +39,6 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	m_selectScreenButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/preferences-system-windows-effect-desktopgrid.png")), tr("Select screen"))),
+-	m_sendShortcutButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/preferences-desktop-keyboard.png")), tr("Send shortcut"))),
+-	m_screenshotButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/camera-photo.png")), tr("Screenshot"))),
++	m_sendShortcutButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Keyboard), tr("Send shortcut"))),
++	m_launchButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Apps, ThemeIcons::Badge::Play), tr("Launch"))),
++	m_chatButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"))),
++	m_screenshotButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Camera), tr("Screenshot"))),
+ 	m_fullScreenButton(new ToolButton(QPixmap(QStringLiteral(":/core/view-fullscreen.png")), tr("Fullscreen"), tr("Window"))),
+@@ -56,2 +64,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	connect(m_screenshotButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::takeScreenshot);
++	connect(m_chatButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::openChat);
+ 	connect(m_exitButton, &QAbstractButton::clicked, parent, &QWidget::close);
+@@ -81,2 +90,8 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 
++	const auto launchMenu = new QMenu(this);
++	m_launchButton->setMenu(launchMenu);
++	m_launchButton->setPopupMode(QToolButton::InstantPopup);
++	m_launchButton->setObjectName(QStringLiteral("launch"));
++	connect(launchMenu, &QMenu::aboutToShow, this, &RemoteAccessWidgetToolBar::updateLaunchMenu);
++
+ 	auto layout = new QHBoxLayout(this);
+@@ -87,2 +102,4 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	layout->addWidget(m_sendShortcutButton);
++	layout->addWidget(m_launchButton);
++	layout->addWidget(m_chatButton);
+ 	if (m_viewOnlyButton)
+@@ -96,2 +113,4 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 
++	m_chatButton->setVisible(VeyonCore::component() == VeyonCore::Component::Master);
++
+ 	setFixedHeight(m_exitButton->minimumSizeHint().height());
+@@ -139,2 +158,4 @@ void RemoteAccessWidgetToolBar::updateControls(bool viewOnly)
+ 	m_sendShortcutButton->setVisible(viewOnly == false);
++	// the dialogs and saved items belong to Veyon Master
++	m_launchButton->setVisible(viewOnly == false && VeyonCore::component() == VeyonCore::Component::Master);
+ }
+@@ -283,2 +304,40 @@ void RemoteAccessWidgetToolBar::updateScreens()
+ 
++// opens websites and applications on the remote computer, including the ones saved in Veyon Master
++void RemoteAccessWidgetToolBar::updateLaunchMenu()
++{
++	static const auto openWebsiteUid = Feature::Uid("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c");
++	static const auto startAppUid = Feature::Uid("da9ca56a-b2ad-4fff-8f8a-929b2927b442");
++
++	const auto menu = m_launchButton->menu();
++	menu->clear();
++
++	const auto addFeature = [this, menu](const Feature& feature, const QString& text) {
++		menu->addAction(text, this, [this, feature]() {
++			const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++			if (master)
++			{
++				VeyonCore::featureManager().startFeature(*master, feature, {m_parent->computerControlInterface()});
++			}
++		});
++	};
++
++	const auto addSavedItems = [&](Feature::Uid parentUid) {
++		for (const auto& feature : VeyonCore::featureManager().relatedFeatures(parentUid))
++		{
++			if (feature.parentUid() == parentUid && feature.uid() != parentUid)
++			{
++				addFeature(feature, feature.displayName());
++			}
++		}
++	};
++
++	addFeature(VeyonCore::featureManager().feature(openWebsiteUid), tr("Open website..."));
++	addSavedItems(openWebsiteUid);
++	menu->addSeparator();
++	addFeature(VeyonCore::featureManager().feature(startAppUid), tr("Start application..."));
++	addSavedItems(startAppUid);
++}
++
++
++
+ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& computerControlInterface,
+@@ -307,2 +366,3 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ 	setAttribute(Qt::WA_DeleteOnClose, true);
++	setAcceptDrops(VeyonCore::component() == VeyonCore::Component::Master);
+ 
+@@ -506,2 +566,3 @@ void RemoteAccessWidget::setViewOnly(bool viewOnly)
+ {
++	m_viewOnly = viewOnly;
+ 	m_vncView->setViewOnly(viewOnly);
+@@ -520,2 +581,51 @@ void RemoteAccessWidget::takeScreenshot()
+ 
++void RemoteAccessWidget::openChat()
++{
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master)
++	{
++		VeyonCore::featureManager().startFeature(*master, VeyonCore::featureManager().feature(Feature::Uid("868744e0-be3f-45de-a74c-c08f09e1280d")),
++												 {m_computerControlInterface});
++	}
++}
++
++
++
++void RemoteAccessWidget::dragEnterEvent(QDragEnterEvent* event)
++{
++	const auto urls = event->mimeData()->urls();
++	if (m_viewOnly == false &&
++		std::any_of(urls.begin(), urls.end(), [](const QUrl& url) { return url.isLocalFile(); }))
++	{
++		event->setDropAction(Qt::CopyAction);
++		event->accept();
++	}
++}
++
++
++
++// copies files to the desktop of the user
++void RemoteAccessWidget::dropEvent(QDropEvent* event)
++{
++	QStringList files;
++	const auto urls = event->mimeData()->urls();
++	for (const auto& url : urls)
++	{
++		if (url.isLocalFile())
++		{
++			files.append(url.toLocalFile());
++		}
++	}
++
++	event->setDropAction(Qt::CopyAction);
++	event->accept();
++
++	// see file transfer plugin
++	VeyonCore::featureManager().controlFeature(Feature::Uid("4a70bd5a-fab2-4a4b-a92a-a1e81d2b75ed"), FeatureProviderInterface::Operation::Start,
++											   {{QStringLiteral("files"), files}, {QStringLiteral("destinationDirectory"), QStringLiteral("%DESKTOP%")}},
++											   {m_computerControlInterface});
++}
++
++
++
+ void RemoteAccessWidget::updateRemoteAccessTitle()
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -42,2 +42,3 @@ private:
+ 	void updateScreens();
++	void updateLaunchMenu();
+ 
+@@ -49,2 +50,4 @@ private:
+ 	ToolButton* m_sendShortcutButton;
++	ToolButton* m_launchButton;
++	ToolButton* m_chatButton;
+ 	ToolButton* m_screenshotButton;
+@@ -79,4 +82,7 @@ public:
+ 	void takeScreenshot();
++	void openChat();
+ 
+ protected:
++	void dragEnterEvent(QDragEnterEvent* event) override;
++	void dropEvent(QDropEvent* event) override;
+ 	bool eventFilter(QObject* object, QEvent* event) override;
+@@ -101,2 +107,4 @@ private:
+ 	int m_currentScreen{-1};
++	// the view also changes to view-only mode while another window is active
++	bool m_viewOnly{false};
+ 
