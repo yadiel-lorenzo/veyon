@@ -19,16 +19,29 @@ public:
 	FileTransferDialog(FileTransferController* controller, QWidget* parent);
 	~FileTransferDialog() override;
 
+protected:
+	void dragEnterEvent(QDragEnterEvent* event) override;
+	void dropEvent(QDropEvent* event) override;
+
 private:
 	void accept() override;
 	void reject() override;
 	void finish();
 
+	void browse();
+	void addFiles(const QStringList& files);
+	void updateControls();
+	void loadSettings();
+	void saveSettings();
+
 	void updateProgress(int progress);
 	void reportError(const QString& message);
+
+	static constexpr int AutoCloseDelay = 1500;
 
 	Ui::FileTransferDialog* ui;
 
 	FileTransferController* m_controller;
 	FileTransferListModel* m_listModel;
+	bool m_failed{false};
 };
