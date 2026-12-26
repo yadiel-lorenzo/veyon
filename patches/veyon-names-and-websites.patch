@@ -1,0 +1,112 @@
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+index 9b1617b..ae391c2 100644
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -62,2 +62,11 @@ const QHash<QString, FeatureIcon>& featureIcons()
+ 		{QStringLiteral("AllowInternet"), {0xE774, ThemeIcons::Green}},
++		{QStringLiteral("WebControl"), {0xE774, ThemeIcons::Orange}},
++		{QStringLiteral("ApprovedWebsitesOnly"), {0xE73E, ThemeIcons::Orange}},
++		{QStringLiteral("BlockRestrictedWebsites"), {0xE711, ThemeIcons::Orange}},
++		{QStringLiteral("AllWebsites"), {0xE774, ThemeIcons::Green}},
++		{QStringLiteral("EditWebsiteLists"), {0xE70F, ThemeIcons::Gray}},
++		{QStringLiteral("StudentRegister"), {0xE779, ThemeIcons::Blue}},
++		{QStringLiteral("RequestStudentNames"), {0xE77B, ThemeIcons::Blue}},
++		{QStringLiteral("SignOutStudents"), {0xE89B, ThemeIcons::Red}},
++		{QStringLiteral("SaveAttendance"), {0xE74E, ThemeIcons::Gray}},
+ 		{QStringLiteral("CameraControl"), {0xE714, ThemeIcons::Orange}},
+diff --git a/master/src/ComputerControlListModel.cpp b/master/src/ComputerControlListModel.cpp
+index 6b0c611..6ba7758 100644
+--- a/master/src/ComputerControlListModel.cpp
++++ b/master/src/ComputerControlListModel.cpp
+@@ -9,2 +9,3 @@
+ #include "PlatformSessionFunctions.h"
++#include "StudentName.h"
+ #include "UserConfig.h"
+@@ -343,2 +344,5 @@ void ComputerControlListModel::startComputerControlInterface(ComputerControlInte
+ 
++	connect(controlInterface, &ComputerControlInterface::propertyChanged,
++			this, [=, this]() { updateUser(interfaceIndex(controlInterface)); });
++
+ 	connect(controlInterface, &ComputerControlInterface::sessionInfoChanged,
+@@ -468,2 +472,8 @@ QString ComputerControlListModel::computerDisplayRole(const ComputerControlInter
+ {
++	// students who have entered their names in the student register
++	if (const auto studentName = StudentName::get(controlInterface); studentName.isEmpty() == false)
++	{
++		return studentName;
++	}
++
+ 	if (displayRoleContent() != DisplayRoleContent::ComputerName &&
+diff --git a/master/src/FeatureGroupButton.cpp b/master/src/FeatureGroupButton.cpp
+index 300beee..45e2fbd 100644
+--- a/master/src/FeatureGroupButton.cpp
++++ b/master/src/FeatureGroupButton.cpp
+@@ -29,5 +29,5 @@ const QList<FeatureGroupButton::Group>& FeatureGroupButton::groups()
+ 	static const QList<Group> groups{
+-		{tr("Restrict"), tr("Block or allow Internet, camera and printing"),
++		{tr("Restrict"), tr("Block or allow Internet, websites, camera and printing"),
+ 		 icon(0xEA18, ThemeIcons::Orange, QStringLiteral(":/desktopservices/internet-web-browser.png")),
+-		 {QStringLiteral("InternetAccessControl"), QStringLiteral("CameraControl"), QStringLiteral("PrintingControl")}, true},
++		 {QStringLiteral("InternetAccessControl"), QStringLiteral("WebControl"), QStringLiteral("CameraControl"), QStringLiteral("PrintingControl")}, true},
+ 		{tr("Remote"), tr("View or control a computer"),
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+index 8362060..3be4e63 100644
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -17,2 +17,3 @@
+ #include "ClassChatFeaturePlugin.h"
++#include "StudentName.h"
+ #include "VeyonMasterInterface.h"
+@@ -94,3 +95,3 @@ void ChatMasterWindow::open(const ComputerControlInterfaceList& participants)
+ 		const auto id = computer->computer().networkObjectUid();
+-		m_names[id] = displayName(*computer);
++		m_names[id] = displayName(computer);
+ 		m_conversations->setCurrentItem(conversation(id));
+@@ -104,3 +105,3 @@ void ChatMasterWindow::open(const ComputerControlInterfaceList& participants)
+ 			m_class.append(id);
+-			m_names[id] = displayName(*computer);
++			m_names[id] = displayName(computer);
+ 			conversation(id);
+@@ -131,3 +132,3 @@ void ChatMasterWindow::receive(const ComputerControlInterface::Pointer& sender,
+ 	const auto id = sender->computer().networkObjectUid();
+-	const auto name = displayName(*sender);
++	const auto name = displayName(sender);
+ 	m_names[id] = name;
+@@ -367,8 +368,13 @@ void ChatMasterWindow::updateItem(QListWidgetItem* item)
+ 
+-QString ChatMasterWindow::displayName(const ComputerControlInterface& controlInterface)
++QString ChatMasterWindow::displayName(const ComputerControlInterface::Pointer& controlInterface)
+ {
+-	const auto user = controlInterface.userFullName().isEmpty() ? controlInterface.userLoginName() : controlInterface.userFullName();
+-	const auto computer = controlInterface.computer().displayName();
++	const auto computer = controlInterface->computer().displayName();
+ 
+-	return ClassChatFeaturePlugin::sanitize(user.isEmpty() ? computer : QStringLiteral("%1 (%2)").arg(computer, user));
++	auto user = StudentName::get(controlInterface);
++	if (user.isEmpty())
++	{
++		user = controlInterface->userFullName().isEmpty() ? controlInterface->userLoginName() : controlInterface->userFullName();
++	}
++
++	return ClassChatFeaturePlugin::sanitize(user.isEmpty() ? computer : QStringLiteral("%1 (%2)").arg(user, computer));
+ }
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+index 0e97975..921ec72 100644
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -48,3 +48,3 @@ private:
+ 
+-	static QString displayName(const ComputerControlInterface& controlInterface);
++	static QString displayName(const ComputerControlInterface::Pointer& controlInterface);
+ 
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+index d2c9797..9e0a4cf 100644
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -190,2 +190,6 @@ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+ 
++		// empty lists may be read as a list with an empty string
++		blocked.removeAll(QString());
++		allowed.removeAll(QString());
++
+ 		success = writePolicy(browser, policies().at(0), blocked) && success;
