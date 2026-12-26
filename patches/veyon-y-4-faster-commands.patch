@@ -1,0 +1,367 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -14,2 +14,5 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ **Fixed**
++- **Lock, apps, websites and all other commands are carried out faster**, above all on slow computers.
++- The exam does not show the lock screen of Windows anymore on computers which ask for Ctrl+Alt+Del. Microsoft Edge in full screen is used there.
++- When the teacher closes the chat, it is closed on the computers of the students as well.
+ - The picture of the computer stays visible with "Reconnecting" while somebody signs in or out.
+diff --git a/core/src/FeatureWorkerManager.cpp b/core/src/FeatureWorkerManager.cpp
+--- a/core/src/FeatureWorkerManager.cpp
++++ b/core/src/FeatureWorkerManager.cpp
+@@ -12,2 +12,3 @@
+ #include "PlatformCoreFunctions.h"
++#include "PlatformSessionFunctions.h"
+ #include "PlatformUserFunctions.h"
+@@ -42,2 +43,59 @@ FeatureWorkerManager::FeatureWorkerManager(VeyonServerInterface& server, QObject
+ 			this, &FeatureWorkerManager::retryPendingSessionWorkerMessages);
++
++	m_standbyWorkerTimer.setSingleShot(true);
++	m_standbyWorkerTimer.setInterval(StandbyWorkerDelay);
++	connect(&m_standbyWorkerTimer, &QTimer::timeout, this, [this]() {
++		if (VeyonCore::platform().sessionFunctions().currentSessionHasUser() == false)
++		{
++			return;
++		}
++
++		m_lastStandbyWorkerStart.start();
++		if (isWorkerRunning(systemStandbyUid()) == false)
++		{
++			startManagedSystemWorker(systemStandbyUid());
++		}
++		if (isWorkerRunning(sessionStandbyUid()) == false)
++		{
++			startUnmanagedSessionWorker(sessionStandbyUid());
++		}
++	});
++}
++
++
++
++void FeatureWorkerManager::prepareStandbyWorkers()
++{
++	if (m_standbyWorkerTimer.isActive() ||
++		(isWorkerRunning(systemStandbyUid()) && isWorkerRunning(sessionStandbyUid())) ||
++		// do not try it again and again if a worker does not start
++		(m_lastStandbyWorkerStart.isValid() && m_lastStandbyWorkerStart.elapsed() < StandbyWorkerRetryInterval))
++	{
++		return;
++	}
++
++	m_standbyWorkerTimer.start();
++}
++
++
++
++bool FeatureWorkerManager::useStandbyWorker(Feature::Uid standbyUid, Feature::Uid featureUid)
++{
++	QMutexLocker locker(&m_workersMutex);
++
++	const auto it = m_workers.constFind(standbyUid);
++	if (featureUid == standbyUid || it == m_workers.constEnd() || it->authenticated == false || it->socket.isNull() ||
++		it->socket->state() != QTcpSocket::ConnectedState)
++	{
++		return false;
++	}
++
++	vDebug() << "using standby worker for feature" << featureUid;
++	const auto worker = m_workers.take(standbyUid);
++	m_workers[featureUid] = worker;
++
++	// the next one is needed soon
++	m_standbyWorkerTimer.start();
++
++	return true;
+ }
+@@ -69,2 +127,7 @@ bool FeatureWorkerManager::startManagedSystemWorker(Feature::Uid featureUid)
+ 
++	if (useStandbyWorker(systemStandbyUid(), featureUid))
++	{
++		return true;
++	}
++
+ 	Worker worker;
+@@ -123,2 +186,7 @@ bool FeatureWorkerManager::startUnmanagedSessionWorker(Feature::Uid featureUid)
+ 
++	if (useStandbyWorker(sessionStandbyUid(), featureUid))
++	{
++		return true;
++	}
++
+ 	Worker worker{};
+@@ -383,2 +451,7 @@ void FeatureWorkerManager::processConnection(QTcpSocket* socket)
+ 					worker.authenticated = true;
++					const auto startTime = (QDeadlineTimer::current() - worker.startTime);
++					if (startTime > SlowWorkerStartTime)
++					{
++						vWarning() << "starting the worker for" << message.featureUid() << "has taken" << startTime << "ms";
++					}
+ 					authorized = true;
+@@ -465,2 +538,4 @@ void FeatureWorkerManager::sendMessage(const FeatureMessage& message)
+ 	m_workersMutex.unlock();
++
++	sendPendingMessages();
+ }
+diff --git a/core/src/FeatureWorkerManager.h b/core/src/FeatureWorkerManager.h
+--- a/core/src/FeatureWorkerManager.h
++++ b/core/src/FeatureWorkerManager.h
+@@ -5,2 +5,4 @@
+ 
++#include <QDeadlineTimer>
++#include <QElapsedTimer>
+ #include <QPointer>
+@@ -41,3 +43,24 @@ public:
+ 
++	// Starting a program can take several seconds, e.g. because of security software. Two workers are therefore
++	// started in advance as soon as a teacher is connected. They do not belong to a feature until they are needed.
++	void prepareStandbyWorkers();
++
++	static bool isStandbyWorker(Feature::Uid featureUid)
++	{
++		return featureUid == systemStandbyUid() || featureUid == sessionStandbyUid();
++	}
++
+ private:
++	static Feature::Uid systemStandbyUid()
++	{
++		return Feature::Uid("5e0b1c9a-77f4-4c1e-9a52-3d8f6b20c4e1");
++	}
++
++	static Feature::Uid sessionStandbyUid()
++	{
++		return Feature::Uid("b83d2f64-0a1e-4f7b-8c95-e1f4a7d6092c");
++	}
++
++	bool useStandbyWorker(Feature::Uid standbyUid, Feature::Uid featureUid);
++
+ 	void acceptConnection();
+@@ -69,2 +92,3 @@ private:
+ 		bool authenticated = false;
++		QDeadlineTimer startTime = QDeadlineTimer::current();
+ 	};
+@@ -78,2 +102,8 @@ private:
+ 	QTimer m_sessionWorkerRetryTimer;
++
++	static constexpr auto StandbyWorkerDelay = 1500;
++	static constexpr auto StandbyWorkerRetryInterval = 60000;
++	static constexpr auto SlowWorkerStartTime = 1500;
++	QTimer m_standbyWorkerTimer;
++	QElapsedTimer m_lastStandbyWorkerStart;
+ };
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -6,2 +6,3 @@
+ #include <QScreen>
++#include <QTimer>
+ #include <QWindow>
+@@ -36,5 +37,2 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 
+-	VeyonCore::platform().coreFunctions().setSystemUiState(false);
+-	VeyonCore::platform().inputDeviceFunctions().disableInputDevices();
+-
+ 	setWindowTitle({});
+@@ -64,2 +62,9 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 	QCursor::setPos(mapToGlobal(QPoint(0, 0)));
++
++	// show the lock at once, turning off devices can take several seconds
++	repaint();
++	QTimer::singleShot(DisableInputDevicesDelay, this, []() {
++		VeyonCore::platform().coreFunctions().setSystemUiState(false);
++		VeyonCore::platform().inputDeviceFunctions().disableInputDevices();
++	});
+ }
+@@ -70,2 +75,4 @@ LockWidget::~LockWidget()
+ {
++	hide();
++
+ 	VeyonCore::platform().inputDeviceFunctions().enableInputDevices();
+diff --git a/core/src/LockWidget.h b/core/src/LockWidget.h
+--- a/core/src/LockWidget.h
++++ b/core/src/LockWidget.h
+@@ -28,2 +28,4 @@ private:
+ 
++	static constexpr auto DisableInputDevicesDelay = 50;
++
+ 	QPixmap m_background;
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -437,2 +437,22 @@ void ChatMasterWindow::setGroupChat(bool enabled)
+ 
++// the teacher keeps the messages, students do not need the window without the teacher
++void ChatMasterWindow::done(int result)
++{
++	closeChatOfStudents();
++
++	QDialog::done(result);
++}
++
++
++
++void ChatMasterWindow::closeChatOfStudents()
++{
++	for (const auto& controlInterface : controlInterfaces(allComputers()))
++	{
++		controlInterface->sendFeatureMessage(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::EndChat});
++	}
++}
++
++
++
+ void ChatMasterWindow::endChat()
+@@ -445,6 +465,3 @@ void ChatMasterWindow::endChat()
+ 
+-	for (const auto& controlInterface : controlInterfaces(allComputers()))
+-	{
+-		controlInterface->sendFeatureMessage(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::EndChat});
+-	}
++	closeChatOfStudents();
+ 
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -35,2 +35,4 @@ public:
+ 
++	void done(int result) override;
++
+ private:
+@@ -50,2 +52,3 @@ private:
+ 	void endChat();
++	void closeChatOfStudents();
+ 	void save();
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -2,2 +2,3 @@
+ 
++#include <QDate>
+ #include <QDesktopServices>
+@@ -7,2 +8,3 @@
+ #include <QMessageBox>
++#include <QSettings>
+ #include <QThread>
+@@ -64,2 +66,8 @@ void ExamSession::start(const QUrl& url, Browser browser, bool resume)
+ 
++	if (m_browser == TakeATest && isTakeATestRunning() == false && isTakeATestSuitable() == false)
++	{
++		vInfo() << "Take a Test does not work on this computer, using Microsoft Edge instead";
++		m_browser = EdgeKiosk;
++	}
++
+ 	if (m_browser == EdgeKiosk)
+@@ -155,3 +163,10 @@ void ExamSession::watchTakeATest()
+ 
+-	if (m_takeATestAttempts < TakeATestAttempts)
++	// do not lock the computer again and again if the app has only shown the lock screen of Windows
++	const auto locked = isComputerLocked();
++	if (locked)
++	{
++		setTakeATestFailed();
++	}
++
++	if (m_takeATestAttempts < TakeATestAttempts && locked == false)
+ 	{
+@@ -171,2 +186,52 @@ void ExamSession::watchTakeATest()
+ 
++// The app runs on top of the lock screen of Windows. If this one asks for Ctrl+Alt+Del or shows a message which
++// has to be accepted, like on many computers of schools, students only see the lock screen instead of the exam.
++bool ExamSession::isTakeATestSuitable()
++{
++#ifdef Q_OS_WIN
++	const QString policies = QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
++	const QString winlogon = QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon");
++	for (const auto& key : {policies, winlogon})
++	{
++		const QSettings settings(key, QSettings::Registry64Format);
++		if (settings.value(QStringLiteral("DisableCAD"), 1).toInt() == 0 ||
++			settings.value(QStringLiteral("LegalNoticeCaption")).toString().trimmed().isEmpty() == false ||
++			settings.value(QStringLiteral("LegalNoticeText")).toString().trimmed().isEmpty() == false)
++		{
++			return false;
++		}
++	}
++#endif
++
++	const QSettings settings(QSettings::UserScope, QStringLiteral("Veyon Solutions"), QStringLiteral("Veyon Exam"));
++	const auto failed = settings.value(QStringLiteral("TakeATestFailed")).toDate();
++	return failed.isValid() == false || failed.daysTo(QDate::currentDate()) > TakeATestRetryDays;
++}
++
++
++
++void ExamSession::setTakeATestFailed()
++{
++	QSettings settings(QSettings::UserScope, QStringLiteral("Veyon Solutions"), QStringLiteral("Veyon Exam"));
++	settings.setValue(QStringLiteral("TakeATestFailed"), QDate::currentDate());
++}
++
++
++
++bool ExamSession::isComputerLocked()
++{
++#ifdef Q_OS_WIN
++	// the desktop of the lock screen cannot be opened by programs of the user
++	const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_SWITCHDESKTOP);
++	if (desktop == nullptr)
++	{
++		return true;
++	}
++	CloseDesktop(desktop);
++#endif
++	return false;
++}
++
++
++
+ bool ExamSession::isTakeATestRunning()
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -41,2 +41,5 @@ private:
+ 	static bool isTakeATestRunning();
++	static bool isTakeATestSuitable();
++	static bool isComputerLocked();
++	static void setTakeATestFailed();
+ 	static void deleteTakeATestData();
+@@ -50,2 +53,4 @@ private:
+ 	static constexpr int TakeATestAttempts = 3;
++	// days until the app is tried again on a computer on which it did not work
++	static constexpr int TakeATestRetryDays = 30;
+ 	static constexpr int DeleteAttempts = 10;
+diff --git a/plugins/exam/StartExamDialog.cpp b/plugins/exam/StartExamDialog.cpp
+--- a/plugins/exam/StartExamDialog.cpp
++++ b/plugins/exam/StartExamDialog.cpp
+@@ -38,3 +38,3 @@ StartExamDialog::StartExamDialog(QWidget* parent) :
+ 
+-	auto hint = new QLabel(tr("The exam opens on the computers right away. Students need to be logged on."), this);
++	auto hint = new QLabel(tr("The exam opens on the computers right away. Students need to be logged on. Computers which ask for Ctrl+Alt+Del or show a message before signing in use Microsoft Edge, as Take a Test does not work there."), this);
+ 	hint->setWordWrap(true);
+diff --git a/server/src/ComputerControlServer.cpp b/server/src/ComputerControlServer.cpp
+--- a/server/src/ComputerControlServer.cpp
++++ b/server/src/ComputerControlServer.cpp
+@@ -285,2 +285,4 @@ void ComputerControlServer::sendAsyncFeatureMessages(VncProxyConnection* connect
+ {
++	m_featureWorkerManager.prepareStandbyWorkers();
++
+ 	VeyonCore::featureManager().sendAsyncFeatureMessages(*this, MessageContext{connection->proxyClientSocket()});
+diff --git a/worker/src/VeyonWorker.cpp b/worker/src/VeyonWorker.cpp
+--- a/worker/src/VeyonWorker.cpp
++++ b/worker/src/VeyonWorker.cpp
+@@ -6,2 +6,3 @@
+ #include "FeatureManager.h"
++#include "FeatureWorkerManager.h"
+ #include "FeatureWorkerManagerConnection.h"
+@@ -29,3 +30,5 @@ VeyonWorker::VeyonWorker(QUuid featureUid, QObject* parent) :
+ 
+-	if (workerFeature == nullptr)
++	const auto standby = FeatureWorkerManager::isStandbyWorker(featureUid);
++
++	if (workerFeature == nullptr && standby == false)
+ 	{
+@@ -55,3 +58,3 @@ VeyonWorker::VeyonWorker(QUuid featureUid, QObject* parent) :
+ 
+-	vInfo() << "Running worker for feature" << workerFeature->name();
++	vInfo() << "Running worker for feature" << (standby ? QStringLiteral("(standby)") : workerFeature->name());
+ }
