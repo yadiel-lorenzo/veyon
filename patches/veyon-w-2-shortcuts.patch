@@ -1,0 +1,172 @@
+diff --git a/plugins/internetaccess/BlockedPage.cpp b/plugins/internetaccess/BlockedPage.cpp
+--- a/plugins/internetaccess/BlockedPage.cpp
++++ b/plugins/internetaccess/BlockedPage.cpp
+@@ -7,3 +7,2 @@
+ #include <QFile>
+-#include <QSettings>
+ 
+@@ -71,16 +70,2 @@ QList<BrowserWindow> browserWindows()
+ }
+-
+-QString installedBrowser()
+-{
+-	for (const auto& name : {QStringLiteral("msedge.exe"), QStringLiteral("chrome.exe"), QStringLiteral("firefox.exe")})
+-	{
+-		const auto program = QSettings(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") + name,
+-									   QSettings::NativeFormat).value(QStringLiteral(".")).toString().remove(QLatin1Char('"'));
+-		if (program.isEmpty() == false && QFile::exists(program))
+-		{
+-			return QDir::toNativeSeparators(program);
+-		}
+-	}
+-	return {};
+-}
+ #else
+@@ -90,7 +75,2 @@ QList<BrowserWindow> browserWindows()
+ }
+-
+-QString installedBrowser()
+-{
+-	return {};
+-}
+ #endif
+@@ -108,3 +88,3 @@ BlockedPage::BlockedPage(QObject* parent) :
+ 
+-void BlockedPage::setBlocked(bool blocked, bool showNow)
++void BlockedPage::setBlocked(bool blocked)
+ {
+@@ -128,7 +108,7 @@ void BlockedPage::setBlocked(bool blocked, bool showNow)
+ 
++	// do not disturb students: only show the page in browsers which are opened from now on
+ 	m_knownWindows.clear();
+-	if (showNow)
++	for (const auto& window : browserWindows())
+ 	{
+-		const auto windows = browserWindows();
+-		show(windows.isEmpty() ? installedBrowser() : windows.constFirst().program);
++		m_knownWindows.append(window.id);
+ 	}
+@@ -137,3 +117,2 @@ void BlockedPage::setBlocked(bool blocked, bool showNow)
+ 	Q_UNUSED(blocked)
+-	Q_UNUSED(showNow)
+ #endif
+diff --git a/plugins/internetaccess/BlockedPage.h b/plugins/internetaccess/BlockedPage.h
+--- a/plugins/internetaccess/BlockedPage.h
++++ b/plugins/internetaccess/BlockedPage.h
+@@ -8,4 +8,4 @@
+ 
+-// Shows a page with a lock in the browser while the Internet is blocked. It's shown when blocking the
+-// Internet and whenever a new browser window is opened.
++// Shows a page with a lock in the browser if a student opens a browser window while the Internet
++// is blocked. Blocking the Internet alone does not open anything.
+ class BlockedPage : public QObject
+@@ -16,3 +16,3 @@ public:
+ 
+-	void setBlocked(bool blocked, bool showNow);
++	void setBlocked(bool blocked);
+ 
+diff --git a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+--- a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
++++ b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+@@ -251,3 +251,3 @@ void InternetAccessFeaturePlugin::initServer()
+ 		{
+-			m_blockedPage.setBlocked(restriction.active, false);
++			m_blockedPage.setBlocked(restriction.active);
+ 		}
+@@ -364,3 +364,3 @@ void InternetAccessFeaturePlugin::apply(Restriction& restriction, bool block)
+ 	{
+-		m_blockedPage.setBlocked(restriction.active, true);
++		m_blockedPage.setBlocked(restriction.active);
+ 	}
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -95,2 +95,3 @@ const QHash<QString, FeaturePicture>& featurePictures()
+ 		{QStringLiteral("StartApp"), {Picture::Apps, Badge::Play}},
++		{QStringLiteral("ClosePrograms"), {Picture::Apps, Badge::Cross}},
+ 		{QStringLiteral("OpenWebsite"), {Picture::Globe, Badge::Play}},
+diff --git a/master/CMakeLists.txt b/master/CMakeLists.txt
+--- a/master/CMakeLists.txt
++++ b/master/CMakeLists.txt
+@@ -19 +19,5 @@ if(VEYON_BUILD_LINUX)
+ endif()
++
++if(VEYON_BUILD_WINDOWS)
++	target_link_libraries(veyon-master PRIVATE -ldwmapi)
++endif()
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -29,2 +29,3 @@
+ #include "ScreenshotManagementPanel.h"
++#include "TitleBarShortcuts.h"
+ #include "SlideshowPanel.h"
+@@ -260,2 +261,3 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 	ui->toolBar->addWidget(m_ribbon);
++	new TitleBarShortcuts(m_ribbon, this);
+ }
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -28,2 +28,11 @@ public:
+ 
++	Feature feature(const QString& command) const
++	{
++		return findFeature(command);
++	}
++
++	// used by the shortcuts in the title bar
++	void toggle(const QString& command);
++	bool isActive(const QString& command) const;
++
+ 	struct Page
+@@ -47,2 +56,3 @@ Q_SIGNALS:
+ 	void refreshRequested();
++	void statesUpdated();
+ 
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -125,3 +125,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		{tr("Manage"),
+-		 {QStringLiteral("MonitoringMode"), QStringLiteral("ScreenLock"), {}, QStringLiteral("Demo"), whiteboardCommand(), {},
++		 {QStringLiteral("MonitoringMode"), QStringLiteral("ScreenLock"), QStringLiteral("ClosePrograms"), {}, QStringLiteral("Demo"), whiteboardCommand(), {},
+ 		  QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"), {}, refreshCommand()}},
+@@ -503,2 +503,32 @@ void Ribbon::run(const QString& command)
+ 
++void Ribbon::toggle(const QString& command)
++{
++	const auto feature = findFeature(command);
++
++	if (command == QLatin1String("Demo"))
++	{
++		// starting the current mode again stops it
++		const auto subFeature = isActive(command) ? VeyonCore::featureManager().feature(m_master.currentMode()) :
++													findFeature(QStringLiteral("ShareOwnScreenFullScreen"));
++		if (subFeature.isValid())
++		{
++			runSubFeature(feature, subFeature);
++		}
++		return;
++	}
++
++	run(command);
++}
++
++
++
++bool Ribbon::isActive(const QString& command) const
++{
++	return std::any_of(m_buttons.begin(), m_buttons.end(), [&command](const Button& button) {
++		return button.command == command && button.button->isChecked();
++	});
++}
++
++
++
+ void Ribbon::runSubFeature(const Feature& parent, const Feature& feature)
+@@ -683,2 +713,4 @@ void Ribbon::updateStates()
+ 	}
++
++	Q_EMIT statesUpdated();
+ }
