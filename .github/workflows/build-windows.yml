@@ -18,26 +18,24 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
-          install: >-
-            git
-            zip
-            unzip
-            mingw-w64-x86_64-toolchain
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-nsis
-            mingw-w64-x86_64-qt6-base
-            mingw-w64-x86_64-qt6-tools
-            mingw-w64-x86_64-qt6-5compat
-            mingw-w64-x86_64-qt6-translations
-            mingw-w64-x86_64-qca-qt6
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-lzo2
-            mingw-w64-x86_64-libjpeg-turbo
-            mingw-w64-x86_64-libpng
-            mingw-w64-x86_64-zlib
+          install: git zip unzip
+          pacboy: >-
+            toolchain:p
+            cmake:p
+            ninja:p
+            nsis:p
+            qt6-base:p
+            qt6-tools:p
+            qt6-5compat:p
+            qt6-translations:p
+            qca-qt6:p
+            openssl:p
+            lzo2:p
+            libjpeg-turbo:p
+            libpng:p
+            zlib:p
 
       - name: Prepare sources
         run: |
@@ -78,7 +76,7 @@ jobs:
           cp $(find $P -name libqca-ossl.dll | head -1) $S/crypto/
           for i in 1 2 3 4 5; do
             for f in $(find $S -name '*.dll' -o -name '*.exe'); do
-              ldd "$f" 2>/dev/null | awk '/=> \/mingw64\//{print $3}' | while read d; do
+              ldd "$f" 2>/dev/null | awk '/=> \/ucrt64\//{print $3}' | while read d; do
                 [ -f "$S/$(basename $d)" ] || cp "$d" $S/
               done
             done
