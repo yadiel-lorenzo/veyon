@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.25",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.25/veyon-4.11.7.25-win64-setup.exe",
-  "sha256": "dea56d4abb8046049a66349707d99cad7ff70890eed763e6ef17ee4a20e88131",
-  "notes": "- Home: menus for functions which belong together, drag the buttons to change their order\n- Shortcuts for lock, demo, mute and block Internet in the title bar\n- Close programs on the computers of the students\n- Blocking the Internet does not open a browser anymore\n- Hand in starts when you click Start hand in\n- The Veyon icon of the students is always visible\n- Browse for programs, last user name is remembered, sharper pictures\n"
+  "version": "4.11.7.29",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.29/veyon-4.11.7.29-win64-setup.exe",
+  "sha256": "7adf72b3584daa4f25272b7c6908c7d124273ceeb43c52380004f15acab1ff4a",
+  "notes": "The browser stays open when you choose \"Approved sites only\" or \"Block listed sites\"\nUpdates sent to students never install Veyon Master and remove it if it is there\nHand in: use the Windows user name, the computer name or the register for the file names\nChat opened from the remote control window stays in front\nHistory and logins of exams are deleted when the exam ends\n"
 }
