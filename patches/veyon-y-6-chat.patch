@@ -1,0 +1,128 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -7,2 +7,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ **Better**
++- Chat: **closing the window** closes the chat for everybody and keeps the messages. **Clear history** deletes the messages for everybody and keeps the chat open. *End chat* is not needed anymore.
+ - *Approved sites only*: the list of approved websites is also shown in every new tab.
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -92,6 +92,7 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	auto saveButton = new QPushButton(tr("Save chat..."), this);
+-	auto endButton = new QPushButton(tr("End chat"), this);
++	auto clearButton = new QPushButton(tr("Clear history"), this);
++	clearButton->setToolTip(tr("Delete all messages here and on the computers of the students"));
+ 	sendButton->setDefault(true);
+ 	saveButton->setAutoDefault(false);
+-	endButton->setAutoDefault(false);
++	clearButton->setAutoDefault(false);
+ 
+@@ -125,3 +126,3 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	optionsLayout->addWidget(saveButton);
+-	optionsLayout->addWidget(endButton);
++	optionsLayout->addWidget(clearButton);
+ 
+@@ -141,3 +142,3 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	connect(saveButton, &QPushButton::clicked, this, &ChatMasterWindow::save);
+-	connect(endButton, &QPushButton::clicked, this, &ChatMasterWindow::endChat);
++	connect(clearButton, &QPushButton::clicked, this, &ChatMasterWindow::clearHistory);
+ 	updateStudentsCanWrite();
+@@ -437,6 +438,6 @@ void ChatMasterWindow::setGroupChat(bool enabled)
+ 
+-// the teacher keeps the messages, students do not need the window without the teacher
++// closes the chat for the students as well, everybody keeps the messages
+ void ChatMasterWindow::done(int result)
+ {
+-	closeChatOfStudents();
++	sendCommand(Command::CloseWindow);
+ 
+@@ -447,3 +448,3 @@ void ChatMasterWindow::done(int result)
+ 
+-void ChatMasterWindow::closeChatOfStudents()
++void ChatMasterWindow::sendCommand(Command command)
+ {
+@@ -451,3 +452,3 @@ void ChatMasterWindow::closeChatOfStudents()
+ 	{
+-		controlInterface->sendFeatureMessage(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::EndChat});
++		controlInterface->sendFeatureMessage(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), command});
+ 	}
+@@ -457,6 +458,7 @@ void ChatMasterWindow::closeChatOfStudents()
+ 
+-void ChatMasterWindow::endChat()
++// deletes the messages of everybody, the chat stays open
++void ChatMasterWindow::clearHistory()
+ {
+ 	if (QMessageBox::question(this, windowTitle(),
+-							  tr("Close the chat window on all computers and clear the messages?")) != QMessageBox::Yes)
++							  tr("Delete all messages here and on the computers of the students? The chat stays open.")) != QMessageBox::Yes)
+ 	{
+@@ -465,3 +467,3 @@ void ChatMasterWindow::endChat()
+ 
+-	closeChatOfStudents();
++	sendCommand(Command::ClearHistory);
+ 
+@@ -474,3 +476,2 @@ void ChatMasterWindow::endChat()
+ 	showConversation();
+-	hide();
+ }
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -8,2 +8,3 @@
+ 
++#include "ClassChatFeaturePlugin.h"
+ #include "ComputerControlInterface.h"
+@@ -51,4 +52,4 @@ private:
+ 	void setGroupChat(bool enabled);
+-	void endChat();
+-	void closeChatOfStudents();
++	void clearHistory();
++	void sendCommand(ClassChatFeaturePlugin::Command command);
+ 	void save();
+diff --git a/plugins/classchat/ChatStudentWindow.cpp b/plugins/classchat/ChatStudentWindow.cpp
+--- a/plugins/classchat/ChatStudentWindow.cpp
++++ b/plugins/classchat/ChatStudentWindow.cpp
+@@ -79,2 +79,15 @@ void ChatStudentWindow::receive(const FeatureMessage& message)
+ 
++	if (message.command<Command>() == Command::CloseWindow)
++	{
++		hide();
++		return;
++	}
++
++	if (message.command<Command>() == Command::ClearHistory)
++	{
++		m_privateHistory->clear();
++		m_classHistory->clear();
++		return;
++	}
++
+ 	if (message.command<Command>() == Command::SetStudentsCanWrite)
+@@ -129,3 +142,3 @@ void ChatStudentWindow::closeEvent(QCloseEvent* event)
+ {
+-	// keep the chat available until the teacher ends it
++	// keep the chat available until the teacher closes it
+ 	event->ignore();
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.cpp b/plugins/classchat/ClassChatFeaturePlugin.cpp
+--- a/plugins/classchat/ClassChatFeaturePlugin.cpp
++++ b/plugins/classchat/ClassChatFeaturePlugin.cpp
+@@ -209,2 +209,6 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++	case Command::ClearHistory:
++		m_pendingMessages.clear();
++		[[fallthrough]];
++	case Command::CloseWindow:
+ 	case Command::ClassmateMessage:
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.h b/plugins/classchat/ClassChatFeaturePlugin.h
+--- a/plugins/classchat/ClassChatFeaturePlugin.h
++++ b/plugins/classchat/ClassChatFeaturePlugin.h
+@@ -41,3 +41,7 @@ public:
+ 		// server to worker
+-		SetStudentsCanWrite
++		SetStudentsCanWrite,
++		// the teacher has closed the chat, the messages are kept
++		CloseWindow,
++		// the teacher has deleted all messages, the chat stays open
++		ClearHistory
+ 	};
