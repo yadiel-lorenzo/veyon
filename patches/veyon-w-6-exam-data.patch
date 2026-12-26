@@ -1,0 +1,167 @@
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -4,4 +4,6 @@
+ #include <QDir>
++#include <QDirIterator>
+ #include <QFileInfo>
+ #include <QMessageBox>
++#include <QThread>
+ #include <QTimer>
+@@ -11,2 +13,8 @@
+ 
++#ifdef Q_OS_WIN
++#include <winsock2.h>
++#include <windows.h>
++#include <tlhelp32.h>
++#endif
++
+ 
+@@ -16,2 +24,3 @@ ExamSession::ExamSession(QObject* parent) :
+ 	connect(&m_edge, &QProcess::finished, this, &ExamSession::restartEdge);
++	connect(&m_watchTimer, &QTimer::timeout, this, &ExamSession::watchTakeATest);
+ }
+@@ -49,2 +58,8 @@ void ExamSession::start(const QUrl& url, Browser browser)
+ 
++	// the last exam may not have been ended properly, e.g. because the computer has been switched off
++	if (isTakeATestRunning() == false)
++	{
++		deleteTakeATestData();
++	}
++
+ 	if (m_browser == EdgeKiosk)
+@@ -62,2 +77,5 @@ void ExamSession::start(const QUrl& url, Browser browser)
+ 	}
++
++	m_takeATestRunning = false;
++	m_watchTimer.start(WatchInterval);
+ }
+@@ -74,2 +92,3 @@ void ExamSession::end()
+ 	m_active = false;
++	m_watchTimer.stop();
+ 
+@@ -77,4 +96,19 @@ void ExamSession::end()
+ 	{
++#ifdef Q_OS_WIN
++		// also ends the other processes of the browser which use the profile
++		QProcess::execute(QStringLiteral("taskkill"),
++						  {QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(m_edge.processId())});
++#endif
+ 		m_edge.kill();
+ 		m_edge.waitForFinished(ExitTimeout);
++
++		// contains the history, cookies and logins of the student
++		for (int i = 0; i < DeleteAttempts && m_profile.remove() == false; ++i)
++		{
++			QThread::msleep(DeleteRetryDelay);
++		}
++		if (QFileInfo::exists(m_profile.path()))
++		{
++			vWarning() << "could not delete all data of the exam browser";
++		}
+ 	}
+@@ -86,3 +120,78 @@ void ExamSession::end()
+ #endif
++		deleteTakeATestData();
++	}
++}
++
++
++
++// the student may close the app without waiting for the teacher
++void ExamSession::watchTakeATest()
++{
++	const auto running = isTakeATestRunning();
++	if (m_takeATestRunning && running == false)
++	{
++		deleteTakeATestData();
++	}
++	m_takeATestRunning = running;
++}
++
++
++
++bool ExamSession::isTakeATestRunning()
++{
++	auto running = false;
++#ifdef Q_OS_WIN
++	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
++	if (snapshot != INVALID_HANDLE_VALUE)
++	{
++		PROCESSENTRY32W entry{};
++		entry.dwSize = sizeof(entry);
++		for (auto valid = Process32FirstW(snapshot, &entry); valid && running == false; valid = Process32NextW(snapshot, &entry))
++		{
++			running = QString::fromWCharArray(entry.szExeFile).compare(QLatin1String("SecureAssessmentBrowser.exe"), Qt::CaseInsensitive) == 0;
++		}
++		CloseHandle(snapshot);
++	}
++#endif
++	return running;
++}
++
++
++
++// Deletes the history, cookies, logins and all other files saved by the app for this user. The
++// directories are kept since the app expects them.
++void ExamSession::deleteTakeATestData()
++{
++#ifdef Q_OS_WIN
++	const QDir packages(qEnvironmentVariable("LOCALAPPDATA") + QStringLiteral("/Packages"));
++	const auto names = packages.entryList({QStringLiteral("Microsoft.Windows.SecureAssessmentBrowser_*")}, QDir::Dirs);
++	for (const auto& name : names)
++	{
++		auto remaining = 0;
++		for (int i = 0; i < DeleteAttempts; ++i)
++		{
++			remaining = 0;
++			for (const auto& directory : {QStringLiteral("AC"), QStringLiteral("LocalCache"), QStringLiteral("LocalState"),
++										  QStringLiteral("RoamingState"), QStringLiteral("TempState")})
++			{
++				QDirIterator it(packages.filePath(name + QLatin1Char('/') + directory),
++								QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
++				while (it.hasNext())
++				{
++					remaining += QFile::remove(it.next()) ? 0 : 1;
++				}
++			}
++			if (remaining == 0)
++			{
++				break;
++			}
++			// the processes of the app may still be ending
++			QThread::msleep(DeleteRetryDelay);
++		}
++		if (remaining > 0)
++		{
++			vWarning() << "could not delete" << remaining << "files of the exam app";
++		}
+ 	}
++#endif
+ }
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -7,2 +7,3 @@
+ #include <QTemporaryDir>
++#include <QTimer>
+ #include <QUrl>
+@@ -36,2 +37,6 @@ private:
+ 
++	void watchTakeATest();
++	static bool isTakeATestRunning();
++	static void deleteTakeATestData();
++
+ 	static constexpr int RestartDelay = 1000;
+@@ -39,2 +44,5 @@ private:
+ 	static constexpr int ExitTimeout = 3000;
++	static constexpr int WatchInterval = 3000;
++	static constexpr int DeleteAttempts = 10;
++	static constexpr int DeleteRetryDelay = 300;
+ 
+@@ -48,2 +56,5 @@ private:
+ 	QElapsedTimer m_edgeRunTime;
++
++	QTimer m_watchTimer;
++	bool m_takeATestRunning{false};
+ };
