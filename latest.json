@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.31",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.31/veyon-4.11.7.31-win64-setup.exe",
-  "sha256": "df94b45978d3d6851d5915c96c1bf1dde26ffded07b316a306e77c02aa48c56a",
-  "notes": "Refresh button in the remote control window\nStudents get a message when they can hand in files\nStudent computers stay awake while Veyon Master is connected\nChanging website rules works at once, and students see a page with the approved websites\nUpdate PCs downloads the new version only once and passes it on\nSharp pictures when sharing your screen with many computers\nSimpler Veyon Configurator, which can also change the name of the computer\nWindows Update button, Send/Receive tab, new logo\nSee all changes in About Veyon > What's new\n"
+  "version": "4.11.7.39",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.39/veyon-4.11.7.39-win64-setup.exe",
+  "sha256": "789552383c2bd3377942b213466098bbd1adcebfa5f302ee0c56c942b86dbfad",
+  "notes": "Ctrl+Alt+Del and Power buttons when you view or control a computer; a double click opens remote control\nExams also open on computers where students have to sign in first\nNew Windows Update window with search and installation on every computer\nApps and websites window, private Edge windows (InPrivate), right click > Sort by\nSet up my room: name of the teacher, room and number of computers\nBlack pictures of computers are loaded again automatically\nFaster file transfer, and faster commands on computers used outside the school network\nVeyon Configurator: recommended settings, buttons above the lists\nEsc leaves the full screen, and Veyon Master can only be started once\nSee all changes in About Veyon > What's new\n"
 }
