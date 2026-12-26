@@ -1,0 +1,258 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -12,2 +12,3 @@ Changes of the edition for Room 237, by Yadiel Lorenzo Chaparro. The newest are
+ **Fixed**
++- The exam opens on computers where students have to sign in first. If the exam app of Windows does not open, Edge is used in full screen instead. You get a message if nobody has signed in on some computers.
+ - New website rules also reach browsers which have just been opened.
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -3,3 +3,5 @@
+ #include <QCoreApplication>
++#include <QDateTime>
+ #include <QMessageBox>
++#include <QSettings>
+ 
+@@ -12,2 +14,41 @@
+ 
++#ifdef Q_OS_WIN
++#include <winsock2.h>
++#include <windows.h>
++#endif
++
++namespace {
++
++// The server is restarted when a student signs in. The exam has to be opened afterwards.
++class ExamStore : public QSettings
++{
++public:
++#ifdef Q_OS_WIN
++	ExamStore() :
++		QSettings(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Veyon Solutions\\VeyonExam"), QSettings::NativeFormat)
++	{
++	}
++#else
++	ExamStore() :
++		QSettings(QStringLiteral("/var/lib/veyon-exam.conf"), QSettings::IniFormat)
++	{
++	}
++#endif
++
++	static QString urlKey() { return QStringLiteral("Url"); }
++	static QString browserKey() { return QStringLiteral("Browser"); }
++	static QString sinceKey() { return QStringLiteral("Since"); }
++};
++
++qint64 startOfComputer()
++{
++#ifdef Q_OS_WIN
++	return QDateTime::currentSecsSinceEpoch() - qint64(GetTickCount64() / 1000);
++#else
++	return 0;
++#endif
++}
++
++}
++
+ 
+@@ -84,2 +125,18 @@ bool ExamFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
+ 						   computerControlInterfaces);
++
++			QStringList withoutStudent;
++			for (const auto& computer : computerControlInterfaces)
++			{
++				if (computer->state() == ComputerControlInterface::State::Connected && computer->userLoginName().isEmpty())
++				{
++					withoutStudent.append(computer->computer().displayName());
++				}
++			}
++			if (withoutStudent.isEmpty() == false)
++			{
++				withoutStudent.sort();
++				QMessageBox::information(master.mainWindow(), tr("Exam"),
++										 tr("Nobody has signed in on these computers yet:\n%1\n\nThe exam opens there as soon as the student signs in. You can also sign in on all of them with Administer > Log in.")
++											 .arg(withoutStudent.join(QStringLiteral(", "))));
++			}
+ 		}
+@@ -113,2 +170,17 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, const
+ 
++	ExamStore store;
++	m_resumed = true;
++	m_examStarted = message.command<Command>() == Command::StartExam;
++	if (m_examStarted)
++	{
++		store.setValue(ExamStore::urlKey(), message.argument(Argument::Url).toString());
++		store.setValue(ExamStore::browserKey(), message.argument(Argument::Browser).toInt());
++		store.setValue(ExamStore::sinceKey(), QDateTime::currentSecsSinceEpoch());
++	}
++	else
++	{
++		store.clear();
++	}
++	store.sync();
++
+ 	if (message.command<Command>() == Command::StartExam ||
+@@ -129,2 +201,47 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, const
+ 
++// called for every connected teacher, an exam is not opened again without one
++void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext)
++{
++	Q_UNUSED(messageContext)
++
++	if (m_resumed)
++	{
++		return;
++	}
++	m_resumed = true;
++
++	ExamStore store;
++	const auto since = store.value(ExamStore::sinceKey()).toLongLong();
++	const auto age = QDateTime::currentSecsSinceEpoch() - since;
++	if (since <= 0)
++	{
++		return;
++	}
++
++	// it may have been ended while the computer was turned off
++	if (age < 0 || age > MaximumAge || since < startOfComputer())
++	{
++		store.clear();
++		return;
++	}
++
++	vInfo() << "opening the exam again";
++	m_examStarted = true;
++	server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(
++		FeatureMessage{m_examFeature.uid(), Command::StartExam}
++			.addArgument(Argument::Url, store.value(ExamStore::urlKey()).toString())
++			.addArgument(Argument::Browser, store.value(ExamStore::browserKey()).toInt())
++			.addArgument(Argument::Resume, true));
++}
++
++
++
++bool ExamFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const
++{
++	return featureUid == m_examFeature.uid() &&
++		(m_examStarted || server.featureWorkerManager().isWorkerRunning(featureUid));
++}
++
++
++
+ bool ExamFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message)
+@@ -148,3 +265,4 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 		m_session->start(ExamSession::parseUrl(message.argument(Argument::Url).toString()),
+-						 ExamSession::Browser(message.argument(Argument::Browser).toInt()));
++						 ExamSession::Browser(message.argument(Argument::Browser).toInt()),
++						 message.argument(Argument::Resume).toBool());
+ 	}
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -19,3 +19,5 @@ public:
+ 		Url,
+-		Browser
++		Browser,
++		// opened again, e.g. because a student has signed in
++		Resume
+ 	};
+@@ -81,2 +83,6 @@ public:
+ 
++	void sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext) override;
++
++	bool isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const override;
++
+ 	bool handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message) override;
+@@ -94,2 +100,8 @@ private:
+ 
++	static constexpr int MaximumAge = 3 * 60 * 60;
++
++	// server
++	bool m_resumed{false};
++	bool m_examStarted{false};
++
+ 	QPointer<ExamSession> m_session;
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -46,3 +46,3 @@ QUrl ExamSession::parseUrl(const QString& text)
+ 
+-void ExamSession::start(const QUrl& url, Browser browser)
++void ExamSession::start(const QUrl& url, Browser browser, bool resume)
+ {
+@@ -70,2 +70,19 @@ void ExamSession::start(const QUrl& url, Browser browser)
+ 
++	m_takeATestRunning = false;
++	m_takeATestSeen = false;
++	m_takeATestAttempts = 0;
++	if (resume == false || isTakeATestRunning() == false)
++	{
++		startTakeATest();
++	}
++	m_watchTimer.start(WatchInterval);
++}
++
++
++
++void ExamSession::startTakeATest()
++{
++	++m_takeATestAttempts;
++	m_takeATestStartTime.start();
++
+ 	const auto link = QStringLiteral("ms-edu-secureassessment:%1#enforceLockdown")
+@@ -75,7 +92,3 @@ void ExamSession::start(const QUrl& url, Browser browser)
+ 		vWarning() << "could not open Take a Test";
+-		QMessageBox::critical(nullptr, tr("Exam"), tr("The exam app could not be opened. Please tell your teacher."));
+ 	}
+-
+-	m_takeATestRunning = false;
+-	m_watchTimer.start(WatchInterval);
+ }
+@@ -135,2 +148,21 @@ void ExamSession::watchTakeATest()
+ 	m_takeATestRunning = running;
++	m_takeATestSeen = m_takeATestSeen || running;
++
++	if (m_takeATestSeen || m_takeATestStartTime.isValid() == false || m_takeATestStartTime.elapsed() < TakeATestStartTimeout)
++	{
++		return;
++	}
++
++	if (m_takeATestAttempts < TakeATestAttempts)
++	{
++		startTakeATest();
++	}
++	else
++	{
++		// e.g. removed by an administrator or not available for this user
++		vWarning() << "Take a Test is not available, using Microsoft Edge instead";
++		m_watchTimer.stop();
++		m_browser = EdgeKiosk;
++		startEdge();
++	}
+ }
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -28,3 +28,4 @@ public:
+ 
+-	void start(const QUrl& url, Browser browser);
++	// if it is opened again, an exam which is still open is kept
++	void start(const QUrl& url, Browser browser, bool resume);
+ 	void end();
+@@ -32,2 +33,3 @@ public:
+ private:
++	void startTakeATest();
+ 	void startEdge();
+@@ -45,2 +47,5 @@ private:
+ 	static constexpr int WatchInterval = 3000;
++	// the app may not be ready right after a student has signed in
++	static constexpr int TakeATestStartTimeout = 12000;
++	static constexpr int TakeATestAttempts = 3;
+ 	static constexpr int DeleteAttempts = 10;
+@@ -59,2 +64,5 @@ private:
+ 	bool m_takeATestRunning{false};
++	bool m_takeATestSeen{false};
++	int m_takeATestAttempts{0};
++	QElapsedTimer m_takeATestStartTime;
+ };
