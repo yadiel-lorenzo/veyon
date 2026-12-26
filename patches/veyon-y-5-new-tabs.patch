@@ -1,0 +1,181 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -6,2 +6,8 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ 
++**Better**
++- *Approved sites only*: the list of approved websites is also shown in every new tab.
++- **Windows Update** clicks on *Check for updates* of Windows on the computers. Windows does the rest.
++
++## 4.11.7.41
++
+ **New**
+diff --git a/plugins/clientupdate/CMakeLists.txt b/plugins/clientupdate/CMakeLists.txt
+--- a/plugins/clientupdate/CMakeLists.txt
++++ b/plugins/clientupdate/CMakeLists.txt
+@@ -11,4 +11,2 @@ build_veyon_plugin(clientupdate
+ 	WindowsUpdate.h
+-	WindowsUpdateDialog.cpp
+-	WindowsUpdateDialog.h
+-	clientupdate.qrc)
++	)
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+@@ -5,2 +5,3 @@
+ #include <QFileInfo>
++#include <QMessageBox>
+ #include <QProcess>
+@@ -13,3 +14,2 @@
+ #include "WindowsUpdate.h"
+-#include "WindowsUpdateDialog.h"
+ 
+@@ -28,3 +28,3 @@ ClientUpdateFeaturePlugin::ClientUpdateFeaturePlugin(QObject* parent) :
+ 						   tr("Windows Update"), {},
+-						   tr("Look for updates of Windows on the computers and install them."),
++						   tr("Click on \"Check for updates\" in the settings of Windows on the computers."),
+ 						   QStringLiteral(":/powercontrol/system-reboot.png")),
+@@ -69,6 +69,13 @@ bool ClientUpdateFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 	{
+-		delete m_windowsUpdateDialog;
+-		m_windowsUpdateDialog = new WindowsUpdateDialog(computerControlInterfaces, master.mainWindow());
+-		m_windowsUpdateDialog->setAttribute(Qt::WA_DeleteOnClose);
+-		m_windowsUpdateDialog->show();
++		auto computers = computerControlInterfaces;
++		computers.removeIf([](const ComputerControlInterface::Pointer& computer) {
++			return computer->state() != ComputerControlInterface::State::Connected;
++		});
++		controlFeature(feature.uid(), Operation::Start, {}, computers);
++
++		QMessageBox::information(master.mainWindow(), tr("Windows Update"),
++								 computers.isEmpty() ? tr("No computer is connected.") :
++								 tr("Windows is looking for updates on %1 of %2 computers now. It downloads and installs them by itself. "
++									"The page of Windows Update opens on the screens and shows how far it is.\n\n"
++									"Do not block the Internet until it is done.").arg(computers.size()).arg(computerControlInterfaces.size()));
+ 		return true;
+@@ -158,11 +165,2 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(ComputerControlInterface::P
+ 
+-	if (message.featureUid() == m_windowsUpdateFeature.uid() && message.command<Command>() == Command::ReportState)
+-	{
+-		if (m_windowsUpdateDialog)
+-		{
+-			m_windowsUpdateDialog->updateComputer(computerControlInterface, message);
+-		}
+-		return true;
+-	}
+-
+ 	return false;
+@@ -177,14 +175,6 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 	{
+-		if (m_windowsUpdate == nullptr)
+-		{
+-			m_windowsUpdate = new WindowsUpdate(this);
+-		}
+-		const auto command = message.command<Command>();
+-		if (command == Command::Check || command == Command::Update)
++		if (message.command<Command>() == Command::Check)
+ 		{
+-			m_windowsUpdate->start(command == Command::Update);
++			WindowsUpdate::checkNow();
+ 		}
+-		server.sendFeatureMessageReply(messageContext, FeatureMessage{m_windowsUpdateFeature.uid(), Command::ReportState}
+-														   .addArgument(Argument::State, int(m_windowsUpdate->state()))
+-														   .addArgument(Argument::Details, m_windowsUpdate->details()));
+ 		return true;
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.h b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.h
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+@@ -12,4 +12,2 @@
+ class ClientUpdateDialog;
+-class WindowsUpdate;
+-class WindowsUpdateDialog;
+ 
+@@ -145,3 +143,2 @@ private:
+ 	QPointer<ClientUpdateDialog> m_dialog;
+-	QPointer<WindowsUpdateDialog> m_windowsUpdateDialog;
+ 	SoftwareUpdate* m_installerDownload{nullptr};
+@@ -150,3 +147,2 @@ private:
+ 	// server
+-	WindowsUpdate* m_windowsUpdate{nullptr};
+ 	SoftwareUpdate* m_update{nullptr};
+diff --git a/plugins/webcontrol/WebsiteGuard.cpp b/plugins/webcontrol/WebsiteGuard.cpp
+--- a/plugins/webcontrol/WebsiteGuard.cpp
++++ b/plugins/webcontrol/WebsiteGuard.cpp
+@@ -75,2 +75,3 @@ struct BrowserWindow
+ 	bool opened{false};
++	bool newTab{false};
+ 	int reloads{0};
+@@ -184,2 +185,39 @@ QString windowTitle(HWND window)
+ 
++bool isNewTab(const QString& address)
++{
++	const auto text = address.trimmed();
++	return text.isEmpty() || text.startsWith(QStringLiteral("edge://newtab")) || text.startsWith(QStringLiteral("chrome://newtab")) ||
++		   text.startsWith(QStringLiteral("chrome://new-tab-page"));
++}
++
++// opens a page in the current tab like a user who writes its address
++bool openInCurrentTab(HWND window, IUIAutomationElement* addressBar, const QString& page)
++{
++	ComPointer<IUIAutomationValuePattern> pattern;
++	if (GetForegroundWindow() != window ||
++		FAILED(addressBar->GetCurrentPatternAs(UIA_ValuePatternId, __uuidof(IUIAutomationValuePattern), reinterpret_cast<void**>(pattern.out()))) ||
++		!pattern || FAILED(addressBar->SetFocus()))
++	{
++		return false;
++	}
++
++	const auto text = SysAllocString(reinterpret_cast<const wchar_t*>(page.utf16()));
++	const auto written = SUCCEEDED(pattern->SetValue(text));
++	SysFreeString(text);
++
++	QString address;
++	auto focused = false;
++	if (written == false || readAddress(addressBar, address, focused) == false || focused == false ||
++		address.contains(QStringLiteral("approved-websites.html")) == false || GetForegroundWindow() != window)
++	{
++		return false;
++	}
++
++	std::array<INPUT, 2> input{};
++	input[0].type = input[1].type = INPUT_KEYBOARD;
++	input[0].ki.wVk = input[1].ki.wVk = VK_RETURN;
++	input[1].ki.dwFlags = KEYEVENTF_KEYUP;
++	return SendInput(UINT(input.size()), input.data(), sizeof(INPUT)) == input.size();
++}
++
+ void reload(HWND window)
+@@ -368,2 +406,15 @@ void WebsiteGuard::run()
+ 				const auto isList = address.contains(QStringLiteral("approved-websites.html"));
++
++				// every new tab shows the list
++				const auto newTab = isNewTab(address);
++				const auto newTabOpened = newTab && browser.newTab == false;
++				browser.newTab = newTab;
++				if (mode == BrowserPolicy::ApprovedOnly && newTabOpened && (detectOpening || browser.opened) &&
++					openInCurrentTab(window, browser.addressBar.get(), QStringLiteral("file:///") + listFile()))
++				{
++					browser.opened = false;
++					lastList = now;
++					continue;
++				}
++
+ 				if (browser.opened)
+@@ -418,3 +469,3 @@ void WebsiteGuard::run()
+ 
+-			msleep(CheckInterval);
++			msleep(mode == BrowserPolicy::ApprovedOnly ? NewTabCheckInterval : CheckInterval);
+ 		}
+diff --git a/plugins/webcontrol/WebsiteGuard.h b/plugins/webcontrol/WebsiteGuard.h
+--- a/plugins/webcontrol/WebsiteGuard.h
++++ b/plugins/webcontrol/WebsiteGuard.h
+@@ -12,3 +12,3 @@
+ // Web browsers check new pages only, so reload pages which have been open already and are not
+-// allowed any longer. Everything else in the browser is left alone. Students who open a browser or
++// allowed any longer. Everything else in the browser is left alone. Students who open a browser, a new tab or
+ // a page which is not allowed get a page with all approved websites.
+@@ -30,2 +30,4 @@ private:
+ 	static constexpr auto CheckInterval = 1500;
++	// show the list before the student starts to write in a new tab
++	static constexpr auto NewTabCheckInterval = 400;
+ 	static constexpr auto ReloadInterval = 4000;

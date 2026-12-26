@@ -1,91 +1,72 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <QFile>
+#include <QProcess>
 
+#include "PlatformCoreFunctions.h"
+#include "PlatformUserFunctions.h"
 #include "VeyonCore.h"
 #include "WindowsUpdate.h"
 
+#ifdef Q_OS_WIN
+#include <winsock2.h>
+#include <windows.h>
 
-WindowsUpdate::WindowsUpdate(QObject* parent) :
-	QObject(parent)
+namespace {
+
+// services which have been disabled cannot be started by Windows Update
+void enableService(const wchar_t* name)
 {
-	connect(&m_process, &QProcess::readyReadStandardOutput, this, &WindowsUpdate::readOutput);
-	connect(&m_process, &QProcess::finished, this, &WindowsUpdate::finish);
-	connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-		if (error == QProcess::FailedToStart)
-		{
-			m_state = State::Failed;
-			m_details = m_process.errorString();
-		}
-	});
-}
-
-
-
-void WindowsUpdate::start(bool install)
-{
-	if (m_process.state() != QProcess::NotRunning)
+	const auto manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+	if (manager == nullptr)
 	{
 		return;
 	}
 
-	QFile scriptFile(QStringLiteral(":/clientupdate/windows-update.ps1"));
-	if (scriptFile.open(QFile::ReadOnly) == false)
+	const auto service = OpenServiceW(manager, name, SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG);
+	if (service)
 	{
-		return;
+		DWORD size = 0;
+		QueryServiceConfigW(service, nullptr, 0, &size);
+		QByteArray buffer(qsizetype(size), 0);
+		const auto config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
+		if (size > 0 && QueryServiceConfigW(service, config, size, &size) && config->dwStartType == SERVICE_DISABLED &&
+			ChangeServiceConfigW(service, SERVICE_NO_CHANGE, SERVICE_DEMAND_START, SERVICE_NO_CHANGE,
+								 nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) == FALSE)
+		{
+			vWarning() << "could not enable" << QString::fromWCharArray(name) << GetLastError();
+		}
+		CloseServiceHandle(service);
 	}
-	const QString script = QStringLiteral("$install = $%1\n").arg(install ? QStringLiteral("true") : QStringLiteral("false")) +
-						QString::fromUtf8(scriptFile.readAll());
-	const QByteArray encodedScript(reinterpret_cast<const char*>(script.utf16()), script.size() * qsizetype(sizeof(char16_t)));
-
-	m_state = State::Searching;
-	m_details.clear();
-	m_process.start(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-					{QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
-					 QStringLiteral("-EncodedCommand"), QString::fromLatin1(encodedScript.toBase64())});
+	CloseServiceHandle(manager);
 }
 
-
-
-void WindowsUpdate::readOutput()
-{
-	static const QHash<QChar, State> states{
-		{QLatin1Char('S'), State::Searching},
-		{QLatin1Char('F'), State::Found},
-		{QLatin1Char('D'), State::Downloading},
-		{QLatin1Char('I'), State::Installing},
-		{QLatin1Char('U'), State::UpToDate},
-		{QLatin1Char('R'), State::RestartRequired},
-		{QLatin1Char('E'), State::Failed},
-	};
-
-	while (m_process.canReadLine())
-	{
-		auto line = QString::fromUtf8(m_process.readLine()).trimmed();
-		line.remove(QChar(QChar::ByteOrderMark));
-		if (line.isEmpty() || states.contains(line.at(0)) == false)
-		{
-			continue;
-		}
-		m_state = states.value(line.at(0));
-		m_details = line.mid(1);
-		if (m_state == State::Failed)
-		{
-			vWarning() << "Windows Update failed:" << m_details;
-		}
-	}
 }
+#endif
 
 
-
-void WindowsUpdate::finish()
+void WindowsUpdate::checkNow()
 {
-	readOutput();
-
-	if (m_state == State::Searching || m_state == State::Downloading || m_state == State::Installing)
+#ifdef Q_OS_WIN
+	for (const auto* name : {L"wuauserv", L"UsoSvc", L"BITS", L"DoSvc", L"CryptSvc"})
 	{
-		m_state = State::Failed;
-		m_details = QString::fromLocal8Bit(m_process.readAllStandardError()).simplified().left(200);
-		vWarning() << "Windows Update stopped unexpectedly:" << m_details;
+		enableService(name);
+	}
+#endif
+
+	const QString windows = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows"));
+
+	if (QProcess::startDetached(windows + QStringLiteral("\\System32\\UsoClient.exe"), {QStringLiteral("StartInteractiveScan")}) == false)
+	{
+		vWarning() << "could not start the search for updates of Windows";
+	}
+
+	// shows the page with the button and clicks it
+	auto& platform = VeyonCore::platform();
+	const auto user = platform.userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
+	if (user.isEmpty() == false &&
+		platform.coreFunctions().runProgramAsUser(windows + QStringLiteral("\\explorer.exe"), {QStringLiteral("ms-settings:windowsupdate-action")}, user,
+												  platform.coreFunctions().activeDesktopName()) == false)
+	{
+		vWarning() << "could not open the settings of Windows Update";
 	}
 }
