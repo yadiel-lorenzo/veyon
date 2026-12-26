@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 env:
-  INSTALLER_RUN: "51911898397"
+  INSTALLER_RUN: "51914178233"
 jobs:
   test:
     runs-on: windows-latest
@@ -21,7 +21,11 @@ jobs:
           github-token: ${{ github.token }}
       - name: Test
         shell: pwsh
-        run: ./test/windows-test.ps1
+        run: |
+          # the first window is the splash screen
+          $s = (Get-Content test/windows-test.ps1 -Raw).Replace('$h = $m.MainWindowHandle', '$m.Refresh(); $h = $m.MainWindowHandle; Say "window: $($m.MainWindowTitle)"')
+          Set-Content test/run.ps1 $s
+          ./test/run.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
