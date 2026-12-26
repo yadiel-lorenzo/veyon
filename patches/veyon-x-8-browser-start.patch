@@ -1,0 +1,189 @@
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -16,2 +16,3 @@
+ #include <windows.h>
++#include <tlhelp32.h>
+ #include <userenv.h>
+@@ -26,5 +27,2 @@ const auto blockedPage = QStringLiteral("file:///C:/ProgramData/VeyonPages/");
+ 
+-// does not exist
+-const auto additionalWebsite = QStringLiteral("refresh.veyon.invalid");
+-
+ struct Browser
+@@ -95,7 +93,3 @@ QStringList readPolicy(const Browser& browser, const QString& policy)
+ 	{
+-		const auto value = settings.value(key).toString();
+-		if (value != additionalWebsite)
+-		{
+-			values.append(value);
+-		}
++		values.append(settings.value(key).toString());
+ 	}
+@@ -216,17 +210,53 @@ bool changeLocalPolicy()
+ 
+-// makes running browsers read their policies again instead of having to restart them
+-void refreshBrowsers()
++#endif
++
++}
++
++
++bool BrowserPolicy::isBrowserStarting()
+ {
+-	if (changeLocalPolicy() == false)
++	auto starting = false;
++#ifdef Q_OS_WIN
++	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
++	if (snapshot == INVALID_HANDLE_VALUE)
+ 	{
+-		vWarning() << "could not change the local group policy";
++		return false;
+ 	}
+ 
+-	if (RefreshPolicyEx(TRUE, RP_FORCE) == FALSE)
++	// the other processes of a browser, e.g. the ones for its tabs, are started by the first one
++	QHash<DWORD, DWORD> parents;
++	PROCESSENTRY32W entry{};
++	entry.dwSize = sizeof(entry);
++	for (auto valid = Process32FirstW(snapshot, &entry); valid; valid = Process32NextW(snapshot, &entry))
+ 	{
+-		vWarning() << "could not refresh policies" << GetLastError();
++		const auto name = QString::fromWCharArray(entry.szExeFile);
++		if (name.compare(QLatin1String("msedge.exe"), Qt::CaseInsensitive) == 0 || name.compare(QLatin1String("chrome.exe"), Qt::CaseInsensitive) == 0)
++		{
++			parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
++		}
+ 	}
+-}
+-#endif
++	CloseHandle(snapshot);
++
++	const auto toMilliseconds = [](const FILETIME& time) { return ((quint64(time.dwHighDateTime) << 32) | time.dwLowDateTime) / 10000; };
++	FILETIME now{};
++	GetSystemTimeAsFileTime(&now);
+ 
++	for (auto it = parents.constBegin(); it != parents.constEnd() && starting == false; ++it)
++	{
++		if (parents.contains(it.value()))
++		{
++			continue;
++		}
++		const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, it.key());
++		if (process)
++		{
++			FILETIME creation{};
++			FILETIME other{};
++			starting = GetProcessTimes(process, &creation, &other, &other, &other) &&
++				toMilliseconds(now) < toMilliseconds(creation) + BrowserStartTime;
++			CloseHandle(process);
++		}
++	}
++#endif
++	return starting;
+ }
+@@ -234,17 +264,15 @@ void refreshBrowsers()
+ 
+-void BrowserPolicy::changeAgain(bool back)
++
++void BrowserPolicy::refreshBrowsers()
+ {
+ #ifdef Q_OS_WIN
+-	for (const auto& browser : browsers())
++	if (changeLocalPolicy() == false)
+ 	{
+-		const auto websites = readPolicy(browser, policies().at(0));
+-		if (writePolicy(browser, policies().at(0), back ? websites : websites + QStringList{additionalWebsite}) == false)
+-		{
+-			vWarning() << "could not change the policies of" << browser.name;
+-		}
++		vWarning() << "could not change the local group policy";
+ 	}
+ 
+-	refreshBrowsers();
+-#else
+-	Q_UNUSED(back)
++	if (RefreshPolicyEx(TRUE, RP_FORCE) == FALSE)
++	{
++		vWarning() << "could not refresh policies" << GetLastError();
++	}
+ #endif
+@@ -421,4 +449,2 @@ bool BrowserPolicy::apply(Mode mode, const QStringList& websites)
+ 
+-	refreshBrowsers();
+-
+ 	return success;
+diff --git a/plugins/webcontrol/BrowserPolicy.h b/plugins/webcontrol/BrowserPolicy.h
+--- a/plugins/webcontrol/BrowserPolicy.h
++++ b/plugins/webcontrol/BrowserPolicy.h
+@@ -32,5 +32,8 @@ public:
+ 
+-	// Browsers which are just being started may read new policies without using them and ignore them from
+-	// then on because nothing has changed. So change the lists once more, and back again later.
+-	static void changeAgain(bool back);
++	// Running browsers read their policies again instead of having to be restarted. They must not be told
++	// while they are being started because they would ignore all changes afterwards.
++	static bool isBrowserStarting();
++	static void refreshBrowsers();
++
++	static constexpr quint64 BrowserStartTime = 6000;
+ };
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.cpp b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+--- a/plugins/webcontrol/WebControlFeaturePlugin.cpp
++++ b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+@@ -44,2 +44,3 @@ WebControlFeaturePlugin::WebControlFeaturePlugin(QObject* parent) :
+ 				BrowserPolicy::apply(BrowserPolicy::Unrestricted, {});
++				BrowserPolicy::refreshBrowsers();
+ 			}
+@@ -52,8 +53,5 @@ WebControlFeaturePlugin::WebControlFeaturePlugin(QObject* parent) :
+ 
+-		m_changeAgainTimer.setSingleShot(true);
+-		m_changeAgainTimer.setInterval(ChangeAgainDelay);
+-		connect(&m_changeAgainTimer, &QTimer::timeout, this, []() { BrowserPolicy::changeAgain(false); });
+-		m_changeBackTimer.setSingleShot(true);
+-		m_changeBackTimer.setInterval(ChangeBackDelay);
+-		connect(&m_changeBackTimer, &QTimer::timeout, this, []() { BrowserPolicy::changeAgain(true); });
++		m_refreshTimer.setSingleShot(true);
++		m_refreshTimer.setInterval(RefreshRetryInterval);
++		connect(&m_refreshTimer, &QTimer::timeout, this, &WebControlFeaturePlugin::refreshBrowsers);
+ 	}
+@@ -160,4 +158,4 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 	m_websiteGuard.setRules(m_mode, websites);
+-	m_changeAgainTimer.start();
+-	m_changeBackTimer.start();
++	m_refreshRetries = 0;
++	refreshBrowsers();
+ 
+@@ -168,2 +166,16 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++void WebControlFeaturePlugin::refreshBrowsers()
++{
++	if (BrowserPolicy::isBrowserStarting() && ++m_refreshRetries < MaximumRefreshRetries)
++	{
++		m_refreshTimer.start();
++		return;
++	}
++
++	m_refreshTimer.stop();
++	BrowserPolicy::refreshBrowsers();
++}
++
++
++
+ bool WebControlFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -97,6 +97,8 @@ private:
+ 
+-	static constexpr int ChangeAgainDelay = 8000;
+-	static constexpr int ChangeBackDelay = 20000;
+-	QTimer m_changeAgainTimer;
+-	QTimer m_changeBackTimer;
++	void refreshBrowsers();
++
++	static constexpr int RefreshRetryInterval = 500;
++	static constexpr int MaximumRefreshRetries = 60;
++	QTimer m_refreshTimer;
++	int m_refreshRetries{0};
+ 
