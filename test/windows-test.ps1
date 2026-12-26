@@ -152,6 +152,19 @@ Publish '1 Window'
 
 # help
 Check 'icon next to the clock' ([W]::TrayWindows().Count -gt 0)
+$icons = @(Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | Get-ItemProperty | Where-Object ExecutablePath -like '*veyon-worker.exe')
+Check 'icon is always visible' ($icons.Count -gt 0 -and @($icons | Where-Object IsPromoted -ne 1).Count -eq 0) "$($icons.Count) icons, promoted: $($icons.IsPromoted -join ',')"
+
+# menus on Home
+foreach ($menu in @('Register', 'Save attendance'), @('Restrict', 'Block printing'), @('Files', 'Collect files'), @('Present', 'Whiteboard')) {
+  Front; $script:onlyMaster = $true; ClickOn 'Home' | Out-Null; Start-Sleep 1
+  # the tab of the same name comes first
+  $all = @($AE::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition ($AE::ProcessIdProperty), $m.Id)).FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition ($AE::NameProperty), $menu[0])) | Where-Object { !$_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Height -gt 40 })
+  if ($all) { $r = $all[0].Current.BoundingRectangle; [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); Start-Sleep 1 }
+  Shot "home-$($menu[0])"
+  Check "Home > $($menu[0]) > $($menu[1])" ([bool](Find $menu[1]))
+  Keys '{ESC}'; $script:onlyMaster = $false
+}
 if (Tray 'Ask for help') { Check 'teacher sees the request' (WaitFor 6 { Find 'Help needed' }); Shot 'help' }
 Check 'student can cancel' (Tray 'Cancel help request')
 Start-Sleep 3
@@ -171,10 +184,15 @@ Publish '3 Chat'
 New-Item -ItemType Directory -Force 'C:\HandIn', 'C:\Student' | Out-Null
 'my essay' | Set-Content 'C:\Student\essay.txt'
 Ribbon 'Class' 'Hand in' 4
+Check 'hand in is not started automatically' ([bool](Find 'Start hand in'))
+ClickOn 'Choose folder...' | Out-Null; Start-Sleep 3
 Shot 'handin-folder'
 Keys 'C:\HandIn'; Start-Sleep 1; Keys '{ENTER}'; Start-Sleep 2
 if (Find 'Select Folder') { ClickOn 'Select Folder' | Out-Null }
-Start-Sleep 5
+Start-Sleep 2
+ClickOn 'Start hand in' | Out-Null
+Start-Sleep 4
+Check 'button changes to stop' ([bool](Find 'Stop hand in'))
 Shot 'handin-open'
 if (Tray 'Hand in files') {
   Shot 'handin-name'
@@ -251,6 +269,17 @@ Start-Sleep 8
 Shot 'close-now'
 Check 'all programs closed' ((Windows).Count -eq 0) ((Windows).ProcessName -join ', ')
 Check 'Windows and Veyon keep running' ((Get-Process explorer -ErrorAction SilentlyContinue) -and !$m.HasExited -and (Get-Service VeyonService).Status -eq 'Running') "services: $services, now $(@(Get-Service | Where-Object Status -eq 'Running').Count)"
+
+# choose a program with the file dialog
+Ribbon 'Send' 'Start app' 2
+ClickOn 'Browse...' | Out-Null; Start-Sleep 3
+Shot 'browse'
+Keys 'C:\Windows\System32\notepad.exe{ENTER}'; Start-Sleep 2
+Shot 'browse-notepad'
+ClickOn 'OK' | Out-Null
+Check 'chosen program starts' (WaitFor 15 { Get-Process notepad -ErrorAction SilentlyContinue })
+Shot 'browse-started'
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 Publish '5b New functions'
 
 # lock
