@@ -1,84 +1,85 @@
 # quick test of the newest functions only, uses the functions of the complete test
 $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot/windows-test.ps1", [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
+$script:failed = @()
+function Check($name, $ok, $details = '') { Say "$(if ($ok) { 'OK  ' } else { 'FAIL' }) $name $details"; if (!$ok) { $script:failed += $name } }
 $AE = [System.Windows.Automation.AutomationElement]
+Add-Type 'using System; using System.Runtime.InteropServices; public class X { [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr w); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr w, out int p); }'
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop | Out-Null } catch { }
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
 Say "installing $($setup.Name)"
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
 Start-Process $setup.FullName -ArgumentList '/S' -Wait
-Say "installed in $([int]$sw.Elapsed.TotalSeconds) s"
 $dir = "$env:ProgramFiles\Veyon"; $cli = "$dir\veyon-cli.exe"
 Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 student-pc"
 & $cli authkeys create teacher | Out-Null
 & $cli config set Authentication/Method 1 | Out-Null
 & $cli config set Logging/LogLevel 5 | Out-Null
-& $cli config set Master/AutoSelectCurrentLocation true | Out-Null
-& $cli config set Master/AutoOpenComputerSelectPanel true | Out-Null
 & $cli networkobjects add location 'Room 237' | Out-Null
 & $cli networkobjects add computer 'A-student' 'student-pc' '' 'Room 237' | Out-Null
-& $cli networkobjects add computer $env:COMPUTERNAME $env:COMPUTERNAME '' 'Room 237' | Out-Null
 & $cli service restart | Out-Null
 Start-Sleep 6
-
 $m = Start-Process "$dir\veyon-master.exe" -PassThru
 Start-Sleep 12
 $m.Refresh(); $h = $m.MainWindowHandle
-[W]::ShowWindow($h, 3) | Out-Null; Front; Start-Sleep 2
-Shot 'start'
 
-# helpers which are ready before a command is sent, and the time until the computer is locked
-$standby = '5e0b1c9a|b83d2f64'
-function Workers($pattern) { @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match $pattern).Count }
-Check 'two helpers are ready' (WaitFor 30 { (Workers $standby) -ge 2 }) "$(Workers $standby)"
-Start-Sleep 3
-function Corner { $b = New-Object System.Drawing.Bitmap 1, 1; $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(1900, 540, 0, 0, $b.Size); $b.GetPixel(0, 0).ToArgb() }
-$before = Corner
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-Start-Process $cli -ArgumentList 'feature', 'start', 'student-pc', 'ScreenLock' -WindowStyle Hidden
-while ((Corner) -eq $before -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 50 }
-Check 'screen is locked' ((Corner) -ne $before) "after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s including the start of the command"
-Start-Sleep 4; Shot 'locked'
-$sw.Restart()
-Start-Process $cli -ArgumentList 'feature', 'stop', 'student-pc', 'ScreenLock' -WindowStyle Hidden
-while ((Corner) -ne $before -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 50 }
-Check 'screen is unlocked' ((Corner) -eq $before) "after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
-Check 'helpers are ready again' (WaitFor 30 { (Workers $standby) -ge 2 })
-Get-ChildItem "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter VeyonServer.log -ErrorAction SilentlyContinue | ForEach-Object { Select-String -Path $_.FullName -Pattern 'has taken|did not authenticate' | Select-Object -Last 4 | ForEach-Object { Say $_.Line } }
-
-$second = Start-Process "$dir\veyon-master.exe" -PassThru
-Start-Sleep 7
-Check 'second Veyon Master is refused' ([bool](Find 'Another instance of Veyon Master is already running.'))
-if (!$second.HasExited) { $second.Kill() }
-Publish '1 Lock and helpers'
+# secure exam
+function ExamProfile { @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | ForEach-Object { if ($_.CommandLine -match '--user-data-dir="?([^"]+?)"?(\s--|\s*$)') { $Matches[1] } } | Where-Object { $_ -match 'veyon' } | Select-Object -Unique) }
+function Shell { @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0 }
+function TaskManagerOff { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).DisableTaskMgr -eq 1 }
+function Minimized($process) { $process.Refresh(); $process.MainWindowHandle -ne 0 -and [X]::IsIconic($process.MainWindowHandle) }
+function Foreground { $id = 0; [X]::GetWindowThreadProcessId([X]::GetForegroundWindow(), [ref]$id) | Out-Null; (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName }
+Check 'taskbar before the exam' (Shell)
+$editor = Start-Process write.exe -PassThru -ErrorAction SilentlyContinue
+Start-Process notepad.exe; Start-Sleep 4
+$note = Get-Process notepad | Select-Object -First 1
+& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
+Check 'exam opens' (WaitFor 25 { (ExamProfile).Count -gt 0 })
+Start-Sleep 8; Shot 'exam'
+Check 'no taskbar during the exam' (!(Shell))
+Check 'Task Manager is turned off' (TaskManagerOff)
+Check 'open program is minimized' (Minimized $note)
+Check 'exam is in front' ((Foreground) -eq 'msedge') (Foreground)
+Start-Process cmd.exe -ArgumentList '/k', 'title Escape'
+Start-Process notepad.exe; Start-Sleep 5
+Shot 'exam-other-program'
+Check 'exam is still in front' ((Foreground) -eq 'msedge') (Foreground)
+Check 'new programs are minimized' (@(Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 -and ![X]::IsIconic($_.MainWindowHandle) }).Count -eq 0)
+Start-Sleep 8
+Check 'taskbar does not come back' (!(Shell))
+& $cli feature start student-pc EndExam | Out-Host
+Check 'taskbar after the exam' (WaitFor 25 { Shell })
+Start-Sleep 8; Shot 'after-exam'
+Check 'exam is closed' ((ExamProfile).Count -eq 0)
+Check 'Task Manager works again' (!(TaskManagerOff))
+Check 'program is visible again' (!(Minimized $note))
+# the program of the exam crashes
+& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
+WaitFor 25 { (ExamProfile).Count -gt 0 } | Out-Null; Start-Sleep 8
+Get-Process veyon-worker -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+& $cli feature start student-pc EndExam | Out-Host
+Check 'taskbar after a crash' (WaitFor 40 { Shell })
+Check 'Task Manager after a crash' (!(TaskManagerOff))
+# the server is restarted when somebody signs in, and the exam is ended without a teacher
+& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
+WaitFor 25 { (ExamProfile).Count -gt 0 } | Out-Null; Start-Sleep 8
+Restart-Service VeyonService -Force
+Check 'exam opens again' (WaitFor 60 { (ExamProfile).Count -gt 0 }); Start-Sleep 12; Shot 'exam-again'
+Check 'no taskbar after opening it again' (!(Shell))
+& $cli feature start student-pc EndExam | Out-Host
+Check 'taskbar at the end' (WaitFor 40 { Shell })
+Check 'Task Manager at the end' (!(TaskManagerOff))
+Get-Process notepad, wordpad, msedge -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process cmd -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -match 'Escape' | Stop-Process -Force
+Get-ChildItem "$env:SystemRoot\SystemTemp", "$env:SystemRoot\Temp" -Filter VeyonServer.log -ErrorAction SilentlyContinue | ForEach-Object { Select-String -Path $_.FullName -Pattern 'has taken|taskbar|did not authenticate' | Select-Object -Last 6 | ForEach-Object { Say $_.Line } }
+Publish '1 Secure exam'
+$examFailed = $script:failed.Count
 
 . $PSScriptRoot/websites.ps1
 
-function ExamProfile { @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | ForEach-Object { if ($_.CommandLine -match '--user-data-dir="?([^"]+?)"?(\s--|\s*$)') { $Matches[1] } } | Where-Object { $_ -match 'veyon' } | Select-Object -Unique) }
-& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":1}' | Out-Host
-Start-Sleep 10
-$profiles = ExamProfile
-Check 'exam opens in Edge' ($profiles.Count -gt 0) ($profiles -join ', ')
-# the server is restarted when a student signs in
-Stop-Service VeyonService -Force; Start-Sleep 2
-Get-Process msedge, veyon-worker -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
-Check 'exam is closed' ((ExamProfile).Count -eq 0)
-Start-Service VeyonService
-Check 'exam opens again after signing in' (WaitFor 60 { (ExamProfile).Count -gt 0 }); Start-Sleep 3; Shot 'exam-again'
-$profiles = ExamProfile
-& $cli feature start student-pc EndExam | Out-Host
-Start-Sleep 8
-Check 'history and logins of the exam deleted' ($profiles.Count -gt 0 -and @($profiles | Where-Object { Test-Path $_ }).Count -eq 0)
-$policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-Set-ItemProperty $policy LegalNoticeCaption 'Notice'; Set-ItemProperty $policy LegalNoticeText 'Accept the rules'
-$sw = [System.Diagnostics.Stopwatch]::StartNew()
-& $cli feature start student-pc StartExam '{"url":"https://example.com","browser":0}' | Out-Host
-Check 'Edge at once on a computer with a notice before signing in' (WaitFor 12 { (ExamProfile).Count -gt 0 }) "after $([math]::Round($sw.Elapsed.TotalSeconds, 1)) s"
-& $cli feature start student-pc EndExam | Out-Host
-Set-ItemProperty $policy LegalNoticeCaption ''; Set-ItemProperty $policy LegalNoticeText ''
-Start-Sleep 5
-Publish '4 Exam'
-
-$m.CloseMainWindow() | Out-Null
-Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
-Publish '5 End'
+& $cli feature start student-pc CheckWindowsUpdates | Out-Host
+Check 'page of Windows Update' (WaitFor 20 { Get-Process SystemSettings -ErrorAction SilentlyContinue })
+Start-Sleep 5; Shot 'windows-update'
+Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-20); Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
+Say "FAILED: $($script:failed -join ', ')"
+Publish '2 Windows Update'
+if ($examFailed) { exit 1 }
