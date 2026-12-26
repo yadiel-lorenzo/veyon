@@ -1,0 +1,8 @@
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -236,2 +236,4 @@ QListWidgetItem* ChatMasterWindow::conversation(ConversationId id)
+ 	auto item = new QListWidgetItem;
++	// without a fixed height the rows overlap because of the spacing added by the theme
++	item->setSizeHint(QSize(0, m_conversations->fontMetrics().height() + 14));
+ 	item->setData(Qt::UserRole, id);
