@@ -1,0 +1,33 @@
+diff --git a/nsis/veyon.nsi.in b/nsis/veyon.nsi.in
+--- a/nsis/veyon.nsi.in
++++ b/nsis/veyon.nsi.in
+@@ -243,2 +243,7 @@ ${IfNot} ${Errors}
+ ${EndIf}
++# computers of students which are updated by the teacher never get Veyon Master
++StrCpy $R2 $EXEDIR "" -12
++${If} $R2 == "\VeyonUpdate"
++  !insertmacro UnselectSection ${SEC_MASTER}
++${EndIf}
+ ${GetOptions} $R0 "/NoInterception" $R1
+@@ -262,2 +267,8 @@ WriteUninstaller "$INSTDIR\uninstall.exe"
+ 
++# may be left over from a previous version, the program itself has been deleted already
++${IfNot} ${SectionIsSelected} ${SEC_MASTER}
++  Delete "$SMPROGRAMS\Veyon\Veyon Master.lnk"
++  Delete "$DESKTOP\Veyon Master.lnk"
++${EndIf}
++
+ ${GetParameters} $R0
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+@@ -158,7 +158,4 @@ void ClientUpdateFeaturePlugin::install(const QString& fileName)
+ {
+-	QStringList arguments{QStringLiteral("/S")};
+-	if (QFile::exists(QCoreApplication::applicationDirPath() + QStringLiteral("/veyon-master.exe")) == false)
+-	{
+-		arguments.append(QStringLiteral("/NoMaster"));
+-	}
++	// students never get Veyon Master
++	const QStringList arguments{QStringLiteral("/S"), QStringLiteral("/NoMaster")};
+ 
