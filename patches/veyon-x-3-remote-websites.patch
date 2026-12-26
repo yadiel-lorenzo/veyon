@@ -1,0 +1,341 @@
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -42,2 +42,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	m_chatButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"))),
++	m_refreshButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Refresh), tr("Refresh"), {}, tr("Load the picture again if it is black or does not change"))),
+ 	m_screenshotButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Camera), tr("Screenshot"))),
+@@ -65,2 +66,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	connect(m_chatButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::openChat);
++	connect(m_refreshButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::refresh);
+ 	connect(m_exitButton, &QAbstractButton::clicked, parent, &QWidget::close);
+@@ -108,2 +110,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	}
++	layout->addWidget(m_refreshButton);
+ 	layout->addWidget(m_screenshotButton);
+@@ -381,2 +384,7 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ 	setViewOnly(startViewOnly);
++
++	slowDownThumbnails(true);
++
++	connect(&m_imageCheckTimer, &QTimer::timeout, this, &RemoteAccessWidget::checkImage);
++	m_imageCheckTimer.start(ImageCheckInterval);
+ }
+@@ -387,2 +395,4 @@ RemoteAccessWidget::~RemoteAccessWidget()
+ {
++	slowDownThumbnails(false);
++
+ 	delete m_vncView;
+@@ -581,2 +591,65 @@ void RemoteAccessWidget::takeScreenshot()
+ 
++// turns on the remote screen, draws it again and transfers it from scratch
++void RemoteAccessWidget::refresh()
++{
++	// see TeacherWatchPlugin
++	static constexpr auto RefreshScreenCommand = FeatureMessage::Command(2);
++	m_computerControlInterface->sendFeatureMessage(FeatureMessage{Feature::Uid("5ac0f7e2-1b9d-4836-a4e5-c20d8f63b719"), RefreshScreenCommand});
++
++	QTimer::singleShot(RefreshDelay, m_vncView, [this]() { m_vncView->connection()->restart(); });
++}
++
++
++
++// the picture sometimes stays black, e.g. if the remote screen has been off
++void RemoteAccessWidget::checkImage()
++{
++	const auto connection = m_vncView->connection();
++	if (connection->isConnected() == false || m_automaticRefreshs >= MaximumAutomaticRefreshs)
++	{
++		return;
++	}
++
++	const auto image = connection->image();
++	const auto step = std::max(1, image.width() / 97);
++	for (int y = 0; y < image.height(); y += step)
++	{
++		const auto line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
++		for (int x = 0; x < image.width(); x += step)
++		{
++			if ((line[x] & 0xffffff) != 0)
++			{
++				m_automaticRefreshs = 0;
++				return;
++			}
++		}
++	}
++
++	++m_automaticRefreshs;
++	refresh();
++}
++
++
++
++// leaves the network and the processor to the computer which is being controlled
++void RemoteAccessWidget::slowDownThumbnails(bool slowDown)
++{
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (master == nullptr)
++	{
++		return;
++	}
++
++	ComputerControlInterface::setThumbnailsSlowedDown(slowDown);
++	for (const auto& computer : master->allComputerControlInterfaces())
++	{
++		if (computer != m_computerControlInterface)
++		{
++			computer->setUpdateMode(computer->updateMode());
++		}
++	}
++}
++
++
++
+ void RemoteAccessWidget::openChat()
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -6,2 +6,3 @@
+ #include <QTimeLine>
++#include <QTimer>
+ #include <QWidget>
+@@ -52,2 +53,3 @@ private:
+ 	ToolButton* m_chatButton;
++	ToolButton* m_refreshButton;
+ 	ToolButton* m_screenshotButton;
+@@ -83,2 +85,3 @@ public:
+ 	void openChat();
++	void refresh();
+ 
+@@ -99,2 +102,4 @@ private:
+ 	void updateRemoteAccessTitle();
++	void checkImage();
++	void slowDownThumbnails(bool slowDown);
+ 
+@@ -105,2 +110,8 @@ private:
+ 	static constexpr int AppearDelay = 500;
++	static constexpr int ImageCheckInterval = 4000;
++	static constexpr int RefreshDelay = 300;
++	static constexpr int MaximumAutomaticRefreshs = 3;
++
++	QTimer m_imageCheckTimer;
++	int m_automaticRefreshs{0};
+ 
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -10,2 +10,7 @@
+ 
++#ifdef Q_OS_WIN
++#include <winsock2.h>
++#include <windows.h>
++#endif
++
+ 
+@@ -115,2 +120,7 @@ bool TeacherWatchPlugin::handleFeatureMessage(VeyonServerInterface& server, cons
+ 
++	if (message.featureUid() == m_feature.uid() && message.command<Command>() == Command::RefreshScreen)
++	{
++		wakeScreen();
++	}
++
+ 	// all other messages show that a teacher is connected as well
+@@ -166,2 +176,6 @@ void TeacherWatchPlugin::check()
+ 
++	keepAwake(std::any_of(m_teachers.constBegin(), m_teachers.constEnd(), [](const Teacher& teacher) {
++		return teacher.lastMessage.elapsed() < AwakeTimeout;
++	}));
++
+ 	if (m_teacherHasLeft)
+@@ -191,2 +205,42 @@ void TeacherWatchPlugin::check()
+ 
++// neither the computer nor its screen may go to sleep during a class
++void TeacherWatchPlugin::keepAwake(bool awake)
++{
++	if (awake == m_awake)
++	{
++		return;
++	}
++
++	m_awake = awake;
++
++#ifdef Q_OS_WIN
++	SetThreadExecutionState(awake ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED : ES_CONTINUOUS);
++#endif
++
++	if (awake)
++	{
++		wakeScreen();
++	}
++}
++
++
++
++// Turns on the screen and draws everything again. There is nothing to transfer while the screen is off.
++void TeacherWatchPlugin::wakeScreen()
++{
++#ifdef Q_OS_WIN
++	for (const auto distance : {1, -1})
++	{
++		INPUT input{};
++		input.type = INPUT_MOUSE;
++		input.mi.dx = distance;
++		input.mi.dwFlags = MOUSEEVENTF_MOVE;
++		SendInput(1, &input, sizeof(input));
++	}
++	RedrawWindow(nullptr, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++#endif
++}
++
++
++
+ void TeacherWatchPlugin::liftRestrictions(bool includeExam)
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.h b/plugins/teacherwatch/TeacherWatchPlugin.h
+--- a/plugins/teacherwatch/TeacherWatchPlugin.h
++++ b/plugins/teacherwatch/TeacherWatchPlugin.h
+@@ -28,3 +28,4 @@ public:
+ 		Alive,
+-		Leave
++		Leave,
++		RefreshScreen
+ 	};
+@@ -109,2 +110,4 @@ private:
+ 	void check();
++	void keepAwake(bool awake);
++	static void wakeScreen();
+ 	void liftRestrictions(bool includeExam);
+@@ -122,2 +125,4 @@ private:
+ 	static constexpr qint64 ExamTimeout = 10 * 60 * 1000;
++	// Veyon Master sends messages more often than this
++	static constexpr qint64 AwakeTimeout = 60 * 1000;
+ 	static constexpr qint64 OtherTeacherTimeout = 60 * 1000;
+@@ -136,2 +141,3 @@ private:
+ 	bool m_teacherHasLeft{false};
++	bool m_awake{false};
+ 	QElapsedTimer m_leaveTimer;
+diff --git a/plugins/webcontrol/BrowserPolicy.cpp b/plugins/webcontrol/BrowserPolicy.cpp
+--- a/plugins/webcontrol/BrowserPolicy.cpp
++++ b/plugins/webcontrol/BrowserPolicy.cpp
+@@ -2,3 +2,7 @@
+ 
++#include <algorithm>
++
+ #include <QDateTime>
++#include <QDir>
++#include <QFile>
+ #include <QRegularExpression>
+@@ -20,3 +24,3 @@ constexpr int MaximumWebsites = 900;
+ // page which is shown while the Internet is blocked
+-const auto blockedPage = QStringLiteral("file:///C:/ProgramData/VeyonPages/*");
++const auto blockedPage = QStringLiteral("file:///C:/ProgramData/VeyonPages/");
+ 
+@@ -105,2 +109,101 @@ bool writePolicy(const Browser& browser, const QString& policy, const QStringLis
+ 
++// Browsers read their policies again if Windows tells them that a group policy has changed, which only
++// happens if there is a change in the local group policy. So change a number which nobody else uses.
++bool changeLocalPolicy()
++{
++	const auto folder = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\GroupPolicy");
++	const auto utf16 = [](const QString& text) {
++		return QByteArray(reinterpret_cast<const char*>(text.utf16()), text.size() * qsizetype(sizeof(char16_t)));
++	};
++	const auto number = [](quint32 value) { return QByteArray(reinterpret_cast<const char*>(&value), sizeof(value)); };
++
++	const QByteArray start = utf16(QStringLiteral("[Software\\Policies\\Veyon") + QChar::Null + QStringLiteral(";RefreshBrowsers") + QChar::Null + QLatin1Char(';')) +
++					   number(REG_DWORD) + utf16(QStringLiteral(";")) + number(sizeof(quint32)) + utf16(QStringLiteral(";"));
++
++	QFile policyFile(folder + QStringLiteral("\\Machine\\Registry.pol"));
++	QByteArray policy;
++	if (policyFile.exists())
++	{
++		if (policyFile.open(QFile::ReadOnly) == false)
++		{
++			return false;
++		}
++		policy = policyFile.readAll();
++		policyFile.close();
++	}
++	if (policy.isEmpty())
++	{
++		policy = QByteArrayLiteral("PReg") + number(1);
++	}
++	else if (policy.startsWith("PReg") == false)
++	{
++		return false;
++	}
++
++	const auto value = number(quint32(QDateTime::currentMSecsSinceEpoch()));
++	if (const auto position = policy.indexOf(start); position >= 0)
++	{
++		policy.replace(position + start.size(), value.size(), value);
++	}
++	else
++	{
++		policy += start + value + utf16(QStringLiteral("]"));
++	}
++
++	QFile infoFile(folder + QStringLiteral("\\gpt.ini"));
++	QStringList lines;
++	if (infoFile.exists())
++	{
++		if (infoFile.open(QFile::ReadOnly) == false)
++		{
++			return false;
++		}
++		lines = QString::fromLatin1(infoFile.readAll()).split(QRegularExpression(QStringLiteral("[\\r\\n]+")), Qt::SkipEmptyParts);
++		infoFile.close();
++	}
++
++	const auto findLine = [&lines](const QString& key) {
++		const auto it = std::find_if(lines.begin(), lines.end(), [&key](const QString& line) {
++			return line.trimmed().startsWith(key + QLatin1Char('='), Qt::CaseInsensitive);
++		});
++		if (it != lines.end())
++		{
++			return int(it - lines.begin());
++		}
++		if (lines.isEmpty())
++		{
++			lines.append(QStringLiteral("[General]"));
++		}
++		lines.insert(1, key + QLatin1Char('='));
++		return 1;
++	};
++
++	// registry settings
++	const auto extension = QStringLiteral("[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]");
++	const auto extensionLine = findLine(QStringLiteral("gPCMachineExtensionNames"));
++	if (lines[extensionLine].contains(QStringLiteral("{35378EAC-683F-11D2-A89A-00C04FBBCFA2}"), Qt::CaseInsensitive) == false)
++	{
++		lines[extensionLine].insert(lines[extensionLine].indexOf(QLatin1Char('=')) + 1, extension);
++	}
++
++	// the lower half is the version for the computer, the upper half the one for users
++	const auto versionLine = findLine(QStringLiteral("Version"));
++	const auto version = lines[versionLine].section(QLatin1Char('='), 1).trimmed().toUInt();
++	const auto computerVersion = (version & 0xffff) >= 0xffff ? 1 : (version & 0xffff) + 1;
++	lines[versionLine] = QStringLiteral("Version=%1").arg((version & 0xffff0000) | computerVersion);
++
++	const auto write = [](QFile& file, const QByteArray& data) {
++		if (file.open(QFile::WriteOnly | QFile::Truncate) == false)
++		{
++			return false;
++		}
++		const auto success = file.write(data) == data.size();
++		file.close();
++		return success;
++	};
++
++	return QDir().mkpath(folder + QStringLiteral("\\Machine")) && write(policyFile, policy) &&
++		   write(infoFile, (lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toLatin1());
++}
++
+ // makes running browsers read their policies again instead of having to restart them
+@@ -108,2 +211,7 @@ void refreshBrowsers()
+ {
++	if (changeLocalPolicy() == false)
++	{
++		vWarning() << "could not change the local group policy";
++	}
++
+ 	if (RefreshPolicyEx(TRUE, RP_FORCE) == FALSE)
