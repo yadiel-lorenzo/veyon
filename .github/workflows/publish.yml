@@ -1,0 +1,40 @@
+name: "Publish update"
+# Publishes an installer which has been built and tested: publish.txt contains the number of the
+# build in the first line and the news in the other lines
+on:
+  push:
+    branches: [ "updates" ]
+    paths: [ "publish.txt" ]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish
+        run: |
+          set -euo pipefail
+          run=$(head -n 1 publish.txt | tr -cd '0-9')
+          tail -n +2 publish.txt > /tmp/notes.txt
+          test "$(gh run view "$run" --json conclusion,headBranch,workflowName -q '.conclusion+" "+.headBranch+" "+.workflowName')" = "success internet-access-control Build Windows installer"
+          gh run download "$run" -n veyon-windows-installer -D /tmp/out
+          file=$(ls /tmp/out/*.exe)
+          version=$(basename "$file" | sed -nE 's/^veyon-([0-9.]+)-win64-setup\.exe$/\1/p')
+          test -n "$version"
+          sha=$(sha256sum "$file" | cut -d ' ' -f 1)
+          gh release create "update-$version" "$file" --target "$GITHUB_SHA" --title "Veyon $version" --notes-file /tmp/notes.txt
+          jq -n --arg version "$version" --arg sha256 "$sha" --rawfile notes /tmp/notes.txt \
+            --arg url "https://github.com/$GH_REPO/releases/download/update-$version/$(basename "$file")" \
+            '{version: $version, url: $url, sha256: $sha256, notes: $notes}' > latest.json
+          cat latest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json
+          git commit -m "Veyon $version"
+          git push
+          echo "::notice title=Published::Veyon $version"
