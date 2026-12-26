@@ -1,0 +1,8 @@
+diff --git a/plugins/webcontrol/WebsiteGuard.cpp b/plugins/webcontrol/WebsiteGuard.cpp
+--- a/plugins/webcontrol/WebsiteGuard.cpp
++++ b/plugins/webcontrol/WebsiteGuard.cpp
+@@ -194,3 +194,3 @@ bool isNewTab(const QString& address)
+ 	const auto text = address.trimmed();
+-	return text.isEmpty() || text.startsWith(QStringLiteral("edge://newtab")) || text.startsWith(QStringLiteral("chrome://newtab")) ||
++	return text.isEmpty() || text == QStringLiteral("about:blank") || text.startsWith(QStringLiteral("edge://newtab")) || text.startsWith(QStringLiteral("chrome://newtab")) ||
+ 		   text.startsWith(QStringLiteral("chrome://new-tab-page")) ||
