@@ -1,50 +1,225 @@
-# Which way of refreshing policies is noticed by a browser which is already running?
+# Installs Veyon and uses all added features with one connected computer and 32 computers which are powered off
+$ErrorActionPreference = 'Continue'
+New-Item -ItemType Directory -Force results | Out-Null
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System; using System.Runtime.InteropServices;
-public class P {
- [DllImport("userenv.dll", SetLastError=true)] public static extern bool RefreshPolicyEx(bool machine, uint opt);
- [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr OpenEvent(uint a, bool i, string n);
- [DllImport("kernel32.dll", SetLastError=true)] public static extern bool SetEvent(IntPtr h);
- [DllImport("kernel32.dll", SetLastError=true)] public static extern bool PulseEvent(IntPtr h);
+public class W {
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e);
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int c);
+ [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,UIntPtr w,IntPtr l,uint f,uint t,out UIntPtr r);
+ [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+ [DllImport("user32.dll")] static extern bool EnumWindows(P p,IntPtr l);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+ delegate bool P(IntPtr h,IntPtr l);
+ // windows which receive the clicks on the icons next to the clock
+ public static System.Collections.Generic.List<IntPtr> TrayWindows(){ var r=new System.Collections.Generic.List<IntPtr>(); EnumWindows((h,l)=>{ var s=new System.Text.StringBuilder(256); GetClassName(h,s,256); uint p; GetWindowThreadProcessId(h,out p); string n=""; try{n=System.Diagnostics.Process.GetProcessById((int)p).ProcessName;}catch{} if(s.ToString().Contains("TrayIcon")&&n.StartsWith("veyon-worker")) r.Add(h); return true;},IntPtr.Zero); return r; }
+ public static bool Alive(IntPtr h){ UIntPtr r; return SendMessageTimeout(h,0,UIntPtr.Zero,IntPtr.Zero,2,500,out r)!=IntPtr.Zero; }
+ public static void Click(int x,int y){ SetCursorPos(x,y); System.Threading.Thread.Sleep(150); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
 '@
-function Say($t) { Write-Host "[TEST] $t" }
-New-Item -ItemType Directory -Force results | Out-Null; 'x' | Set-Content results\x.txt
-$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-$k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
-function Block { New-Item -Force "$k\URLBlocklist" | Out-Null; Set-ItemProperty "$k\URLBlocklist" 1 '*'; New-Item -Force "$k\URLAllowlist" | Out-Null; Set-ItemProperty "$k\URLAllowlist" 1 'microsoft.com' }
-function Unblock { Remove-Item "$k\URLBlocklist", "$k\URLAllowlist" -Recurse -Force -ErrorAction SilentlyContinue }
-function Start-Edge { $script:p = Start-Process $edge -PassThru -ArgumentList '--no-first-run', '--remote-debugging-port=9333', '--remote-allow-origins=*', "--user-data-dir=$env:TEMP\edge$(Get-Random)", 'https://example.com'; Start-Sleep 8 }
-function Blocked {
+# results are also shown on the page of the run
+$script:lines = @()
+function Say($t) { Write-Host "[TEST] $t"; $script:lines += "$t" }
+function Check($name, $ok, $details = '') { Say "$(if ($ok) { 'OK  ' } else { 'FAIL' }) $name $details" }
+function Publish($title) { if ($script:lines) { Write-Host "::notice title=$title::$((($script:lines -join "`n").Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A')))"; $script:lines = @() } }
+function Shot($name) {
   try {
-    $t = Invoke-RestMethod -Method Put "http://127.0.0.1:9333/json/new?https://example.org/?$(Get-Random)"
-    Start-Sleep 2
-    $ws = New-Object System.Net.WebSockets.ClientWebSocket
-    $ws.ConnectAsync($t.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
-    $b = [Text.Encoding]::UTF8.GetBytes('{"id":1,"method":"Runtime.evaluate","params":{"expression":"document.body.innerText"}}')
-    $ws.SendAsync([ArraySegment[byte]]$b, 'Text', $true, [Threading.CancellationToken]::None).Wait()
-    $r = New-Object byte[] 65536
-    $x = $ws.ReceiveAsync([ArraySegment[byte]]$r, [Threading.CancellationToken]::None); $x.Wait()
-    $s = [Text.Encoding]::UTF8.GetString($r, 0, $x.Result.Count)
-    if ($s -match 'blocked|ERR_BLOCKED') { 'BLOCKED' } elseif ($s -match 'documentation examples') { 'open' } else { $s.Substring(0, [Math]::Min(200, $s.Length)) }
-  } catch { "error $_" }
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+    $bmp.Save("$pwd\results\$name.png")
+    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75))
+    $ms = New-Object System.IO.MemoryStream
+    $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "[SHOT:$name]$([Convert]::ToBase64String($ms.ToArray()))"
+  } catch { Say "screenshot failed: $_" }
 }
-function WaitBlocked($seconds) { $sw = [Diagnostics.Stopwatch]::StartNew(); do { $r = Blocked; if ($r -ne 'open') { return "$r after $([int]$sw.Elapsed.TotalSeconds) s" }; Start-Sleep 2 } while ($sw.Elapsed.TotalSeconds -lt $seconds); "still $r after $seconds s" }
-function Stop-Edge { Stop-Process -Name msedge -Force -ErrorAction SilentlyContinue; Unblock; Start-Sleep 3 }
+$start = Get-Date
+$setup = Get-ChildItem installer\*.exe | Select-Object -First 1
+Say "installing $($setup.Name)"
+Start-Process $setup.FullName -ArgumentList '/S' -Wait
+$dir = "$env:ProgramFiles\Veyon"
+$cli = "$dir\veyon-cli.exe"
 
-Block; Start-Edge; Say "policy set before the start: $(WaitBlocked 5)"; Stop-Edge
-Start-Edge; Say "no policy: $(Blocked)"; Block; Say "registry only: $(WaitBlocked 15)"; Stop-Edge
-Start-Edge; Block; Say "RefreshPolicyEx force: $([P]::RefreshPolicyEx($true, 1)) $([Runtime.InteropServices.Marshal]::GetLastWin32Error()); $(WaitBlocked 40)"; Stop-Edge
-Start-Edge; Block; Say "RefreshPolicyEx: $([P]::RefreshPolicyEx($true, 0)); $(WaitBlocked 40)"; Stop-Edge
-Start-Edge; Block; $o = gpupdate /target:computer /force; Say "gpupdate: $(WaitBlocked 30)"; Stop-Edge
-foreach ($n in 'Global\userenv: Machine Group Policy has been applied', 'userenv: Machine Group Policy has been applied') {
-  $h = [P]::OpenEvent(2, $false, $n)
-  Say "event '$n': $h $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
-  if ($h -ne [IntPtr]::Zero) {
-    Start-Edge; Block; Say "PulseEvent $([P]::PulseEvent($h)): $(WaitBlocked 15)"
-    if ((Blocked) -eq 'open') { Say "SetEvent $([P]::SetEvent($h)): $(WaitBlocked 15)" }
-    Unblock; [P]::PulseEvent($h) | Out-Null; Start-Sleep 3; Say "unblocked again: $(Blocked)"
-    Stop-Edge
+# another name for this computer, which Veyon Master treats like a computer of a student
+Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 student-pc"
+
+& $cli authkeys create teacher | Out-Null
+& $cli config set Authentication/Method 1 | Out-Null
+& $cli config set Logging/LogLevel 5 | Out-Null
+& $cli config set Master/AutoSelectCurrentLocation true | Out-Null
+& $cli networkobjects add location "Room 237" | Out-Null
+& $cli networkobjects add computer 'A-student' 'student-pc' "" "Room 237" | Out-Null
+& $cli networkobjects add computer $env:COMPUTERNAME $env:COMPUTERNAME "" "Room 237" | Out-Null
+foreach ($i in 1..32) { $n = '237-{0:d2}' -f $i; & $cli networkobjects add computer $n $n "" "Room 237" | Out-Null }
+& $cli service restart | Out-Null
+Start-Sleep 6
+Say "processes: $((Get-Process veyon-* | ForEach-Object { "$($_.Name)/$($_.SessionId)" }) -join ' ')"
+
+$m = Start-Process "$dir\veyon-master.exe" -PassThru
+Start-Sleep 15
+$m.Refresh(); $h = $m.MainWindowHandle
+Say "master window '$($m.MainWindowTitle)'"
+[W]::ShowWindow($h, 3) | Out-Null
+[W]::SetForegroundWindow($h) | Out-Null
+Start-Sleep 3
+Shot 'master'
+
+
+$AE = [System.Windows.Automation.AutomationElement]
+# visible element with the given name in any Veyon process
+function Find($name) {
+  $all = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  $ids = @(Get-Process veyon-* | ForEach-Object Id)
+  foreach ($w in $all) {
+    if ($ids -notcontains $w.Current.ProcessId) { continue }
+    if ($w.Current.Name -eq $name) { return $w }
+    foreach ($n in $name, "$([char]0x2713) $name") {
+      foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition ($AE::NameProperty), $n))) {
+        $r = $e.Current.BoundingRectangle
+        if (!$e.Current.IsOffscreen -and !$r.IsEmpty -and $r.Width -gt 4) { return $e }
+      }
+    }
   }
 }
+function ClickOn($name) {
+  $e = Find $name
+  if (!$e) { Say "FAIL '$name' not found"; return $false }
+  $r = $e.Current.BoundingRectangle
+  [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+  return $true
+}
+function Front { [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 500 }
+function Keys($k) { [System.Windows.Forms.SendKeys]::SendWait($k) }
+function Frozen($seconds) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew(); $frozen = 0.0
+  while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+    if ($m.HasExited) { return "MASTER CRASHED 0x$('{0:X}' -f $m.ExitCode)" }
+    $a = $sw.Elapsed.TotalSeconds
+    if (![W]::Alive($h)) { $frozen += $sw.Elapsed.TotalSeconds - $a }
+    Start-Sleep -Milliseconds 100
+  }
+  "(frozen $([math]::Round($frozen, 1)) s)"
+}
+function Ribbon($tab, $button, $wait = 6) {
+  Front
+  if (!(ClickOn $tab)) { return }
+  Start-Sleep 1
+  if (ClickOn $button) { Say "     $tab > $button $(Frozen $wait)" }
+}
+function Rule { netsh advfirewall firewall show rule name="Veyon Internet Access Control" | Out-Null; $LASTEXITCODE -eq 0 }
+function WaitFor($seconds, $condition) { $sw = [System.Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $seconds) { if (& $condition) { return $true }; Start-Sleep 1 }; $false }
+# right click on the icon of the student next to the clock
+function Tray($item) {
+  $windows = [W]::TrayWindows()
+  if ($windows.Count -eq 0) { Say 'FAIL no icon next to the clock'; return $false }
+  [W]::PostMessage($windows[0], 0x8000 + 101, [IntPtr](400 + 400 * 65536), [IntPtr]0x7B) | Out-Null
+  Start-Sleep 2
+  Shot "tray-$($item -replace ' ', '-')"
+  $ok = ClickOn $item
+  if (!$ok) { Keys '{ESC}' }
+  Start-Sleep 3
+  $ok
+}
+
+# window and ribbon
+Check 'Veyon Master is open' ($h -ne 0 -and [W]::Alive($h)) $m.MainWindowTitle
+foreach ($t in 'Manage', 'Send', 'Restrict', 'Class', 'Administer', 'Home') { Front; Check "tab $t" (ClickOn $t); Start-Sleep 1; Shot "tab-$t" }
+Check 'service is running' ((Get-Service VeyonService).Status -eq 'Running')
+Check 'Explorer: Share with Veyon' (Test-Path -LiteralPath 'HKLM:\Software\Classes\*\shell\VeyonShare\command')
+Publish '1 Window'
+
+# help
+Check 'icon next to the clock' ([W]::TrayWindows().Count -gt 0)
+if (Tray 'Ask for help') { Check 'teacher sees the request' (WaitFor 6 { Find 'Help needed' }); Shot 'help' }
+Check 'student can cancel' (Tray 'Cancel help request')
+Tray 'Ask for help' | Out-Null
+Ribbon 'Class' 'Clear all requests' 4
+Shot 'help-cleared'
+Publish '2 Help'
+
+# chat
+if (Tray 'Chat with teacher') { Check 'chat window of the teacher opens' ([bool](Find 'My name in the chat:')); Shot 'chat' }
+Keys '%{F4}'
+Publish '3 Chat'
+
+# hand in
+New-Item -ItemType Directory -Force 'C:\HandIn', 'C:\Student' | Out-Null
+'my essay' | Set-Content 'C:\Student\essay.txt'
+Ribbon 'Class' 'Hand in' 4
+Shot 'handin-folder'
+Keys 'C:\HandIn'; Start-Sleep 1; Keys '{ENTER}'; Start-Sleep 2
+if (Find 'Select Folder') { ClickOn 'Select Folder' | Out-Null }
+Start-Sleep 5
+Shot 'handin-open'
+if (Tray 'Hand in files') {
+  Shot 'handin-name'
+  Check 'name can be skipped' (ClickOn 'Continue without name'); Start-Sleep 4
+  if (ClickOn 'Choose files...') {
+    Start-Sleep 3; Keys 'C:\Student\essay.txt{ENTER}'; Start-Sleep 3
+    Shot 'handin-chosen'
+    $w = Find 'Hand in files'
+    $b = if ($w) { $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition ($AE::NameProperty), 'Hand in')) }
+    if ($b) { $r = $b.Current.BoundingRectangle; [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) }
+    Start-Sleep 8
+    Shot 'handin-sent'
+  }
+}
+$files = @(Get-ChildItem C:\HandIn -File)
+Check 'file handed in' ($files.Count -eq 1 -and (Get-Content $files[0].FullName) -eq 'my essay') ($files.Name -join ', ')
+Publish '4 Hand in'
+
+# restrictions
+Ribbon 'Restrict' 'Block Internet' 8
+Check 'Internet blocked' (Rule); Shot 'blocked'
+Ribbon 'Restrict' 'Block Internet' 8
+Check 'Internet allowed' (!(Rule))
+Ribbon 'Restrict' 'Mute computers' 5
+Ribbon 'Restrict' 'Block printing' 8
+Check 'printing blocked' ((Get-Service Spooler).Status -eq 'Stopped')
+Ribbon 'Restrict' 'Turn off camera' 5
+Shot 'restricted'
+Ribbon 'Restrict' 'Allow everything' 8
+Check 'printing allowed' ((Get-Service Spooler).Status -eq 'Running')
+Publish '5 Restrictions'
+
+# lock
+Ribbon 'Manage' 'Lock' 8
+Shot 'locked'
+& $cli feature stop student-pc ScreenLock | Out-Null
+Start-Sleep 5
+Shot 'unlocked'
+Check 'Veyon Master after the lock' (!$m.HasExited -and [W]::Alive($h))
+
+# share from Explorer on the computer of the teacher
+Start-Process "$dir\veyon-wcli.exe" -ArgumentList 'share', 'send', '"C:\Student\essay.txt"'
+Start-Sleep 6
+Shot 'share'
+Check 'Share with Veyon opens a window' ([bool](Find 'Send files to students') -or [bool](Find 'Send'))
+Keys '{ESC}'
+Publish '6 Lock and share'
+
+# closing Veyon Master lifts the restrictions
+Ribbon 'Restrict' 'Block Internet' 8
+$before = Rule
+if (!$m.HasExited) { $m.CloseMainWindow() | Out-Null }
+Start-Sleep 3
+Shot 'closed'
+Check 'closing Veyon allows the Internet again' ($before -and (WaitFor 40 { !(Rule) })) "blocked before: $before, closed: $($m.HasExited)"
+
+# update like it's done by Update PCs
+if (!$m.HasExited) { $m.Kill() }
+$p = Start-Process $setup.FullName -ArgumentList '/S' -PassThru
+Check 'silent update' ($p.WaitForExit(180000))
+Check 'service after the update' (WaitFor 40 { (Get-Service VeyonService -ErrorAction SilentlyContinue).Status -eq 'Running' })
+Check 'settings kept after the update' ((& $cli config get Authentication/Method | Out-String).Trim() -eq '1')
+
+Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $start; Id = 1000, 1002; ProviderName = 'Application Error', 'Application Hang' } -ErrorAction SilentlyContinue | ForEach-Object { Say ("CRASH: " + (($_.Message -split "`n" | Select-Object -First 9) -join ' ; ')) }
+Get-ChildItem "$env:TEMP\Veyon*.log", "$env:SystemRoot\Temp\Veyon*.log", "$env:SystemRoot\SystemTemp\Veyon*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ results; $n = $_.Name; Get-Content $_ | Where-Object { $_ -match 'WARN|CRIT|ERR' } | Select-Object -Last 25 | ForEach-Object { Write-Host "[LOG:$n] $_" } }
 Say 'done'
+Publish '7 Closing and update'
