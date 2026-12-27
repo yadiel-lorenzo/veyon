@@ -1,8 +1,12 @@
-52012330258
-Lock, apps, websites and all other commands are faster, above all on slow computers
-Lock/Unlock and Actions (everything that can be done with a computer) in the remote control window
-The exam opens in Microsoft Edge on computers which ask for Ctrl+Alt+Del
-Closing the chat also closes it on the computers of the students
-Hand in is now called Turn in files
-Computers stay visible while somebody signs in or out
+52028732651
+Send files goes to all computers at once, skips the same file, replaces a different one and confirms that it was saved
+The ribbon only applies to the selected computers, or to everyone if none is selected
+Right click only shows what makes sense for these computers
+Small buttons in the remote control window for the previous and the next computer
+Exams are a secure environment without taskbar and other programs
+The list of approved websites is shown in the same tab, in new tabs and in InPrivate windows
+Turned in files are sorted into a folder for every day
+The chat opens in front of the other windows of the students
+Refresh only reconnects computers which are not connected
+Computers can always be reached again after an exam
 See all changes in About Veyon > What's new
