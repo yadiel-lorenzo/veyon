@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.41",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.41/veyon-4.11.7.41-win64-setup.exe",
-  "sha256": "8bc4c8b90e73620c64802e430fcfd125fdd34fe691880fb59b99018419b31b14",
-  "notes": "Lock, apps, websites and all other commands are faster, above all on slow computers\nLock/Unlock and Actions (everything that can be done with a computer) in the remote control window\nThe exam opens in Microsoft Edge on computers which ask for Ctrl+Alt+Del\nClosing the chat also closes it on the computers of the students\nHand in is now called Turn in files\nComputers stay visible while somebody signs in or out\nSee all changes in About Veyon > What's new\n"
+  "version": "4.11.7.48",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.48/veyon-4.11.7.48-win64-setup.exe",
+  "sha256": "1f6dad412aa21dcab5d358dad78ffd92dcb0c175c4b7376579cd46e6f77759a1",
+  "notes": "Send files goes to all computers at once, skips the same file, replaces a different one and confirms that it was saved\nThe ribbon only applies to the selected computers, or to everyone if none is selected\nRight click only shows what makes sense for these computers\nSmall buttons in the remote control window for the previous and the next computer\nExams are a secure environment without taskbar and other programs\nThe list of approved websites is shown in the same tab, in new tabs and in InPrivate windows\nTurned in files are sorted into a folder for every day\nThe chat opens in front of the other windows of the students\nRefresh only reconnects computers which are not connected\nComputers can always be reached again after an exam\nSee all changes in About Veyon > What's new\n"
 }
