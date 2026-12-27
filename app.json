@@ -1,7 +1,7 @@
 {
-  "code": 8,
-  "version": "0.8",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.8/Veyon-Teacher.apk",
-  "sha256": "a7fbf77c01fdec469acf839133ae61e6e60cbd125c5e9d1d624f7195fa79a980",
-  "notes": "- The app stays connected in the background until you tap Disconnect in its notification or close it.\n"
+  "code": 9,
+  "version": "0.9",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.9/Veyon-Teacher.apk",
+  "sha256": "502880efc6fe20db9dc0d6d099e237c7083bb9eed541ccb3ff146292416f38dc",
+  "notes": "- The app looks for updates and installs them even if no PC is connected or no login has been set up. Update turns red when there is a new version.\n- Small buttons on both sides of the screen of a PC open the PC before or after it.\n- More actions while viewing a PC: website, exam, register, power and programs.\n- Restart, Shut down, Sign out of Windows and Close all programs. PCs show \"Restarting...\" or \"Turning off...\" until they are done.\n- Open a website in a private window of Edge (InPrivate).\n- Update > Windows: the PCs look for updates of Windows.\n- The bar above the buttons says which PC gets the command.\n"
 }
