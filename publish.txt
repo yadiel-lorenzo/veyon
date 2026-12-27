@@ -1,4 +1,4 @@
-52180709092
-The picture of a computer does not turn black for a second at the sign-in screen
-The buttons to restrict computers change at once and do not move anymore
-Remote control without a selected computer shows a list and uses the open connection
+52183930156
+Commands are not delayed anymore while somebody signs in to a computer with Veyon Master or the app
+Signing in to a computer is faster
+Less traffic: computers do not send their running time every second
