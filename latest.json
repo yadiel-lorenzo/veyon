@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.48",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.48/veyon-4.11.7.48-win64-setup.exe",
-  "sha256": "1f6dad412aa21dcab5d358dad78ffd92dcb0c175c4b7376579cd46e6f77759a1",
-  "notes": "Send files goes to all computers at once, skips the same file, replaces a different one and confirms that it was saved\nThe ribbon only applies to the selected computers, or to everyone if none is selected\nRight click only shows what makes sense for these computers\nSmall buttons in the remote control window for the previous and the next computer\nExams are a secure environment without taskbar and other programs\nThe list of approved websites is shown in the same tab, in new tabs and in InPrivate windows\nTurned in files are sorted into a folder for every day\nThe chat opens in front of the other windows of the students\nRefresh only reconnects computers which are not connected\nComputers can always be reached again after an exam\nSee all changes in About Veyon > What's new\n"
+  "version": "4.11.7.50",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.50/veyon-4.11.7.50-win64-setup.exe",
+  "sha256": "dd289c69588411ce4d696b660d5e28ecf071284426dbdbb68bd54d602de6cc70",
+  "notes": "Computers can always be unlocked, also slow ones\nLock and Unlock apply to everyone again after a double click on a computer\nLock shows the picture on the sign-in screen of Windows without turning off the mouse and the keyboard\nThe taskbar and the desktop do not disappear anymore when a computer is unlocked\nA double click with remote control unlocks the computer\nBlock Internet, Approved sites only, Block listed sites and All websites: the last command counts\nSee all changes in About Veyon > What's new\n"
 }
