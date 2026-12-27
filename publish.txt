@@ -1,12 +1,8 @@
-52028732651
-Send files goes to all computers at once, skips the same file, replaces a different one and confirms that it was saved
-The ribbon only applies to the selected computers, or to everyone if none is selected
-Right click only shows what makes sense for these computers
-Small buttons in the remote control window for the previous and the next computer
-Exams are a secure environment without taskbar and other programs
-The list of approved websites is shown in the same tab, in new tabs and in InPrivate windows
-Turned in files are sorted into a folder for every day
-The chat opens in front of the other windows of the students
-Refresh only reconnects computers which are not connected
-Computers can always be reached again after an exam
+52072433155
+Computers can always be unlocked, also slow ones
+Lock and Unlock apply to everyone again after a double click on a computer
+Lock shows the picture on the sign-in screen of Windows without turning off the mouse and the keyboard
+The taskbar and the desktop do not disappear anymore when a computer is unlocked
+A double click with remote control unlocks the computer
+Block Internet, Approved sites only, Block listed sites and All websites: the last command counts
 See all changes in About Veyon > What's new
