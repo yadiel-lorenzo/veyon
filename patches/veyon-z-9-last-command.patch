@@ -1,0 +1,65 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -14,2 +14,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The taskbar and the desktop do not disappear and come back anymore after *Unlock* or at the end of a demo in full screen.
++- **Block Internet**, *Approved sites only*, *Block listed sites* and *All websites*: the last command replaces the one before, also if only one computer was selected before.
+ - **Double click or Remote control** unlocks a locked computer, so that it can be used at once. All others stay locked.
+diff --git a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+--- a/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
++++ b/plugins/internetaccess/InternetAccessFeaturePlugin.cpp
+@@ -178,2 +178,16 @@ bool InternetAccessFeaturePlugin::handleFeatureMessage(VeyonServerInterface& ser
+ 
++	// The last command counts: choosing websites (see web control plugin) replaces the blocked Internet
++	static const Feature::Uid webControlUid("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84");
++	if (message.featureUid() == webControlUid)
++	{
++		for (auto& restriction : m_restrictions)
++		{
++			if (restriction.type == Type::Internet && restriction.active)
++			{
++				apply(restriction, false);
++			}
++		}
++		return false;
++	}
++
+ 	for (auto& restriction : m_restrictions)
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.cpp b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+--- a/plugins/webcontrol/WebControlFeaturePlugin.cpp
++++ b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+@@ -154,2 +154,10 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++	// The last command counts: blocking the Internet (command 0, see Internet access plugin) replaces the lists
++	static const Feature::Uid internetAccessUid("3c44749d-abb3-4f46-b5c7-314ab847d7fa");
++	if (message.featureUid() == internetAccessUid && message.command<int>() == 0 && m_mode != BrowserPolicy::Unrestricted)
++	{
++		applyMode(BrowserPolicy::Unrestricted, {});
++		return false;
++	}
++
+ 	if (message.featureUid() != m_webControlFeature.uid() || message.command<Command>() != Command::Apply)
+@@ -162,2 +170,11 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++	applyMode(mode, websites);
++
++	return true;
++}
++
++
++
++void WebControlFeaturePlugin::applyMode(BrowserPolicy::Mode mode, const QStringList& websites)
++{
+ 	if (BrowserPolicy::apply(mode, websites) == false)
+@@ -170,4 +187,2 @@ bool WebControlFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 	refreshBrowsers();
+-
+-	return true;
+ }
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -97,2 +97,3 @@ private:
+ 
++	void applyMode(BrowserPolicy::Mode mode, const QStringList& websites);
+ 	void refreshBrowsers();
