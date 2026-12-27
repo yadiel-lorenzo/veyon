@@ -1,7 +1,7 @@
 {
-  "code": 12,
-  "version": "0.12",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.12/Veyon-Teacher.apk",
-  "sha256": "927034576324a255df5c6f50e8b9235c08669b99a692282edb52e4e73f2b03fd",
-  "notes": "- Small pictures of Windows PCs are not black anymore and need much less of the Wi-Fi.\n- Chat: write to the whole class or to one student and see what students write to you. New messages make a sound and show a notification.\n- In a chat, the menu at the top turns the chat for students off or on, closes the chat on the PCs, deletes messages and changes your name.\n- Pictures which are missing are requested again.\n"
+  "code": 13,
+  "version": "0.13",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.13/Veyon-Teacher.apk",
+  "sha256": "c27ca81108cb89b1d3e630978ecdc6b4a4fcd2c4b3929707c506beda80ac8dd0",
+  "notes": "- Change the order of the buttons: hold one of them and drag it to another place.\n- The picture of a PC does not turn black for a second anymore when it switches between the desktop and the sign-in screen.\n"
 }
