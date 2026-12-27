@@ -1,0 +1,84 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1 +1,2 @@
++- The names of all buttons have the same size.
+ - A PC opens at once: the app uses the open connection and shows the small picture until the large one is there.
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -730,9 +730,10 @@
+     private void layoutActions() {
+         actions.removeAllViews();
+         int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat, R.drawable.ic_programs};
+-        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat", "Close apps"};
++        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat", "Close all"};
+         int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR, 0xffbe123c};
+         final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 13 : 7;
++        final float labelSize = actionLabelSize(names, perRow);
+         final LinearLayout[] items = new LinearLayout[names.length];
+         for (int i = 0; i < names.length; i++) {
+             final int action = i;
+@@ -747,7 +748,7 @@
+             image.setPadding(dp(9), dp(9), dp(9), dp(9));
+             image.setBackground(shape(colors[i], 20));
+             item.addView(image, new LinearLayout.LayoutParams(dp(40), dp(40)));
+-            TextView name = fittingLabel(names[i], Tile.TEXT);
++            TextView name = actionLabel(names[i], labelSize);
+             item.addView(name, new LinearLayout.LayoutParams(MATCH, WRAP));
+             item.setContentDescription(names[i]);
+             if (i == HELP_ACTION) {
+@@ -2440,32 +2441,29 @@
+     }
+ 
+     /** One line which becomes smaller if there is not enough space, e.g. with large system fonts. */
+-    private TextView fittingLabel(String text, int color) {
+-        TextView view = new TextView(this) {
+-            @Override
+-            protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+-                super.onLayout(changed, left, top, right, bottom);
+-                float space = right - left - getPaddingLeft() - getPaddingRight(), width = getPaint().measureText(getText().toString());
+-                if (space > 0 && width > space) {
+-                    final float size = Math.max(dp(8), getTextSize() * space / width * 0.98f);
+-                    post(new Runnable() {
+-                        @Override
+-                        public void run() {
+-                            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size);
+-                        }
+-                    });
+-                }
+-            }
+-        };
+-        view.setText(text);
+-        view.setTextSize(13);
+-        view.setTextColor(color);
++    private TextView actionLabel(String text, float size) {
++        TextView view = label(text, 13, false, Tile.TEXT);
++        view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size);
+         view.setSingleLine(true);
+         view.setGravity(Gravity.CENTER);
+-        view.setPadding(dp(2), dp(3), dp(2), dp(2));
++        view.setPadding(0, dp(3), 0, dp(2));
+         return view;
+     }
+ 
++    /** @return the size which fits for all names, so all of them look the same; also with a number behind them */
++    private float actionLabelSize(String[] names, int perRow) {
++        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
++        float normal = 13 * metrics.scaledDensity, longest = 0;
++        android.graphics.Paint paint = new android.graphics.Paint();
++        paint.setTextSize(normal);
++        for (String name : names) {
++            longest = Math.max(longest, paint.measureText(name));
++        }
++        longest = Math.max(longest, Math.max(paint.measureText("Update (1)"), paint.measureText("Chat (99)")));
++        float space = (getResources().getConfiguration().screenWidthDp * metrics.density - dp(16)) / perRow - dp(3);
++        return Math.max(dp(8), Math.min(normal, normal * space / longest));
++    }
++
+     private EditText input(String text, int type) {
+         EditText view = new EditText(this);
+         view.setInputType(type);
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-15
++16
