@@ -1,0 +1,224 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,4 +1,2 @@
+-- Small pictures of Windows PCs are not black anymore and need much less of the Wi-Fi.
+-- Chat: write to the whole class or to one student and see what students write to you. New messages make a sound and show a notification.
+-- In a chat, the menu at the top turns the chat for students off or on, closes the chat on the PCs, deletes messages and changes your name.
+-- Pictures which are missing are requested again.
++- Change the order of the buttons: hold one of them and drag it to another place.
++- The picture of a PC does not turn black for a second anymore when it switches between the desktop and the sign-in screen.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Client.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Client.java
+@@ -39,7 +39,7 @@
+ 
+     private static final int SECURITY_VEYON = 40, AUTH_KEY = 3, AUTH_LOGON = 4, FEATURE_MESSAGE = 41;
+     private static final int ZRLE = 16, RAW = 0, TIGHT = 7, QUALITY_8 = -24, QUALITY_5 = -27, COMPRESSION_6 = -250,
+-            FAST_INTERVAL = 50, BLACK_TIMEOUT = 12000, DESKTOP_SIZE = -223, LAST_RECT = -224;
++            FAST_INTERVAL = 50, BLACK_TIMEOUT = 12000, DARK_TIME = 2500, DESKTOP_SIZE = -223, LAST_RECT = -224;
+     private static final int MAX_AUTH_MESSAGE = 64 * 1024, MAX_SIDE = 16384;
+ 
+     final String address;
+@@ -62,6 +62,8 @@
+     private volatile boolean closed, running, scheduled;
+     /** Another connection can get a picture if this one only gets a black one. */
+     private volatile boolean restartIfBlack, black;
++    private boolean lastDark = true;
++    private long darkSince;
+     private volatile long lastUpdate, lastPicture, lastRequest;
+ 
+     /**
+@@ -427,9 +429,7 @@
+             }
+         }
+         lastUpdate = System.currentTimeMillis();
+-        if (screen.isDrawn()) {
+-            listener.onScreen(this);
+-        }
++        showPicture();
+ 
+         if (requested) {
+             if (resized) {
+@@ -455,6 +455,38 @@
+         }, interval);
+     }
+ 
++    /**
++     * The computer sends a black picture first when it switches between the desktop and the sign-in screen.
++     * The last picture stays until there is a new one, or until it is clear that the screen is black.
++     */
++    private synchronized void showPicture() {
++        Screen s = screen;
++        if (!s.isDrawn()) {
++            return;
++        }
++        boolean dark = s.isDark();
++        if (dark && !lastDark) {
++            long now = System.currentTimeMillis();
++            if (darkSince == 0) {
++                darkSince = now;
++                Timers.schedule(new Runnable() {
++                    @Override
++                    public void run() {
++                        if (isConnected()) {
++                            showPicture();
++                        }
++                    }
++                }, DARK_TIME + 50);
++            }
++            if (now - darkSince < DARK_TIME) {
++                return;
++            }
++        }
++        darkSince = 0;
++        lastDark = dark;
++        listener.onScreen(this);
++    }
++
+     private void receiveRaw(int x, int y, int w, int h) throws IOException {
+         byte[] row = new byte[w * 4];
+         int[] lines = new int[w * 16];
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -733,15 +733,12 @@
+         int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat};
+         String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat"};
+         int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR};
+-        int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 12 : 6;
+-        LinearLayout row = null;
++        final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 12 : 6;
++        final LinearLayout[] items = new LinearLayout[names.length];
+         for (int i = 0; i < names.length; i++) {
+-            if (i % perRow == 0) {
+-                row = new LinearLayout(this);
+-                actions.addView(row);
+-            }
+             final int action = i;
+-            LinearLayout item = column();
++            final LinearLayout item = column();
++            items[i] = item;
+             item.setGravity(Gravity.CENTER_HORIZONTAL);
+             item.setPadding(0, dp(6), 0, dp(4));
+             item.setMinimumHeight(dp(64));
+@@ -773,16 +770,89 @@
+                     perform(action, targets());
+                 }
+             });
+-            row.addView(item, new LinearLayout.LayoutParams(0, WRAP, 1));
+-        }
+-        for (int i = names.length; i % perRow != 0; i++) {
+-            row.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
++            item.setOnLongClickListener(new View.OnLongClickListener() {
++                @Override
++                @SuppressWarnings("deprecation")
++                public boolean onLongClick(View view) {
++                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
++                    return view.startDrag(android.content.ClipData.newPlainText("", ""), new View.DragShadowBuilder(view), action, 0);
++                }
++            });
+         }
++        final List<Integer> order = actionOrder(names.length);
++        placeActions(items, order, perRow);
++        actions.setOnDragListener(new View.OnDragListener() {
++            @Override
++            public boolean onDrag(View view, android.view.DragEvent event) {
++                if (!(event.getLocalState() instanceof Integer)) {
++                    return false;
++                }
++                Integer action = (Integer) event.getLocalState();
++                switch (event.getAction()) {
++                    case android.view.DragEvent.ACTION_DRAG_STARTED:
++                        items[action].setAlpha(0.3f);
++                        break;
++                    case android.view.DragEvent.ACTION_DRAG_LOCATION: {
++                        int rows = (items.length + perRow - 1) / perRow;
++                        int column = Math.max(0, Math.min(perRow - 1, (int) (event.getX() * perRow / Math.max(1, view.getWidth()))));
++                        int line = Math.max(0, Math.min(rows - 1, (int) (event.getY() * rows / Math.max(1, view.getHeight()))));
++                        int position = Math.min(items.length - 1, line * perRow + column);
++                        if (order.indexOf(action) != position) {
++                            order.remove(action);
++                            order.add(position, action);
++                            placeActions(items, order, perRow);
++                        }
++                        break;
++                    }
++                    case android.view.DragEvent.ACTION_DRAG_ENDED:
++                        items[action].setAlpha(1);
++                        store.saveText("actions", android.text.TextUtils.join(",", order));
++                        break;
++                    default:
++                        break;
++                }
++                return true;
++            }
++        });
+         showHelpCount();
+         showChatCount();
+         showNewVersion();
+     }
+ 
++    /** The order chosen by the teacher; buttons which are new in this version come last. */
++    private List<Integer> actionOrder(int count) {
++        List<Integer> order = new ArrayList<Integer>();
++        for (String part : store.text("actions", "").split(",")) {
++            if (part.matches("[0-9]{1,3}")) {
++                Integer action = Integer.valueOf(part);
++                if (action < count && !order.contains(action)) {
++                    order.add(action);
++                }
++            }
++        }
++        for (int i = 0; i < count; i++) {
++            if (!order.contains(i)) {
++                order.add(i);
++            }
++        }
++        return order;
++    }
++
++    private void placeActions(LinearLayout[] items, List<Integer> order, int perRow) {
++        for (int i = 0; i < actions.getChildCount(); i++) {
++            ((LinearLayout) actions.getChildAt(i)).removeAllViews();
++        }
++        for (int i = 0; i < items.length; i++) {
++            if (i / perRow >= actions.getChildCount()) {
++                actions.addView(new LinearLayout(this));
++            }
++            ((LinearLayout) actions.getChildAt(i / perRow)).addView(items[order.get(i)], new LinearLayout.LayoutParams(0, WRAP, 1));
++        }
++        for (int i = items.length; i % perRow != 0; i++) {
++            ((LinearLayout) actions.getChildAt(i / perRow)).addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
++        }
++    }
++
+     private void showNewVersion() {
+         if (updateName != null && newVersion != null) {
+             updateName.setText("Update (1)");
+--- a/src/io/github/yadiellorenzo/veyonteacher/Screen.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Screen.java
+@@ -43,6 +43,21 @@
+         return drawn;
+     }
+ 
++    /** @return true if there is nothing but the mouse cursor */
++    synchronized boolean isDark() {
++        int step = Math.max(1, width / 120), bright = 0, count = 0;
++        for (int y = step / 2; y < height; y += step) {
++            for (int x = step / 2; x < width; x += step) {
++                int pixel = pixels[y * width + x];
++                count++;
++                if ((pixel >> 16 & 255) > 12 || (pixel >> 8 & 255) > 12 || (pixel & 255) > 12) {
++                    bright++;
++                }
++            }
++        }
++        return bright * 200 <= count;
++    }
++
+     synchronized boolean isBlack() {
+         for (int pixel : pixels) {
+             if ((pixel & 0xffffff) != 0) {
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-12
++13
