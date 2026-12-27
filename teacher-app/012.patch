@@ -1,0 +1,699 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,2 +1,4 @@
+-- Small pictures don't stay black anymore: the app asks again if a PC doesn't answer and connects again if it only gets a black picture.
+-- PCs show "Loading..." until their first picture is there.
++- Small pictures of Windows PCs are not black anymore and need much less of the Wi-Fi.
++- Chat: write to the whole class or to one student and see what students write to you. New messages make a sound and show a notification.
++- In a chat, the menu at the top turns the chat for students off or on, closes the chat on the PCs, deletes messages and changes your name.
++- Pictures which are missing are requested again.
+--- a/res/drawable/ic_chat.xml
++++ b/res/drawable/ic_chat.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF" android:pathData="M3,2h12a1.5,1.5 0 0,1 1.5,1.5v7a1.5,1.5 0 0,1 -1.5,1.5H6l-4.5,3.5V3.5A1.5,1.5 0 0,1 3,2zM18.5,7H21a1.5,1.5 0 0,1 1.5,1.5V22L18,18.5H9A1.5,1.5 0 0,1 7.5,17V14h9.500a1.5,1.5 0 0,0 1.5,-1.5z"/>
++</vector>
+--- a/res/drawable/ic_send.xml
++++ b/res/drawable/ic_send.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FF2563EB" android:pathData="M2,21l21,-9L2,3v7l15,2l-15,2z"/>
++</vector>
+--- a/src/io/github/yadiellorenzo/veyonteacher/Chat.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Chat.java
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++package io.github.yadiellorenzo.veyonteacher;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/** Messages exchanged with one student or with the whole class. They are only kept while the app is open. */
++final class Chat {
++    static final int MAXIMUM_LENGTH = 1000;
++    private static final int MAXIMUM_LINES = 500;
++
++    static final class Line {
++        final String sender, text, time;
++        /** Written by the teacher. */
++        final boolean own;
++
++        Line(String sender, String text, boolean own) {
++            this.sender = sender;
++            this.text = text;
++            this.own = own;
++            time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(new java.util.Date());
++        }
++    }
++
++    final List<Line> lines = new ArrayList<Line>();
++    int unread;
++
++    void add(String sender, String text, boolean own) {
++        if (lines.size() >= MAXIMUM_LINES) {
++            lines.remove(0);
++        }
++        lines.add(new Line(sender, text, own));
++        if (!own) {
++            unread++;
++        }
++    }
++
++    void clear() {
++        lines.clear();
++        unread = 0;
++    }
++
++    /** Messages are plain text without control characters, like in Veyon Master. */
++    static String sanitize(String text) {
++        String result = text.replaceAll("\\p{Cntrl}", " ").trim();
++        return result.length() > MAXIMUM_LENGTH ? result.substring(0, MAXIMUM_LENGTH) : result;
++    }
++}
+--- a/src/io/github/yadiellorenzo/veyonteacher/Client.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Client.java
+@@ -38,7 +38,7 @@
+     }
+ 
+     private static final int SECURITY_VEYON = 40, AUTH_KEY = 3, AUTH_LOGON = 4, FEATURE_MESSAGE = 41;
+-    private static final int ZRLE = 16, RAW = 0, TIGHT = 7, QUALITY_8 = -24, COMPRESSION_6 = -250,
++    private static final int ZRLE = 16, RAW = 0, TIGHT = 7, QUALITY_8 = -24, QUALITY_5 = -27, COMPRESSION_6 = -250,
+             FAST_INTERVAL = 50, BLACK_TIMEOUT = 12000, DESKTOP_SIZE = -223, LAST_RECT = -224;
+     private static final int MAX_AUTH_MESSAGE = 64 * 1024, MAX_SIDE = 16384;
+ 
+@@ -290,9 +290,9 @@
+ 
+         // 32 bits per pixel, blue in the lowest byte
+         out.write(new byte[]{0, 0, 0, 0, 32, 24, 0, 1, 0, (byte) 255, 0, (byte) 255, 0, (byte) 255, 16, 8, 0, 0, 0, 0});
+-        // Tight needs much less of the Wi-Fi, but the parts of its pictures do not fit to reduced pictures
+-        int[] encodings = maximumWidth >= width && jpeg != null
+-                ? new int[]{TIGHT, ZRLE, RAW, DESKTOP_SIZE, LAST_RECT, QUALITY_8, COMPRESSION_6}
++        // Tight needs much less of the Wi-Fi. Windows computers do not know ZRLE and would send raw pictures.
++        int[] encodings = jpeg != null
++                ? new int[]{TIGHT, ZRLE, RAW, DESKTOP_SIZE, LAST_RECT, maximumWidth >= width ? QUALITY_8 : QUALITY_5, COMPRESSION_6}
+                 : new int[]{ZRLE, RAW, DESKTOP_SIZE, LAST_RECT};
+         out.write(2);
+         out.write(0);
+@@ -457,13 +457,18 @@
+ 
+     private void receiveRaw(int x, int y, int w, int h) throws IOException {
+         byte[] row = new byte[w * 4];
+-        int[] line = new int[w];
+-        for (int i = 0; i < h; i++) {
+-            in.readFully(row);
+-            for (int j = 0; j < w; j++) {
+-                line[j] = 0xff000000 | (row[j * 4 + 2] & 255) << 16 | (row[j * 4 + 1] & 255) << 8 | row[j * 4] & 255;
++        int[] lines = new int[w * 16];
++        for (int i = 0; i < h; ) {
++            // lines which are part of the same pixels of a small picture
++            int count = Math.min(16 - (y + i) % 16, h - i);
++            for (int k = 0; k < count; k++) {
++                in.readFully(row);
++                for (int j = 0; j < w; j++) {
++                    lines[k * w + j] = 0xff000000 | (row[j * 4 + 2] & 255) << 16 | (row[j * 4 + 1] & 255) << 8 | row[j * 4] & 255;
++                }
+             }
+-            screen.draw(x, y + i, w, 1, line);
++            screen.draw(x, y + i, w, count, lines);
++            i += count;
+         }
+     }
+ 
+--- a/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -44,6 +44,10 @@
+     static final UUID CLOSE_PROGRAMS = id("c27f4e90-1d8b-4a36-9f52-e06b8d73a1c4");
+     static final UUID WINDOWS_UPDATE = id("5d9a3e17-c284-4b6f-91d0-8e7f2a4c6b35");
+ 
++    static final UUID CHAT = id("868744e0-be3f-45de-a74c-c08f09e1280d");
++
++    static final int CHAT_JOIN = 0, CHAT_TEACHER = 1, CHAT_STUDENT = 2, CHAT_HELLO = 6, CHAT_OPENED = 8, CHAT_CLOSE = 10, CHAT_CLEAR = 11;
++    static final int CHAT_PRIVATE = 0, CHAT_CLASS = 1;
+     static final int BLOCK = 0, ALLOW = 1;
+     static final int LOCK_START = 0, LOCK_STOP = 1;
+     static final int HELP_STATE = 0, HELP_FINISH = 1;
+@@ -72,6 +76,12 @@
+         return map;
+     }
+ 
++    static Map<String, Object> argument(String key, Object value) {
++        Map<String, Object> map = new TreeMap<String, Object>();
++        map.put(key, value);
++        return map;
++    }
++
+     /** @return a valid http(s) address or null */
+     static String website(String text) {
+         String url = text.trim();
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -80,7 +80,14 @@
+     private String pickedKey;
+     private boolean sharing, shareFullScreen, notificationsAsked, controlling;
+     private static final long UPDATE_INTERVAL = 6 * 60 * 60 * 1000;
+-    private static final int UPDATE_ACTION = 10;
++    private static final int UPDATE_ACTION = 10, CHAT_ACTION = 11, CHAT_COLOR = 0xff0284c7;
++    private ImageView chatImage;
++    private TextView chatName;
++    /** The open chat: with one student, or with the whole class if there is no student. */
++    private View chatPanel;
++    private Room.Computer chatStudent;
++    private LinearLayout chatLines;
++    private ScrollView chatScroll;
+     private long updateChecked = -UPDATE_INTERVAL;
+     private Updater.Info newVersion;
+     private AlertDialog updateDialog;
+@@ -230,7 +237,9 @@
+ 
+     @Override
+     public void onBackPressed() {
+-        if (viewerPanel != null) {
++        if (chatPanel != null) {
++            closeChat();
++        } else if (viewerPanel != null) {
+             closeViewer();
+         } else if (setupShown && store.hasLogin()) {
+             showRoom();
+@@ -277,6 +286,7 @@
+             return;
+         }
+         try {
++            room.setStudentsCanWrite(!store.text("studentChat", "1").equals("0"), false);
+             room.configure(store.loadLogin(), store.prefix(), store.computers());
+         } catch (Exception e) {
+             store.removeLogin();
+@@ -341,6 +351,8 @@
+         pickedKey = null;
+         root.removeAllViews();
+         viewerPanel = null;
++        chatPanel = null;
++        chatStudent = null;
+ 
+         LinearLayout page = column();
+         page.setPadding(dp(24), dp(28), dp(24), dp(28));
+@@ -718,10 +730,10 @@
+     /** All buttons in one row on tablets and in two rows on phones. */
+     private void layoutActions() {
+         actions.removeAllViews();
+-        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update};
+-        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update"};
+-        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e};
+-        int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 11 : 6;
++        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat};
++        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat"};
++        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR};
++        int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 12 : 6;
+         LinearLayout row = null;
+         for (int i = 0; i < names.length; i++) {
+             if (i % perRow == 0) {
+@@ -746,6 +758,9 @@
+                 helpItem = item;
+                 helpImage = image;
+                 helpName = name;
++            } else if (i == CHAT_ACTION) {
++                chatImage = image;
++                chatName = name;
+             } else if (i == UPDATE_ACTION) {
+                 updateImage = image;
+                 updateName = name;
+@@ -764,6 +779,7 @@
+             row.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+         }
+         showHelpCount();
++        showChatCount();
+         showNewVersion();
+     }
+ 
+@@ -800,6 +816,21 @@
+     /** A student has clicked on "Ask for help" next to the clock of the PC. */
+     @Override
+     public void onHelpNeeded(final Room.Computer computer) {
++        alertTeacher();
++        if (!visible) {
++            StayService.notifyHelp(this, computer.title());
++        } else if (!setupShown) {
++            snack(computer.title() + " needs help", "Show", new Runnable() {
++                @Override
++                public void run() {
++                    helpWith(computer);
++                }
++            });
++        }
++    }
++
++    /** Sound and vibration for help requests and messages. */
++    private void alertTeacher() {
+         if (store.helpSound()) {
+             try {
+                 final android.media.ToneGenerator tone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 90);
+@@ -818,18 +849,233 @@
+                 vibrator.vibrate(new long[]{0, 200, 120, 200}, -1);
+             }
+         }
++    }
++
++    @Override
++    public void onChat(final Room.Computer computer, String text, boolean wholeClass) {
++        if (chatPanel != null && visible && chatStudent == (wholeClass ? null : computer)) {
++            if (text != null) {
++                showChatLines();
++            }
++            return;
++        }
++        showChatCount();
++        alertTeacher();
++        String message = text == null ? "opened the chat" : text;
+         if (!visible) {
+-            StayService.notifyHelp(this, computer.title());
++            StayService.notifyChat(this, computer.title() + (wholeClass ? " (whole class)" : ""), message);
+         } else if (!setupShown) {
+-            snack(computer.title() + " needs help", "Show", new Runnable() {
++            final Room.Computer student = wholeClass ? null : computer;
++            snack(computer.title() + ": " + (message.length() > 80 ? message.substring(0, 80) + "..." : message), "Open", new Runnable() {
+                 @Override
+                 public void run() {
+-                    helpWith(computer);
++                    openChat(student);
+                 }
+             });
+         }
+     }
+ 
++    private void showChatCount() {
++        if (chatName == null) {
++            return;
++        }
++        int count = room.classChat.unread;
++        for (Room.Computer computer : room.computers()) {
++            count += computer.chat.unread;
++        }
++        String text = count == 0 ? "Chat" : "Chat (" + count + ")";
++        if (!text.contentEquals(chatName.getText())) {
++            chatName.setText(text);
++            ((View) chatName.getParent()).setContentDescription(text);
++            chatImage.setBackground(shape(count == 0 ? CHAT_COLOR : Tile.RED, 20));
++        }
++    }
++
++    /** Choose who to write to; new messages first. */
++    private void chats() {
++        final List<Room.Computer> list = new ArrayList<Room.Computer>();
++        for (int group = 0; group < 3; group++) {
++            for (Room.Computer computer : room.computers()) {
++                int own = computer.chat.unread > 0 ? 0 : !computer.chat.lines.isEmpty() ? 1 : computer.isConnected() ? 2 : 3;
++                if (own == group) {
++                    list.add(computer);
++                }
++            }
++        }
++        String[] items = new String[list.size() + 1];
++        items[0] = "Whole class" + (room.classChat.unread > 0 ? "  (" + room.classChat.unread + " new)" : "");
++        for (int i = 0; i < list.size(); i++) {
++            Room.Computer computer = list.get(i);
++            items[i + 1] = (computer.student.isEmpty() ? computer.name : computer.student + " (" + computer.name + ")")
++                    + (computer.chat.unread > 0 ? "  (" + computer.chat.unread + " new)" : "");
++        }
++        choose("Chat with", items, new Choice() {
++            @Override
++            public void onChosen(int index) {
++                openChat(index == 0 ? null : list.get(index - 1));
++            }
++        });
++    }
++
++    /** @param student null for the whole class */
++    private void openChat(final Room.Computer student) {
++        closeChat();
++        chatStudent = student;
++        LinearLayout panel = column();
++        panel.setBackgroundColor(Color.WHITE);
++        panel.setClickable(true);
++        LinearLayout header = new LinearLayout(this);
++        header.setGravity(Gravity.CENTER_VERTICAL);
++        header.setBackgroundColor(CHAT_COLOR);
++        header.addView(icon(R.drawable.ic_close, "Close", new View.OnClickListener() {
++            @Override
++            public void onClick(View view) {
++                closeChat();
++            }
++        }));
++        TextView name = label(student == null ? "Whole class" : student.title(), 18, true, Color.WHITE);
++        name.setSingleLine(true);
++        header.addView(name, new LinearLayout.LayoutParams(0, WRAP, 1));
++        header.addView(icon(R.drawable.ic_more, "More", new View.OnClickListener() {
++            @Override
++            public void onClick(View view) {
++                chatMenu();
++            }
++        }));
++        panel.addView(header);
++        chatScroll = new ScrollView(this);
++        chatScroll.setFillViewport(true);
++        chatLines = column();
++        chatLines.setGravity(Gravity.BOTTOM);
++        chatLines.setPadding(dp(12), dp(12), dp(12), dp(12));
++        chatScroll.addView(chatLines, new FrameLayout.LayoutParams(MATCH, WRAP));
++        panel.addView(chatScroll, new LinearLayout.LayoutParams(MATCH, 0, 1));
++
++        LinearLayout bar = new LinearLayout(this);
++        bar.setGravity(Gravity.CENTER_VERTICAL);
++        bar.setBackgroundColor(0xfff1f5f9);
++        bar.setPadding(dp(12), dp(6), dp(4), dp(6));
++        final EditText input = input("", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
++        input.setHint(student == null ? "Write to everyone" : "Write to " + student.title());
++        input.setMaxLines(4);
++        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(Chat.MAXIMUM_LENGTH)});
++        bar.addView(input, new LinearLayout.LayoutParams(0, WRAP, 1));
++        bar.addView(icon(R.drawable.ic_send, "Send", new View.OnClickListener() {
++            @Override
++            public void onClick(View view) {
++                String text = Chat.sanitize(input.getText().toString());
++                if (!text.isEmpty() && sendChat(student, text)) {
++                    input.setText("");
++                    showChatLines();
++                }
++            }
++        }));
++        panel.addView(bar);
++        chatPanel = panel;
++        root.addView(panel, new FrameLayout.LayoutParams(MATCH, MATCH));
++        showChatLines();
++    }
++
++    private void closeChat() {
++        if (chatPanel != null) {
++            showKeyboard(chatPanel, false);
++            root.removeView(chatPanel);
++            chatPanel = null;
++            chatStudent = null;
++            chatLines = null;
++            chatScroll = null;
++        }
++    }
++
++    private boolean sendChat(Room.Computer student, String text) {
++        java.util.Map<String, Object> arguments = Features.arguments(text, store.text("chatName", ""), student == null ? Features.CHAT_CLASS : Features.CHAT_PRIVATE);
++        int count = Room.send(student == null ? room.computers() : Collections.singletonList(student), Features.CHAT, Features.CHAT_TEACHER, arguments);
++        if (count == 0) {
++            snack(student == null ? "No PC is connected" : student.title() + " is not connected", null);
++            return false;
++        }
++        (student == null ? room.classChat : student.chat).add("", text, true);
++        return true;
++    }
++
++    private void showChatLines() {
++        Chat chat = chatStudent == null ? room.classChat : chatStudent.chat;
++        chat.unread = 0;
++        chatLines.removeAllViews();
++        if (chat.lines.isEmpty()) {
++            TextView hint = label(chatStudent == null ? "Everyone gets what you write here." : "Only this student gets what you write here.", 15, false, Tile.MUTED);
++            hint.setGravity(Gravity.CENTER);
++            chatLines.addView(hint, new LinearLayout.LayoutParams(MATCH, WRAP));
++        }
++        for (Chat.Line line : chat.lines) {
++            LinearLayout bubble = column();
++            bubble.setBackground(shape(line.own ? 0xffdbeafe : 0xfff1f5f9, 12));
++            bubble.setPadding(dp(12), dp(6), dp(12), dp(8));
++            bubble.addView(label((line.own ? "" : line.sender + "  ") + line.time, 12, false, Tile.MUTED));
++            TextView text = label(line.text, 16, false, Tile.TEXT);
++            text.setTextIsSelectable(true);
++            bubble.addView(text);
++            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(WRAP, WRAP);
++            layout.gravity = line.own ? Gravity.RIGHT : Gravity.LEFT;
++            layout.setMargins(line.own ? dp(48) : 0, dp(4), line.own ? 0 : dp(48), dp(4));
++            chatLines.addView(bubble, layout);
++        }
++        final ScrollView scroll = chatScroll;
++        scroll.post(new Runnable() {
++            @Override
++            public void run() {
++                scroll.scrollTo(0, Integer.MAX_VALUE / 2);
++            }
++        });
++        showChatCount();
++        adapter.notifyDataSetChanged();
++    }
++
++    private void chatMenu() {
++        final boolean on = !store.text("studentChat", "1").equals("0");
++        choose("Chat", new String[]{on ? "Turn off chat for students" : "Turn on chat for students", "Close the chat window on the PCs", "Delete all messages", "Your name in the chat..."}, new Choice() {
++            @Override
++            public void onChosen(int index) {
++                switch (index) {
++                    case 0:
++                        store.saveText("studentChat", on ? "0" : "1");
++                        room.setStudentsCanWrite(!on, true);
++                        snack(on ? "Students can only read now" : "Students can write to you now", null);
++                        break;
++                    case 1:
++                        send(room.computers(), Features.CHAT, Features.CHAT_CLOSE, Features.NO_ARGUMENTS, "Chat closed on ");
++                        break;
++                    case 2:
++                        confirm("Delete all messages?", "They are deleted here and on the PCs of the students.", "Delete", new Runnable() {
++                            @Override
++                            public void run() {
++                                Room.send(room.computers(), Features.CHAT, Features.CHAT_CLEAR, Features.NO_ARGUMENTS);
++                                room.classChat.clear();
++                                for (Room.Computer computer : room.computers()) {
++                                    computer.chat.clear();
++                                }
++                                if (chatPanel != null) {
++                                    showChatLines();
++                                }
++                            }
++                        });
++                        break;
++                    default:
++                        final EditText input = input(store.text("chatName", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
++                        input.setHint("Teacher");
++                        form("Your name in the chat", "Students see it in front of your messages.", input, "Save", new Runnable() {
++                            @Override
++                            public void run() {
++                                String name = Chat.sanitize(input.getText().toString());
++                                store.saveText("chatName", name.length() > 60 ? name.substring(0, 60) : name);
++                            }
++                        });
++                        break;
++                }
++            }
++        });
++    }
++
+     private void help() {
+         final List<Room.Computer> list = helpRequests();
+         final boolean sound = store.helpSound();
+@@ -1060,9 +1306,9 @@
+         header.addView(icon(R.drawable.ic_more, "More", new View.OnClickListener() {
+             @Override
+             public void onClick(View view) {
+-                final int[] ids = wide ? new int[]{4, 5, 7, 9} : new int[]{2, 3, 4, 5, 7, 9};
++                final int[] ids = wide ? new int[]{4, 11, 5, 7, 9} : new int[]{2, 3, 4, 11, 5, 7, 9};
+                 final List<Room.Computer> list = Collections.singletonList(computer);
+-                String[] names = {"Restrict...", "Message...", "Open website...", "Exam...", "Student register...", "Power and programs..."};
++                String[] names = {"Restrict...", "Message...", "Open website...", "Chat...", "Exam...", "Student register...", "Power and programs..."};
+                 choose(computer.title(), wide ? java.util.Arrays.copyOfRange(names, 2, names.length) : names, new Choice() {
+                     @Override
+                     public void onChosen(int index) {
+@@ -1248,7 +1494,7 @@
+         return view;
+     }
+ 
+-    private void showKeyboard(EditText keyboard, boolean show) {
++    private void showKeyboard(View keyboard, boolean show) {
+         android.view.inputmethod.InputMethodManager manager = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+         if (show) {
+             keyboard.requestFocus();
+@@ -1356,6 +1602,16 @@
+             help();
+             return;
+         }
++        if (action == CHAT_ACTION) {
++            if (selection.isEmpty() && viewerPanel == null || list.isEmpty()) {
++                chats();
++            } else if (list.size() == 1) {
++                openChat(list.get(0));
++            } else {
++                snack("Select one PC, or none to write to the whole class", null);
++            }
++            return;
++        }
+         if (action == UPDATE_ACTION && list.isEmpty()) {
+             updateApp(false);
+             return;
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -22,6 +22,8 @@
+         void onScreen(Computer computer);
+         void onComputersFound();
+         void onHelpNeeded(Computer computer);
++        /** @param text the message, or null if the student has only opened the chat */
++        void onChat(Computer computer, String text, boolean wholeClass);
+     }
+ 
+     static final class Computer {
+@@ -33,6 +35,9 @@
+         /** Installed version of Veyon and what an update is doing. */
+         String version = "", update = "";
+         int blackRestarts;
++        final Chat chat = new Chat();
++        /** The computer is ready for the chat and knows that this teacher takes part. */
++        boolean chatReady, chatJoined;
+         boolean updating;
+         Set<UUID> active = new HashSet<UUID>();
+         boolean denied;
+@@ -98,6 +103,9 @@
+     private final Observer observer;
+     private final List<Computer> computers = new ArrayList<Computer>();
+     private final List<Computer> unnamed = new ArrayList<Computer>();
++    /** Messages for everyone. */
++    final Chat classChat = new Chat();
++    private boolean studentsCanWrite = true;
+     private Login login;
+     private String prefix = "";
+     private boolean active, scanning, slow;
+@@ -302,6 +310,7 @@
+ 
+     private void connect(final Computer computer) {
+         disconnect(computer);
++        computer.chatReady = computer.chatJoined = false;
+         computer.client = new Client(computer.address, Client.PORT, login, THUMBNAIL_WIDTH, slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL, new Client.Listener() {
+             @Override
+             public void onConnected(final Client client) {
+@@ -386,6 +395,22 @@
+         }, RETRY + (int) (Math.random() * 2000));
+     }
+ 
++    /** Messages of students are only sent to teachers who take part in the chat. */
++    private void joinChat(Computer computer) {
++        if (computer.chatReady && !computer.chatJoined && computers.contains(computer) && computer.isConnected()) {
++            // Veyon Master can have turned off the chat for students, which must not be changed without a reason
++            computer.chatJoined = computer.client.send(Features.CHAT, Features.CHAT_JOIN, studentsCanWrite ? Features.NO_ARGUMENTS : Features.argument("4", false));
++        }
++    }
++
++    /** @param tell true to change it on the computers as well */
++    void setStudentsCanWrite(boolean on, boolean tell) {
++        studentsCanWrite = on;
++        if (tell) {
++            send(computers, Features.CHAT, Features.CHAT_JOIN, Features.argument("4", on));
++        }
++    }
++
+     private void handle(Computer computer, UUID feature, int command, Map<String, Object> arguments) {
+         if (feature.equals(Features.SESSION_INFO)) {
+             named(computer, Features.text(arguments, Features.HOST_NAME));
+@@ -402,6 +427,26 @@
+             computer.user = fullName.isEmpty() ? Features.text(arguments, Features.USER_LOGIN) : fullName;
+         } else if (feature.equals(Features.REGISTER) && command == Features.REGISTER_NAME) {
+             computer.student = Features.text(arguments, Features.STUDENT_NAME);
++        } else if (feature.equals(Features.CHAT)) {
++            if (command == Features.CHAT_HELLO) {
++                computer.chatReady = true;
++                joinChat(computer);
++                return;
++            }
++            if (!studentsCanWrite || !computers.contains(computer)) {
++                return;
++            }
++            if (command == Features.CHAT_OPENED) {
++                observer.onChat(computer, null, false);
++                return;
++            }
++            String text = Chat.sanitize(Features.text(arguments, "0"));
++            if (command != Features.CHAT_STUDENT || text.isEmpty()) {
++                return;
++            }
++            boolean wholeClass = Integer.valueOf(Features.CHAT_CLASS).equals(arguments.get("2"));
++            (wholeClass ? classChat : computer.chat).add(computer.title(), text, false);
++            observer.onChat(computer, text, wholeClass);
+         } else if (feature.equals(Features.HELP) && command == Features.HELP_STATE) {
+             boolean help = Boolean.TRUE.equals(arguments.get("0"));
+             boolean asked = help && !computer.help;
+@@ -456,6 +501,7 @@
+             computers.add(computer);
+         }
+         sort();
++        joinChat(computer);
+         if (!scanning) {
+             observer.onComputersFound();
+         }
+--- a/src/io/github/yadiellorenzo/veyonteacher/Screen.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Screen.java
+@@ -10,7 +10,7 @@
+     /** ARGB pixels, guarded by this object. */
+     final int[] pixels;
+ 
+-    /** Number of source pixels per pixel; a power of two so the 64x64 tiles match the pixels of the small picture. */
++    /** Number of source pixels per pixel, a power of two up to 16. */
+     private final int factor;
+ 
+     Screen(int sourceWidth, int sourceHeight, int maximumWidth) {
+@@ -75,8 +75,10 @@
+             for (int tx = x / factor; tx <= right; tx++) {
+                 int x0 = Math.max(x, tx * factor), x1 = Math.min(x + w, (tx + 1) * factor);
+                 int n = (x1 - x0) * (y1 - y0);
+-                // pixels at the border belong to the part which covers most of them
+-                if (n * 2 < factor * factor) {
++                // Pixels at the border belong to the part which covers their center. The computers can split the
++                // picture in any way, even in single lines, and each pixel still gets a color.
++                int cx = tx * factor + factor / 2, cy = ty * factor + factor / 2;
++                if (cx < x0 || cx >= x1 || cy < y0 || cy >= y1) {
+                     continue;
+                 }
+                 int r = 0, g = 0, b = 0;
+--- a/src/io/github/yadiellorenzo/veyonteacher/StayService.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/StayService.java
+@@ -13,7 +13,7 @@
+ /** Keeps the connections for a while after the app has been left. Android would stop them otherwise. */
+ public final class StayService extends Service {
+     static final String COUNT = "count";
+-    private static final String STOP = "stop", CONNECTED = "connected", HELP = "help";
++    private static final String STOP = "stop", CONNECTED = "connected", HELP = "help", CHAT = "chat";
+     private static final int IMMUTABLE = 0x04000000;
+ 
+     /** Closes the connections. */
+@@ -62,6 +62,17 @@
+         } catch (Exception ignored) {
+             // notifications are not allowed
+         }
++    }
++
++    /** Shows a message of a student while another app is open. */
++    static void notifyChat(Context context, String student, String text) {
++        try {
++            ((NotificationManager) context.getSystemService(NOTIFICATION_SERVICE)).notify(student.hashCode() | 0x200,
++                    builder(context, CHAT, "Chat", 4).setSmallIcon(R.drawable.ic_chat).setContentTitle(student)
++                            .setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setPriority(Notification.PRIORITY_HIGH).build());
++        } catch (Exception ignored) {
++            // notifications are not allowed
++        }
+     }
+ 
+     private static Notification.Builder builder(Context context, String channel, String name, int importance) throws Exception {
+--- a/src/io/github/yadiellorenzo/veyonteacher/Tile.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Tile.java
+@@ -56,6 +56,9 @@
+         if (computer.needsHelp()) {
+             list.add("Needs help");
+         }
++        if (computer.chat.unread > 0) {
++            list.add("New message");
++        }
+         if (computer.active.contains(Features.LOCK)) {
+             list.add("Locked");
+         }
+@@ -134,7 +137,7 @@
+                     break;
+                 }
+                 rect.set(x, y, x + width, y + 20 * size * dp);
+-                paint.setColor(badge.equals("Locked") ? BLUE : badge.equals("No Internet") || badge.equals("Needs help") ? RED : ORANGE);
++                paint.setColor(badge.equals("Locked") || badge.equals("New message") ? BLUE : badge.equals("No Internet") || badge.equals("Needs help") ? RED : ORANGE);
+                 canvas.drawRoundRect(rect, 10 * dp, 10 * dp, paint);
+                 text.setColor(Color.WHITE);
+                 canvas.drawText(badge, x + 7 * size * dp, y + 14 * size * dp, text);
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-11
++12
