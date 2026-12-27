@@ -1,0 +1,159 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,2 +1 @@
+-- The names of all buttons have the same size.
+-- A PC opens at once: the app uses the open connection and shows the small picture until the large one is there.
++- New buttons when you view or control a PC: "Get clipboard" copies the text from the PC to your phone, "Send clipboard" sends the text you have copied to the PC.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -46,6 +46,11 @@
+ 
+     static final UUID CHAT = id("868744e0-be3f-45de-a74c-c08f09e1280d");
+ 
++    static final UUID CLIPBOARD = id("8fa73e19-3d66-4d59-9783-c2a1bb07e20e");
++    /** The computers send their clipboard on their own, too. */
++    static final int CLIPBOARD_CONTENTS = 0, CLIPBOARD_REQUEST = 1, CLIPBOARD_ANSWER = 2;
++    static final int MAXIMUM_CLIPBOARD = 500000;
++
+     static final int CHAT_JOIN = 0, CHAT_TEACHER = 1, CHAT_STUDENT = 2, CHAT_HELLO = 6, CHAT_OPENED = 8, CHAT_CLOSE = 10, CHAT_CLEAR = 11;
+     static final int CHAT_PRIVATE = 0, CHAT_CLASS = 1;
+     static final int BLOCK = 0, ALLOW = 1;
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -1513,6 +1513,22 @@
+             keys.addView(key);
+         }
+         bar.addView(keys);
++        Button get = controlButton("Get clipboard");
++        get.setOnClickListener(new View.OnClickListener() {
++            @Override
++            public void onClick(View view) {
++                requestClipboard(computer);
++            }
++        });
++        bar.addView(get);
++        Button send = controlButton("Send clipboard");
++        send.setOnClickListener(new View.OnClickListener() {
++            @Override
++            public void onClick(View view) {
++                sendClipboard(computer);
++            }
++        });
++        bar.addView(send);
+         Button reload = controlButton("Refresh");
+         reload.setOnClickListener(new View.OnClickListener() {
+             @Override
+@@ -1541,6 +1557,72 @@
+         return scroll;
+     }
+ 
++    private Room.Computer clipboardWanted;
++
++    private void requestClipboard(final Room.Computer computer) {
++        if (!computer.isConnected()) {
++            snack("This PC is not connected.", null);
++            return;
++        }
++        clipboardWanted = computer;
++        computer.client.send(Features.CLIPBOARD, Features.CLIPBOARD_REQUEST, Features.NO_ARGUMENTS);
++        handler.postDelayed(new Runnable() {
++            @Override
++            public void run() {
++                if (clipboardWanted != computer) {
++                    return;
++                }
++                // older versions of Veyon don't answer but tell every change
++                if (computer.clipboard != null) {
++                    onClipboard(computer);
++                } else {
++                    clipboardWanted = null;
++                    snack("No answer. Update Veyon on this PC.", null);
++                }
++            }
++        }, 3000);
++    }
++
++    @Override
++    public void onClipboard(Room.Computer computer) {
++        if (clipboardWanted != computer) {
++            return;
++        }
++        clipboardWanted = null;
++        if (computer.clipboard == null || computer.clipboard.isEmpty()) {
++            snack(computer.clipboardPicture ? "A picture was copied on this PC. The app can only get text." : "Nothing was copied on this PC.", null);
++            return;
++        }
++        String text = computer.clipboard;
++        try {
++            clipboard().setPrimaryClip(android.content.ClipData.newPlainText("Veyon", text.length() > Features.MAXIMUM_CLIPBOARD ? text.substring(0, Features.MAXIMUM_CLIPBOARD) : text));
++            snack("Copied. You can paste it on your phone now.", null);
++        } catch (RuntimeException e) {
++            snack("The text is too long for your phone.", null);
++        }
++    }
++
++    private void sendClipboard(Room.Computer computer) {
++        android.content.ClipData data = clipboard().getPrimaryClip();
++        CharSequence text = data != null && data.getItemCount() > 0 ? data.getItemAt(0).getText() : null;
++        if (text == null || text.length() == 0) {
++            snack("There is no text in the clipboard of your phone.", null);
++        } else if (text.length() > Features.MAXIMUM_CLIPBOARD) {
++            snack("The text is too long.", null);
++        } else if (!computer.isConnected()) {
++            snack("This PC is not connected.", null);
++        } else {
++            Map<String, Object> arguments = Features.argument("1", text.toString());
++            arguments.put("2", new byte[0]);
++            computer.client.send(Features.CLIPBOARD, Features.CLIPBOARD_CONTENTS, arguments);
++            snack("Sent. It can be pasted on this PC now.", null);
++        }
++    }
++
++    private android.content.ClipboardManager clipboard() {
++        return (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
++    }
++
+     private Button controlButton(String text) {
+         Button view = new Button(this);
+         view.setText(text);
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -18,6 +18,9 @@
+     }
+ 
+     interface Observer {
++        /** The answer to the request for the clipboard of a computer. */
++        void onClipboard(Computer computer);
++
+         void onRoomChanged();
+         void onScreen(Computer computer);
+         void onComputersFound();
+@@ -38,6 +41,9 @@
+         /** Gets the picture in full size while the teacher looks at this computer. */
+         Client.Listener viewer;
+         final Chat chat = new Chat();
++        /** Text which was copied last, or null if it isn't known. */
++        String clipboard;
++        boolean clipboardPicture;
+         /** The computer is ready for the chat and knows that this teacher takes part. */
+         boolean chatReady, chatJoined;
+         boolean updating;
+@@ -467,6 +473,13 @@
+             boolean wholeClass = Integer.valueOf(Features.CHAT_CLASS).equals(arguments.get("2"));
+             (wholeClass ? classChat : computer.chat).add(computer.title(), text, false);
+             observer.onChat(computer, text, wholeClass);
++        } else if (feature.equals(Features.CLIPBOARD) && command != Features.CLIPBOARD_REQUEST) {
++            Object picture = arguments.get("2");
++            computer.clipboard = Features.text(arguments, "1");
++            computer.clipboardPicture = picture instanceof byte[] && ((byte[]) picture).length > 0;
++            if (command == Features.CLIPBOARD_ANSWER) {
++                observer.onClipboard(computer);
++            }
+         } else if (feature.equals(Features.HELP) && command == Features.HELP_STATE) {
+             boolean help = Boolean.TRUE.equals(arguments.get("0"));
+             boolean asked = help && !computer.help;
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-16
++17
