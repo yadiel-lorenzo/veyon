@@ -1,0 +1,256 @@
+diff --git a/plugins/filetransfer/FileTransferController.cpp b/plugins/filetransfer/FileTransferController.cpp
+--- a/plugins/filetransfer/FileTransferController.cpp
++++ b/plugins/filetransfer/FileTransferController.cpp
+@@ -133,2 +133,6 @@ void FileTransferController::start()
+ 		m_identicalFiles.clear();
++		m_sentFiles.clear();
++		m_savedFiles.clear();
++		m_unsavedFiles.clear();
++		m_confirmationTimer.invalidate();
+ 		m_identicalComputers.clear();
+@@ -198,2 +202,12 @@ FileTransferController::ComputerState FileTransferController::computerState(cons
+ 	}
++	const auto key = computer.data();
++	const auto isConfirmed = m_savedFiles.value(key) >= m_sentFiles.value(key);
++	if (m_unsavedFiles.value(key) > 0)
++	{
++		return ComputerState::NotSaved;
++	}
++	if (m_completed && isConfirmed == false)
++	{
++		return ComputerState::NotConfirmed;
++	}
+ 	if (m_completed)
+@@ -206,3 +220,3 @@ FileTransferController::ComputerState FileTransferController::computerState(cons
+ 	}
+-	return m_sentSize > 0 ? (computerProgress(computer) >= 100 ? ComputerState::Done : ComputerState::Sending) : ComputerState::Waiting;
++	return m_sentSize > 0 ? (computerProgress(computer) < 100 ? ComputerState::Sending : isConfirmed ? ComputerState::Done : ComputerState::Saving) : ComputerState::Waiting;
+ }
+@@ -383,3 +397,3 @@ void FileTransferController::process()
+ 		// wait until the slowest computer has got everything
+-		if (m_currentFileIndex + 1 >= m_files.count() && allQueuesEmpty() == false)
++		if (m_currentFileIndex + 1 >= m_files.count() && (allQueuesEmpty() == false || isWaitingForConfirmations()))
+ 		{
+@@ -440,2 +454,8 @@ void FileTransferController::handleCheckResult(const ComputerControlInterface::P
+ {
++	if (isRunning() && hash == savedTag())
++	{
++		++(identical ? m_savedFiles : m_unsavedFiles)[computer.data()];
++		return;
++	}
++
+ 	if (isRunning() == false || transferId != m_currentTransferId ||
+@@ -463,2 +483,27 @@ void FileTransferController::handleCheckResult(const ComputerControlInterface::P
+ 
++// computers with an older version or without a user do not answer
++bool FileTransferController::isWaitingForConfirmations()
++{
++	if (m_confirmationTimer.isValid() == false)
++	{
++		m_confirmationTimer.start();
++	}
++
++	return m_confirmationTimer.hasExpired(ConfirmationTimeout) == false &&
++		std::any_of(m_interfaces.cbegin(), m_interfaces.cend(), [this](const ComputerControlInterface::Pointer& computer) {
++			const auto key = computer.data();
++			return m_failedComputers.contains(key) == false && m_oldComputers.contains(key) == false &&
++				m_savedFiles.value(key) + m_unsavedFiles.value(key) < m_sentFiles.value(key);
++		});
++}
++
++
++
++QByteArray FileTransferController::savedTag()
++{
++	return QByteArrayLiteral("saved");
++}
++
++
++
+ QByteArray FileTransferController::fileHash(const QString& fileName)
+@@ -505,2 +550,7 @@ bool FileTransferController::openFile()
+ 
++	for (const auto& computer : receivingInterfaces())
++	{
++		++m_sentFiles[computer.data()];
++	}
++
+ 	m_plugin->sendStartMessage(m_currentTransferId, currentTargetFileName(),
+diff --git a/plugins/filetransfer/FileTransferController.h b/plugins/filetransfer/FileTransferController.h
+--- a/plugins/filetransfer/FileTransferController.h
++++ b/plugins/filetransfer/FileTransferController.h
+@@ -57,2 +57,3 @@ public:
+ 		Sending,
++		Saving,
+ 		Done,
+@@ -60,3 +61,5 @@ public:
+ 		NotConnected,
+-		ConnectionLost
++		ConnectionLost,
++		NotSaved,
++		NotConfirmed
+ 	};
+@@ -75,2 +78,4 @@ public:
+ 	static QByteArray fileHash(const QString& fileName);
++	// sent by the computers instead of a hash as soon as a file has been saved
++	static QByteArray savedTag();
+ 
+@@ -159,2 +164,9 @@ private:
+ 	QElapsedTimer m_checkTimer;
++
++	bool isWaitingForConfirmations();
++	static constexpr int ConfirmationTimeout = 20000;
++	QHash<ComputerControlInterface*, int> m_sentFiles;
++	QHash<ComputerControlInterface*, int> m_savedFiles;
++	QHash<ComputerControlInterface*, int> m_unsavedFiles;
++	QElapsedTimer m_confirmationTimer;
+ };
+diff --git a/plugins/filetransfer/FileTransferDialog.cpp b/plugins/filetransfer/FileTransferDialog.cpp
+--- a/plugins/filetransfer/FileTransferDialog.cpp
++++ b/plugins/filetransfer/FileTransferDialog.cpp
+@@ -363,3 +363,3 @@ void FileTransferDialog::showComputers()
+ 	}
+-	m_computers->header()->resizeSection(0, 260);
++	m_computers->header()->resizeSection(0, 230);
+ 
+@@ -397,2 +397,6 @@ void FileTransferDialog::updateComputers()
+ 			break;
++		case ComputerState::Saving:
++			text = tr("Saving...");
++			color = QColor(37, 99, 235);
++			break;
+ 		case ComputerState::Done:
+@@ -413,2 +417,10 @@ void FileTransferDialog::updateComputers()
+ 			break;
++		case ComputerState::NotSaved:
++			text = tr("Not saved, is the file open there?");
++			color = QColor(220, 38, 38);
++			break;
++		case ComputerState::NotConfirmed:
++			text = tr("Not confirmed, is a student signed in?");
++			color = QColor(217, 119, 6);
++			break;
+ 		}
+diff --git a/plugins/filetransfer/FileTransferPlugin.cpp b/plugins/filetransfer/FileTransferPlugin.cpp
+--- a/plugins/filetransfer/FileTransferPlugin.cpp
++++ b/plugins/filetransfer/FileTransferPlugin.cpp
+@@ -767,2 +767,30 @@ QString FileTransferPlugin::numberedFileName(const QString& fileName, int number
+ 
++void FileTransferPlugin::confirmFile(VeyonWorkerInterface& worker, const FeatureMessage& message, bool saved)
++{
++	worker.sendFeatureMessageReply(FeatureMessage{m_distributeFilesFeature.uid(), FeatureCommand::CheckFile}
++									   .addArgument(Argument::TransferId, message.argument(Argument::TransferId))
++									   .addArgument(Argument::FileHash, FileTransferController::savedTag())
++									   .addArgument(Argument::Identical, saved));
++}
++
++
++
++// must not stop the other files
++void FileTransferPlugin::showError(const QString& text)
++{
++	if (m_errorBox)
++	{
++		m_errorBox->setText(m_errorBox->text() + QStringLiteral("\n\n") + text);
++		return;
++	}
++
++	m_errorBox = new QMessageBox(QMessageBox::Critical, tr("File transfer"), text);
++	m_errorBox->setTextFormat(Qt::PlainText);
++	m_errorBox->setAttribute(Qt::WA_DeleteOnClose);
++	m_errorBox->show();
++	VeyonCore::platform().coreFunctions().raiseWindow(m_errorBox, true);
++}
++
++
++
+ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& worker, const FeatureMessage& message)
+@@ -782,3 +810,4 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 			{
+-				QMessageBox::critical(nullptr, tr("File transfer"), error);
++				confirmFile(worker, message, false);
++				showError(error);
+ 				return true;
+@@ -788,4 +817,4 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 			{
+-				QMessageBox::critical(nullptr, tr("File transfer"),
+-									  tr("Could not receive the file because the destination directory could not be created."));
++				confirmFile(worker, message, false);
++				showError(tr("Could not receive the file because the destination directory could not be created."));
+ 				return true;
+@@ -818,4 +847,4 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 		{
+-			QMessageBox::critical(nullptr, tr("File transfer"),
+-								  tr("Could not receive file %1 as it already exists.").arg(m_currentFile.fileName()));
++			confirmFile(worker, message, false);
++			showError(tr("Could not receive file %1 as it already exists.").arg(m_currentFile.fileName()));
+ 			return true;
+@@ -832,4 +861,4 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 		{
+-			QMessageBox::critical(nullptr, tr("File transfer"),
+-								  tr("Could not receive file %1 as it could not be opened for writing!").arg(m_currentFileName));
++			confirmFile(worker, message, false);
++			showError(tr("Could not receive file %1 as it could not be opened for writing!").arg(m_currentFileName));
+ 		}
+@@ -845,4 +874,4 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 				removeIncompleteFile();
+-				QMessageBox::critical(nullptr, tr("File transfer"),
+-									  tr("Could not save the file %1. Maybe there is no space left.").arg(fileName));
++				confirmFile(worker, message, false);
++				showError(tr("Could not save the file %1. Maybe there is no space left.").arg(fileName));
+ 			}
+@@ -903,4 +932,4 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 				m_currentTransferId = QUuid();
+-				QMessageBox::critical(nullptr, tr("File transfer"),
+-									  tr("The file %1 could not be replaced by the new one of your teacher. Please close it, so that it can be sent again.").arg(QDir::toNativeSeparators(m_replacedFileName)));
++				confirmFile(worker, message, false);
++				showError(tr("The file %1 could not be replaced by the new one of your teacher. Please close it, so that it can be sent again.").arg(QDir::toNativeSeparators(m_replacedFileName)));
+ 				return true;
+@@ -909,2 +938,3 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 		}
++		confirmFile(worker, message, true);
+ 		if (message.argument(Argument::OpenFileInApplication).toBool())
+@@ -922,3 +952,10 @@ bool FileTransferPlugin::handleDistributeFilesMessage(VeyonWorkerInterface& work
+ 	case FeatureCommand::StopWorker:
+-		QCoreApplication::quit();
++		if (m_errorBox)
++		{
++			connect(m_errorBox, &QObject::destroyed, QCoreApplication::instance(), &QCoreApplication::quit);
++		}
++		else
++		{
++			QCoreApplication::quit();
++		}
+ 		return true;
+@@ -1226,5 +1263,13 @@ bool FileTransferPlugin::sendDroppedFiles(const QVariantMap& arguments, const Co
+ 	connect(m_fileTransferController, &FileTransferController::errorOccurred, context, [errors](const QString& error) { errors->append(error); });
+-	connect(m_fileTransferController, &FileTransferController::finished, context, [=]() {
++	connect(m_fileTransferController, &FileTransferController::finished, context, [=, this]() {
+ 		context->deleteLater();
+-		if (errors->isEmpty())
++		const auto isSaved = std::none_of(computerControlInterfaces.begin(), computerControlInterfaces.end(), [this](const ComputerControlInterface::Pointer& computer) {
++			const auto state = m_fileTransferController->computerState(computer);
++			return state != FileTransferController::ComputerState::Done && state != FileTransferController::ComputerState::AlreadyThere;
++		});
++		if (errors->isEmpty() && isSaved == false)
++		{
++			showMessage(tr("Files not copied"), tr("The computer did not save all files. Maybe one of them is open there or nobody is signed in."), Toast::Preset::Error);
++		}
++		else if (errors->isEmpty())
+ 		{
+diff --git a/plugins/filetransfer/FileTransferPlugin.h b/plugins/filetransfer/FileTransferPlugin.h
+--- a/plugins/filetransfer/FileTransferPlugin.h
++++ b/plugins/filetransfer/FileTransferPlugin.h
+@@ -16,2 +16,3 @@ class FileTransferController;
+ class FileTransferDialog;
++class QMessageBox;
+ 
+@@ -157,2 +158,4 @@ private:
+ 	QPair<QString, QString> targetFile(const FeatureMessage& message, QString* error) const;
++	void showError(const QString& text);
++	void confirmFile(VeyonWorkerInterface& worker, const FeatureMessage& message, bool saved);
+ 	void checkFile(VeyonWorkerInterface& worker, const FeatureMessage& message);
+@@ -191,2 +194,3 @@ private:
+ 	QString m_replacedFileName{};
++	QPointer<QMessageBox> m_errorBox;
+ 	QUuid m_identicalTransferId{};

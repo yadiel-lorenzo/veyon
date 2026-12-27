@@ -1,0 +1,157 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -23,2 +23,6 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - Right click on computers and *Actions*: only what makes sense for these computers is shown, for example only *Power on* if they are off.
++- The chat is closed on the computers of the students when Veyon Master is closed.
++- Other lists of websites and *All websites* also reach browsers which are open already.
++- *Slideshow* and *Spotlight* use all of their space for the pictures.
++- *Send files*: every computer confirms that it has saved the file. Otherwise the list says why, for example because the file is open there.
+ - *Send files* says who gets the files, for example only one student after a right click.
+diff --git a/master/src/ComputerMonitoringView.cpp b/master/src/ComputerMonitoringView.cpp
+--- a/master/src/ComputerMonitoringView.cpp
++++ b/master/src/ComputerMonitoringView.cpp
+@@ -148,3 +148,6 @@ void ComputerMonitoringView::updateIconSize()
+ {
+-	setIconSize(m_master->computerControlListModel().computerScreenSize());
++	if (m_useCommonIconSize)
++	{
++		setIconSize(m_master->computerControlListModel().computerScreenSize());
++	}
+ }
+diff --git a/master/src/ComputerMonitoringView.h b/master/src/ComputerMonitoringView.h
+--- a/master/src/ComputerMonitoringView.h
++++ b/master/src/ComputerMonitoringView.h
+@@ -54,2 +54,8 @@ public:
+ 
++	// views like the slideshow choose the size of the pictures on their own
++	void setUseCommonIconSize(bool enabled)
++	{
++		m_useCommonIconSize = enabled;
++	}
++
+ protected:
+@@ -82,2 +88,3 @@ private:
+ 	bool m_autoAdjustIconSize{false};
++	bool m_useCommonIconSize{true};
+ 	QTimer m_iconSizeAutoAdjustTimer{};
+diff --git a/master/src/SlideshowPanel.cpp b/master/src/SlideshowPanel.cpp
+--- a/master/src/SlideshowPanel.cpp
++++ b/master/src/SlideshowPanel.cpp
+@@ -21,2 +21,3 @@ SlideshowPanel::SlideshowPanel(UserConfig& config, ComputerMonitoringWidget* com
+ 	ui->monitoringWidget->setAutoAdjustIconSize(false);
++	ui->monitoringWidget->setUseCommonIconSize(false);
+ 	ui->monitoringWidget->setUseCustomComputerPositions(false);
+@@ -66,3 +67,4 @@ void SlideshowPanel::resizeEvent(QResizeEvent* event)
+ 	const auto spacing = ui->monitoringWidget->spacing();
+-	const auto labelHeight = ui->monitoringWidget->fontMetrics().height();
++	// name and state
++	const auto labelHeight = ui->monitoringWidget->fontMetrics().height() * 2;
+ 
+diff --git a/master/src/SpotlightPanel.cpp b/master/src/SpotlightPanel.cpp
+--- a/master/src/SpotlightPanel.cpp
++++ b/master/src/SpotlightPanel.cpp
+@@ -25,2 +25,3 @@ SpotlightPanel::SpotlightPanel(UserConfig& config, ComputerMonitoringWidget* com
+ 	ui->monitoringWidget->setAutoAdjustIconSize(false);
++	ui->monitoringWidget->setUseCommonIconSize(false);
+ 	ui->monitoringWidget->setUseCustomComputerPositions(false);
+@@ -148,3 +149,4 @@ void SpotlightPanel::updateIconSize()
+ 	const auto spacing = ui->monitoringWidget->spacing();
+-	const auto labelHeight = ui->monitoringWidget->fontMetrics().height();
++	// name and state
++	const auto labelHeight = ui->monitoringWidget->fontMetrics().height() * 2;
+ 
+diff --git a/plugins/demo/DemoFeaturePlugin.cpp b/plugins/demo/DemoFeaturePlugin.cpp
+--- a/plugins/demo/DemoFeaturePlugin.cpp
++++ b/plugins/demo/DemoFeaturePlugin.cpp
+@@ -5,2 +5,3 @@
+ #include <QScreen>
++#include <QTimer>
+ 
+@@ -192,2 +193,12 @@ bool DemoFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
+ 
++		// the screens of the students would stay black without any explanation
++		QTimer::singleShot(LocalServerTimeout, &master, [&master]() {
++			if (master.localSessionControlInterface().state() != ComputerControlInterface::State::Connected)
++			{
++				QMessageBox::warning(master.mainWindow(), tr("Demo"),
++									 tr("Your screen cannot be shown because the Veyon Service does not run on this computer. "
++										"Please start it in Veyon Configurator or restart the computer."));
++			}
++		});
++
+ 		return true;
+diff --git a/plugins/demo/DemoFeaturePlugin.h b/plugins/demo/DemoFeaturePlugin.h
+--- a/plugins/demo/DemoFeaturePlugin.h
++++ b/plugins/demo/DemoFeaturePlugin.h
+@@ -104,2 +104,3 @@ private:
+ 	static constexpr auto DemoServerControlInterval = 1000;
++	static constexpr auto LocalServerTimeout = 5000;
+ 
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -330,3 +330,4 @@ void ExamLockdown::check()
+ 		}
+-		ShowWindowAsync(window, SW_SHOWMINNOACTIVE);
++		// the active window has to pass on the keyboard
++		ShowWindowAsync(window, window == GetForegroundWindow() ? SW_MINIMIZE : SW_SHOWMINNOACTIVE);
+ 	}
+@@ -345,3 +346,15 @@ void ExamLockdown::check()
+ 		{
+-			SwitchToThisWindow(browserWindow, TRUE);
++			// Windows only lets programs of the active window do this
++			const auto foregroundThread = foreground && IsHungAppWindow(foreground) == FALSE ? GetWindowThreadProcessId(foreground, nullptr) : 0;
++			const auto attached = foregroundThread && AttachThreadInput(GetCurrentThreadId(), foregroundThread, TRUE);
++			BringWindowToTop(browserWindow);
++			SetForegroundWindow(browserWindow);
++			if (attached)
++			{
++				AttachThreadInput(GetCurrentThreadId(), foregroundThread, FALSE);
++			}
++			if (GetForegroundWindow() != browserWindow)
++			{
++				SwitchToThisWindow(browserWindow, TRUE);
++			}
+ 		}
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -55,2 +55,4 @@ QList<TeacherWatchPlugin::Restriction> TeacherWatchPlugin::restrictions()
+ 		{uid("ae45c3db-dc2e-4204-ae8b-374cdab8c62c"), uid("ae45c3db-dc2e-4204-ae8b-374cdab8c62c"), 3},
++		// chat, nobody would read the messages
++		{uid("868744e0-be3f-45de-a74c-c08f09e1280d"), uid("868744e0-be3f-45de-a74c-c08f09e1280d"), 5},
+ 		{uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0"), uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0"), 1, true},
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.cpp b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+--- a/plugins/webcontrol/WebControlFeaturePlugin.cpp
++++ b/plugins/webcontrol/WebControlFeaturePlugin.cpp
+@@ -56,2 +56,12 @@ WebControlFeaturePlugin::WebControlFeaturePlugin(QObject* parent) :
+ 		connect(&m_refreshTimer, &QTimer::timeout, this, &WebControlFeaturePlugin::refreshBrowsers);
++
++		m_repeatTimer.setSingleShot(true);
++		m_repeatTimer.setInterval(RepeatInterval);
++		connect(&m_repeatTimer, &QTimer::timeout, this, [this]() {
++			BrowserPolicy::refreshBrowsers();
++			if (++m_repeats < MaximumRepeats)
++			{
++				m_repeatTimer.start();
++			}
++		});
+ 	}
+@@ -176,2 +186,6 @@ void WebControlFeaturePlugin::refreshBrowsers()
+ 	BrowserPolicy::refreshBrowsers();
++
++	// browsers miss some of the notifications
++	m_repeats = 0;
++	m_repeatTimer.start();
+ }
+diff --git a/plugins/webcontrol/WebControlFeaturePlugin.h b/plugins/webcontrol/WebControlFeaturePlugin.h
+--- a/plugins/webcontrol/WebControlFeaturePlugin.h
++++ b/plugins/webcontrol/WebControlFeaturePlugin.h
+@@ -102,2 +102,6 @@ private:
+ 	QTimer m_refreshTimer;
++	QTimer m_repeatTimer{};
++	int m_repeats{0};
++	static constexpr int RepeatInterval = 15000;
++	static constexpr int MaximumRepeats = 2;
+ 	int m_refreshRetries{0};
