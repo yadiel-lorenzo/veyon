@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.50",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.50/veyon-4.11.7.50-win64-setup.exe",
-  "sha256": "dd289c69588411ce4d696b660d5e28ecf071284426dbdbb68bd54d602de6cc70",
-  "notes": "Computers can always be unlocked, also slow ones\nLock and Unlock apply to everyone again after a double click on a computer\nLock shows the picture on the sign-in screen of Windows without turning off the mouse and the keyboard\nThe taskbar and the desktop do not disappear anymore when a computer is unlocked\nA double click with remote control unlocks the computer\nBlock Internet, Approved sites only, Block listed sites and All websites: the last command counts\nSee all changes in About Veyon > What's new\n"
+  "version": "4.11.7.52",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.52/veyon-4.11.7.52-win64-setup.exe",
+  "sha256": "875f37d3a5ce17daace51d52ed75a4b75bfaf8d26579d4d55ad190b0c787d855",
+  "notes": "Lock and unlock are faster on slow computers, and Unlock is shown at once\nCtrl+Alt+Del does not get around the lock\nComputers stay connected while somebody signs in\nRefresh in the window of a computer keeps the picture\nVeyon Configurator only shows options which make sense in a classroom\nRestart the computers once after this update\nSee all changes in About Veyon > What's new\n"
 }
