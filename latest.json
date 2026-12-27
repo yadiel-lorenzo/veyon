@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.52",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.52/veyon-4.11.7.52-win64-setup.exe",
-  "sha256": "875f37d3a5ce17daace51d52ed75a4b75bfaf8d26579d4d55ad190b0c787d855",
-  "notes": "Lock and unlock are faster on slow computers, and Unlock is shown at once\nCtrl+Alt+Del does not get around the lock\nComputers stay connected while somebody signs in\nRefresh in the window of a computer keeps the picture\nVeyon Configurator only shows options which make sense in a classroom\nRestart the computers once after this update\nSee all changes in About Veyon > What's new\n"
+  "version": "4.11.7.54",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.54/veyon-4.11.7.54-win64-setup.exe",
+  "sha256": "ae87ac18cd23531d44435da51653f4542e54a13c33d948e59f67ed3b95ecaf19",
+  "notes": "The picture of a computer does not turn black for a second at the sign-in screen\nThe buttons to restrict computers change at once and do not move anymore\nRemote control without a selected computer shows a list and uses the open connection\n"
 }
