@@ -1,0 +1,89 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,2 +1,2 @@
++- New button: Close apps closes all programs on the PCs. It was only in the menu of Power before.
+ - Change the order of the buttons: hold one of them and drag it to another place.
+-- The picture of a PC does not turn black for a second anymore when it switches between the desktop and the sign-in screen.
+--- a/res/drawable/ic_programs.xml
++++ b/res/drawable/ic_programs.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF" android:pathData="M4,3h16a2,2 0 0,1 2,2v14a2,2 0 0,1 -2,2H4a2,2 0 0,1 -2,-2V5a2,2 0 0,1 2,-2zM4,8v11h16V8zM9.4,9.500L12,12.100l2.600,-2.600l1.400,1.400L13.400,13.500l2.600,2.600l-1.400,1.400L12,14.900l-2.600,2.600L8,16.100l2.600,-2.600L8,10.900z"/>
++</vector>
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -730,10 +730,10 @@
+     /** All buttons in one row on tablets and in two rows on phones. */
+     private void layoutActions() {
+         actions.removeAllViews();
+-        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat};
+-        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat"};
+-        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR};
+-        final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 12 : 6;
++        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat, R.drawable.ic_programs};
++        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat", "Close apps"};
++        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR, 0xffbe123c};
++        final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 13 : 7;
+         final LinearLayout[] items = new LinearLayout[names.length];
+         for (int i = 0; i < names.length; i++) {
+             final int action = i;
+@@ -1376,9 +1376,9 @@
+         header.addView(icon(R.drawable.ic_more, "More", new View.OnClickListener() {
+             @Override
+             public void onClick(View view) {
+-                final int[] ids = wide ? new int[]{4, 11, 5, 7, 9} : new int[]{2, 3, 4, 11, 5, 7, 9};
++                final int[] ids = wide ? new int[]{4, 11, 5, 7, 12, 9} : new int[]{2, 3, 4, 11, 5, 7, 12, 9};
+                 final List<Room.Computer> list = Collections.singletonList(computer);
+-                String[] names = {"Restrict...", "Message...", "Open website...", "Chat...", "Exam...", "Student register...", "Power and programs..."};
++                String[] names = {"Restrict...", "Message...", "Open website...", "Chat...", "Exam...", "Student register...", "Close all programs...", "Power..."};
+                 choose(computer.title(), wide ? java.util.Arrays.copyOfRange(names, 2, names.length) : names, new Choice() {
+                     @Override
+                     public void onChosen(int index) {
+@@ -1715,6 +1715,9 @@
+             case 7:
+                 register(list);
+                 break;
++            case 12:
++                closePrograms(list);
++                break;
+             case 10:
+                 updateMenu(list);
+                 break;
+@@ -2289,17 +2292,26 @@
+         });
+     }
+ 
++    private void closePrograms(final List<Room.Computer> list) {
++        confirm("Close all programs on " + describe(list) + "?", "Programs with work that is not saved ask the student first.", "Close programs", new Runnable() {
++            @Override
++            public void run() {
++                send(list, Features.CLOSE_PROGRAMS, 0, Features.arguments(false), "Closing programs on ");
++            }
++        });
++    }
++
+     private void power(final List<Room.Computer> list) {
+-        choose("Power and programs: " + describe(list), new String[]{"Restart", "Shut down", "Sign out of Windows", "Close all programs"}, new Choice() {
++        choose("Power: " + describe(list), new String[]{"Restart", "Shut down", "Sign out of Windows"}, new Choice() {
+             @Override
+             public void onChosen(final int index) {
+-                final String[] actions = {"Restart", "Shut down", "Sign out", "Close programs"}, done = {"Restarting ", "Shutting down ", "Signing out ", "Closing programs on "};
+-                final UUID[] features = {Features.REBOOT, Features.SHUT_DOWN, Features.SIGN_OUT, Features.CLOSE_PROGRAMS};
+-                String[] questions = {"Restart " + describe(list) + "?", "Shut down " + describe(list) + "?", "Sign out of Windows on " + describe(list) + "?", "Close all programs on " + describe(list) + "?"};
+-                confirm(questions[index], index == 3 ? "Programs with work that is not saved ask the student first." : "Students lose work they have not saved.", actions[index], new Runnable() {
++                final String[] actions = {"Restart", "Shut down", "Sign out"}, done = {"Restarting ", "Shutting down ", "Signing out "};
++                final UUID[] features = {Features.REBOOT, Features.SHUT_DOWN, Features.SIGN_OUT};
++                String[] questions = {"Restart " + describe(list) + "?", "Shut down " + describe(list) + "?", "Sign out of Windows on " + describe(list) + "?"};
++                confirm(questions[index], "Students lose work they have not saved.", actions[index], new Runnable() {
+                     @Override
+                     public void run() {
+-                        send(list, features[index], 0, index == 3 ? Features.arguments(false) : Features.NO_ARGUMENTS, done[index]);
++                        send(list, features[index], 0, Features.NO_ARGUMENTS, done[index]);
+                         if (index < 2) {
+                             for (Room.Computer computer : list) {
+                                 if (computer.isConnected()) {
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-13
++14
