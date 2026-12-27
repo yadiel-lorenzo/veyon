@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.54",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.54/veyon-4.11.7.54-win64-setup.exe",
-  "sha256": "ae87ac18cd23531d44435da51653f4542e54a13c33d948e59f67ed3b95ecaf19",
-  "notes": "The picture of a computer does not turn black for a second at the sign-in screen\nThe buttons to restrict computers change at once and do not move anymore\nRemote control without a selected computer shows a list and uses the open connection\n"
+  "version": "4.11.7.55",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.55/veyon-4.11.7.55-win64-setup.exe",
+  "sha256": "93c1df9167c235f07cb7e40831eea8774b38322a3b50f5788daa716ea4f88a00",
+  "notes": "Commands are not delayed anymore while somebody signs in to a computer with Veyon Master or the app\nSigning in to a computer is faster\nLess traffic: computers do not send their running time every second\n"
 }
