@@ -1,0 +1,202 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,3 +1,2 @@
+-- Grid: the new button at the top shows all PCs on one screen, or 1 to 5 PCs per row. The app keeps your choice.
+-- "Control this PC" unlocks the PC first if it is locked.
+-- If the picture of a PC is black, the app asks the PC for a new one.
++- Small pictures don't stay black anymore: the app asks again if a PC doesn't answer and connects again if it only gets a black picture.
++- PCs show "Loading..." until their first picture is there.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Client.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Client.java
+@@ -39,7 +39,7 @@
+ 
+     private static final int SECURITY_VEYON = 40, AUTH_KEY = 3, AUTH_LOGON = 4, FEATURE_MESSAGE = 41;
+     private static final int ZRLE = 16, RAW = 0, TIGHT = 7, QUALITY_8 = -24, COMPRESSION_6 = -250,
+-            FAST_INTERVAL = 50, DESKTOP_SIZE = -223, LAST_RECT = -224;
++            FAST_INTERVAL = 50, BLACK_TIMEOUT = 12000, DESKTOP_SIZE = -223, LAST_RECT = -224;
+     private static final int MAX_AUTH_MESSAGE = 64 * 1024, MAX_SIDE = 16384;
+ 
+     final String address;
+@@ -59,7 +59,10 @@
+     private int position, limit;
+     private final int[] tile = new int[64 * 64];
+     private volatile Screen screen;
+-    private volatile boolean closed, running;
++    private volatile boolean closed, running, scheduled;
++    /** Another connection can get a picture if this one only gets a black one. */
++    private volatile boolean restartIfBlack, black;
++    private volatile long lastUpdate, lastPicture, lastRequest;
+ 
+     /**
+      * @param maximumWidth width of the picture to keep
+@@ -85,6 +88,15 @@
+         thread.start();
+     }
+ 
++    void setRestartIfBlack(boolean on) {
++        restartIfBlack = on;
++    }
++
++    /** @return true if this connection has been closed because of its black picture */
++    boolean wasBlack() {
++        return black;
++    }
++
+     Screen screen() {
+         return screen;
+     }
+@@ -217,6 +229,7 @@
+             out.flush();
+             initScreen();
+             socket.setSoTimeout(30000);
++            lastUpdate = lastPicture = System.currentTimeMillis();
+             running = true;
+             startWriter();
+             listener.onConnected(this);
+@@ -298,6 +311,7 @@
+     }
+ 
+     private void requestUpdate(boolean incremental) {
++        lastRequest = System.currentTimeMillis();
+         Screen s = screen;
+         int w = s.sourceWidth, h = s.sourceHeight;
+         outgoing.offer(new byte[]{3, (byte) (incremental ? 1 : 0), 0, 0, 0, 0, (byte) (w >> 8), (byte) w, (byte) (h >> 8), (byte) h});
+@@ -311,7 +325,7 @@
+                 long nextPing = System.currentTimeMillis() + 8000;
+                 try {
+                     while (!closed) {
+-                        byte[] data = outgoing.poll(Math.max(1, nextPing - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
++                        byte[] data = outgoing.poll(Math.max(1, Math.min(1000, nextPing - System.currentTimeMillis())), java.util.concurrent.TimeUnit.MILLISECONDS);
+                         if (data != null) {
+                             // an update request which has to wait must not delay other messages
+                             out.write(data);
+@@ -320,6 +334,7 @@
+                             nextPing = System.currentTimeMillis() + 8000;
+                             Client.this.send(Features.MONITORING, 0, Features.NO_ARGUMENTS);
+                         }
++                        checkPicture();
+                         if (outgoing.isEmpty()) {
+                             out.flush();
+                         }
+@@ -335,6 +350,24 @@
+         writer.start();
+     }
+ 
++    /** The computer can lose a request, for example while it's still starting to capture its screen. */
++    private void checkPicture() {
++        long now = System.currentTimeMillis();
++        Screen s = screen;
++        boolean missing = !s.isDrawn() || s.isBlack();
++        if (!missing) {
++            lastPicture = now;
++        } else if (restartIfBlack && now - lastPicture > BLACK_TIMEOUT) {
++            black = true;
++            close();
++            return;
++        }
++        long patience = Math.max(missing ? 3000 : 15000, 2L * interval);
++        if (now - Math.max(lastUpdate, lastRequest) > patience) {
++            requestUpdate(!missing);
++        }
++    }
++
+     private void receive() throws IOException, DataFormatException {
+         int type = in.readUnsignedByte();
+         switch (type) {
+@@ -393,7 +426,10 @@
+                 throw new IOException("unknown encoding " + encoding);
+             }
+         }
+-        listener.onScreen(this);
++        lastUpdate = System.currentTimeMillis();
++        if (screen.isDrawn()) {
++            listener.onScreen(this);
++        }
+ 
+         if (requested) {
+             if (resized) {
+@@ -404,9 +440,14 @@
+ 
+         // a black picture can be left from a screen which was off or changing
+         final boolean full = resized || screen.isBlack();
++        if (scheduled) {
++            return;
++        }
++        scheduled = true;
+         Timers.schedule(new Runnable() {
+             @Override
+             public void run() {
++                scheduled = false;
+                 if (isConnected()) {
+                     requestUpdate(!full);
+                 }
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -32,6 +32,7 @@
+         String student = "", user = "";
+         /** Installed version of Veyon and what an update is doing. */
+         String version = "", update = "";
++        int blackRestarts;
+         boolean updating;
+         Set<UUID> active = new HashSet<UUID>();
+         boolean denied;
+@@ -318,6 +319,9 @@
+                 post(client, new Runnable() {
+                     @Override
+                     public void run() {
++                        if (computer.blackRestarts > 0 && !client.screen().isBlack()) {
++                            computer.blackRestarts = 0;
++                        }
+                         observer.onScreen(computer);
+                     }
+                 });
+@@ -338,6 +342,12 @@
+                 post(client, new Runnable() {
+                     @Override
+                     public void run() {
++                        if (client.wasBlack() && active) {
++                            // the screen can also be off, so this isn't done again and again
++                            computer.blackRestarts++;
++                            connect(computer);
++                            return;
++                        }
+                         computer.denied = denied;
+                         computer.active.clear();
+                         observer.onRoomChanged();
+@@ -361,6 +371,7 @@
+                 });
+             }
+         });
++        computer.client.setRestartIfBlack(computer.blackRestarts < 3);
+         computer.client.start();
+     }
+ 
+--- a/src/io/github/yadiellorenzo/veyonteacher/Screen.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Screen.java
+@@ -36,6 +36,13 @@
+         return changes;
+     }
+ 
++    private boolean drawn;
++
++    /** @return false until the computer has sent a part of its picture */
++    synchronized boolean isDrawn() {
++        return drawn;
++    }
++
+     synchronized boolean isBlack() {
+         for (int pixel : pixels) {
+             if ((pixel & 0xffffff) != 0) {
+@@ -49,6 +56,7 @@
+         if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > sourceWidth || y + h > sourceHeight) {
+             return;
+         }
++        drawn = true;
+         int endX = Math.min(width, (x + w - 1) / factor + 1), endY = Math.min(height, (y + h - 1) / factor + 1);
+         boolean first = right == left;
+         left = first ? x / factor : Math.min(left, x / factor);
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-10
++11
