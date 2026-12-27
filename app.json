@@ -1,7 +1,7 @@
 {
-  "code": 11,
-  "version": "0.11",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.11/Veyon-Teacher.apk",
-  "sha256": "892184fe40dabadb2edb9555693c9076d86896ea8c37a7d027d898b4e75209d4",
-  "notes": "- Small pictures don't stay black anymore: the app asks again if a PC doesn't answer and connects again if it only gets a black picture.\n- PCs show \"Loading...\" until their first picture is there.\n"
+  "code": 12,
+  "version": "0.12",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.12/Veyon-Teacher.apk",
+  "sha256": "927034576324a255df5c6f50e8b9235c08669b99a692282edb52e4e73f2b03fd",
+  "notes": "- Small pictures of Windows PCs are not black anymore and need much less of the Wi-Fi.\n- Chat: write to the whole class or to one student and see what students write to you. New messages make a sound and show a notification.\n- In a chat, the menu at the top turns the chat for students off or on, closes the chat on the PCs, deletes messages and changes your name.\n- Pictures which are missing are requested again.\n"
 }
