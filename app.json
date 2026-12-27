@@ -1,7 +1,7 @@
 {
-  "code": 9,
-  "version": "0.9",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.9/Veyon-Teacher.apk",
-  "sha256": "502880efc6fe20db9dc0d6d099e237c7083bb9eed541ccb3ff146292416f38dc",
-  "notes": "- The app looks for updates and installs them even if no PC is connected or no login has been set up. Update turns red when there is a new version.\n- Small buttons on both sides of the screen of a PC open the PC before or after it.\n- More actions while viewing a PC: website, exam, register, power and programs.\n- Restart, Shut down, Sign out of Windows and Close all programs. PCs show \"Restarting...\" or \"Turning off...\" until they are done.\n- Open a website in a private window of Edge (InPrivate).\n- Update > Windows: the PCs look for updates of Windows.\n- The bar above the buttons says which PC gets the command.\n"
+  "code": 10,
+  "version": "0.10",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.10/Veyon-Teacher.apk",
+  "sha256": "a5e0547eb4bd80729a6ee04b92e69303d4ca4d319eaa53c3eefaf162d6fbce7a",
+  "notes": "- Grid: the new button at the top shows all PCs on one screen, or 1 to 5 PCs per row. The app keeps your choice.\n- \"Control this PC\" unlocks the PC first if it is locked.\n- If the picture of a PC is black, the app asks the PC for a new one.\n"
 }
