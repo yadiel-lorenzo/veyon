@@ -1,0 +1,354 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -10,2 +10,4 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Commands are not delayed anymore** while somebody signs in to a computer with Veyon Master or the app of the phone. Creating the key for the login has stopped everything else for up to 8 seconds on some computers. The keys are prepared in the background now, so signing in is faster as well.
++- The window of a computer has a new button **Clipboard** to get what was copied on the computer, or to send what you have copied. Its buttons are always visible now, except in full screen.
++- Computers are back sooner after a student has **signed out** of Windows.
+ - The buttons to **restrict** computers change at once when they are clicked. The check mark is in the corner, so the other buttons do not move anymore.
+diff --git a/plugins/platform/windows/WindowsServiceCore.cpp b/plugins/platform/windows/WindowsServiceCore.cpp
+--- a/plugins/platform/windows/WindowsServiceCore.cpp
++++ b/plugins/platform/windows/WindowsServiceCore.cpp
+@@ -343,3 +343,3 @@ void WindowsServiceCore::manageServerForConsoleSession()
+ 			{
+-				waitForSessionChangesToSettle();
++				waitForSessionChangesToSettle(oldWtsSessionId);
+ 			}
+@@ -356,3 +356,3 @@ void WindowsServiceCore::manageServerForConsoleSession()
+ 
+-void WindowsServiceCore::waitForSessionChangesToSettle()
++void WindowsServiceCore::waitForSessionChangesToSettle(DWORD oldWtsSessionId)
+ {
+@@ -369,2 +369,8 @@ void WindowsServiceCore::waitForSessionChangesToSettle()
+ 	{
++		// after a user has signed out there is a new session for the sign-in screen, no need to wait any longer
++		const auto wtsSessionId = WtsSessionManager::activeConsoleSession();
++		if (wtsSessionId != oldWtsSessionId && wtsSessionId != WtsSessionManager::InvalidSession)
++		{
++			break;
++		}
+ 	}
+diff --git a/plugins/platform/windows/WindowsServiceCore.h b/plugins/platform/windows/WindowsServiceCore.h
+--- a/plugins/platform/windows/WindowsServiceCore.h
++++ b/plugins/platform/windows/WindowsServiceCore.h
+@@ -31,3 +31,3 @@ private:
+ 	void manageServerForConsoleSession();
+-	void waitForSessionChangesToSettle();
++	void waitForSessionChangesToSettle(DWORD oldWtsSessionId);
+ 
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+@@ -202,2 +202,10 @@ bool RemoteAccessFeaturePlugin::handleFeatureMessage(ComputerControlInterface::P
+ 				loadClipboardData(message);
++
++				const auto window = qobject_cast<RemoteAccessWidget*>(it->first.data());
++				if (window && message.command<ClipboardCommand>() == ClipboardCommand::Answer)
++				{
++					const auto empty = message.argument(Argument::ClipboardText).toString().isEmpty() &&
++									   message.argument(Argument::ClipboardImage).toByteArray().isEmpty();
++					window->finishClipboardRequest(empty ? tr("The clipboard of this computer is empty.") : tr("Copied. You can paste it here now."));
++				}
+ 			}
+@@ -228,2 +236,13 @@ bool RemoteAccessFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 	{
++		if (message.command<ClipboardCommand>() == ClipboardCommand::Request)
++		{
++			updateClipboardData();
++
++			FeatureMessage answer{m_clipboardExchangeFeature.uid(), ClipboardCommand::Answer};
++			m_clipboardDataMutex.lock();
++			storeClipboardData(&answer, m_clipboardText, m_clipboardImage);
++			m_clipboardDataMutex.unlock();
++
++			return server.sendFeatureMessageReply(messageContext, answer);
++		}
+ 		loadClipboardData(message);
+@@ -433,2 +452,16 @@ RemoteAccessWidget* RemoteAccessFeaturePlugin::createRemoteAccessWindow(const Co
+ 
++	connect(widget, &RemoteAccessWidget::clipboardRequested, this, [this, widget]() {
++		widget->computerControlInterface()->sendFeatureMessage(FeatureMessage{m_clipboardExchangeFeature.uid(), ClipboardCommand::Request});
++	});
++	connect(widget, &RemoteAccessWidget::clipboardSendingRequested, this, [this, widget]() {
++		const auto clipboard = QGuiApplication::clipboard();
++		if (clipboard->text().isEmpty() && clipboard->image().isNull())
++		{
++			widget->showMessage(tr("There is no text or picture in your clipboard."));
++			return;
++		}
++		sendClipboardData(widget->computerControlInterface());
++		widget->showMessage(tr("Sent. It can be pasted on this computer now."));
++	});
++
+ 	connect(widget, &QObject::destroyed, this, [this](QObject* view) {
+@@ -464,3 +497,6 @@ void RemoteAccessFeaturePlugin::storeClipboardData(FeatureMessage* message, cons
+ 	buffer.open(QIODevice::WriteOnly);
+-	image.save(&buffer, clipboardImageFormat());
++	if (image.isNull() == false)
++	{
++		image.save(&buffer, clipboardImageFormat());
++	}
+ 	buffer.close();
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.h b/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
+@@ -25,2 +25,10 @@ public:
+ 
++	// of the feature to exchange the clipboard
++	enum class ClipboardCommand {
++		Contents,
++		Request,
++		Answer
++	};
++	Q_ENUM(ClipboardCommand)
++
+ 	explicit RemoteAccessFeaturePlugin(QObject* parent = nullptr);
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -56,2 +56,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	m_chatButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"))),
++	m_clipboardButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Clipboard), tr("Clipboard"), {}, tr("Copy something from this computer to yours or the other way round"))),
+ 	m_refreshButton(new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Refresh), tr("Refresh"), {}, tr("Load the picture again if it is black or does not change"))),
+@@ -118,2 +119,18 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 
++	const auto clipboardMenu = new QMenu(this);
++	clipboardMenu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Clipboard, ThemeIcons::Badge::ArrowIn), tr("Get what was copied on this computer"),
++							 parent, &RemoteAccessWidget::requestClipboard);
++	clipboardMenu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Clipboard, ThemeIcons::Badge::ArrowOut), tr("Send what you have copied to this computer"),
++							 parent, &RemoteAccessWidget::clipboardSendingRequested);
++	m_clipboardButton->setMenu(clipboardMenu);
++	m_clipboardButton->setPopupMode(QToolButton::InstantPopup);
++	m_clipboardButton->setObjectName(QStringLiteral("clipboard"));
++	m_clipboardButton->setVisible(VeyonCore::config().clipboardSynchronizationDisabled() == false);
++
++	m_messageTimer.setSingleShot(true);
++	connect(&m_messageTimer, &QTimer::timeout, this, [this]() {
++		m_message.clear();
++		update();
++	});
++
+ 	const auto powerMenu = new QMenu(this);
+@@ -159,2 +176,3 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 	}
++	layout->addWidget(m_clipboardButton);
+ 	layout->addWidget(m_refreshButton);
+@@ -180,4 +198,42 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
+ 
++void RemoteAccessWidgetToolBar::setDocked(bool docked)
++{
++	if (docked == m_docked)
++	{
++		return;
++	}
++
++	m_docked = docked;
++	if (docked)
++	{
++		m_showHideTimeLine.stop();
++		m_showHideTimeLine.setCurrentTime(0);
++		move(0, 0);
++	}
++	else
++	{
++		disappear();
++	}
++	update();
++}
++
++
++
++void RemoteAccessWidgetToolBar::showMessage(const QString& message)
++{
++	m_message = message;
++	m_messageTimer.start(MessageTime);
++	appear();
++	update();
++}
++
++
++
+ void RemoteAccessWidgetToolBar::appear()
+ {
++	if (m_docked)
++	{
++		return;
++	}
++
+ 	m_showHideTimeLine.setDirection(QTimeLine::Backward);
+@@ -193,6 +249,6 @@ void RemoteAccessWidgetToolBar::disappear()
+ {
+-	if (rect().contains(mapFromGlobal(QCursor::pos())) == false)
++	if (m_docked == false && rect().contains(mapFromGlobal(QCursor::pos())) == false)
+ 	{
+ 		QTimer::singleShot(DisappearDelay, this, [this]() {
+-			if (m_showHideTimeLine.state() != QTimeLine::Running)
++			if (m_docked == false && m_showHideTimeLine.state() != QTimeLine::Running)
+ 			{
+@@ -248,3 +304,3 @@ void RemoteAccessWidgetToolBar::paintEvent(QPaintEvent* paintEv)
+ 
+-	p.setOpacity(0.8);
++	p.setOpacity(m_docked ? 1 : 0.8);
+ 	p.fillRect(paintEv->rect(), palette().brush(QPalette::Window));
+@@ -259,2 +315,3 @@ void RemoteAccessWidgetToolBar::paintEvent(QPaintEvent* paintEv)
+ 	p.drawText(height() / 2, height() / 2 + fontMetrics().height() / 2,
++			   m_message.isEmpty() == false ? m_message :
+ 			   m_parent->vncView() && m_parent->vncView()->connection() &&
+@@ -269,2 +326,7 @@ void RemoteAccessWidgetToolBar::updatePosition()
+ {
++	if (m_docked)
++	{
++		return;
++	}
++
+ 	const auto newY = static_cast<int>(m_showHideTimeLine.currentValue() * height());
+@@ -410,2 +472,7 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ {
++	m_clipboardTimer.setSingleShot(true);
++	connect(&m_clipboardTimer, &QTimer::timeout, this, [this]() {
++		showMessage(tr("No answer. Veyon has to be updated on this computer."));
++	});
++
+ 	m_hideNeighborButtonsTimer.setSingleShot(true);
+@@ -625,6 +692,3 @@ void RemoteAccessWidget::resizeEvent(QResizeEvent* event)
+ {
+-	m_vncView->setFixedSize(size());
+-	m_toolBar->setFixedSize(width(), m_toolBar->height());
+-	m_previousButton->move(0, (height() - m_previousButton->height()) / 2);
+-	m_nextButton->move(width() - m_nextButton->width(), (height() - m_nextButton->height()) / 2);
++	updateLayout();
+ 
+@@ -635,2 +699,60 @@ void RemoteAccessWidget::resizeEvent(QResizeEvent* event)
+ 
++void RemoteAccessWidget::changeEvent(QEvent* event)
++{
++	QWidget::changeEvent(event);
++
++	if (event->type() == QEvent::WindowStateChange)
++	{
++		updateLayout();
++	}
++}
++
++
++
++int RemoteAccessWidget::toolBarSpace() const
++{
++	return isFullScreen() ? 0 : m_toolBar->height();
++}
++
++
++
++// the tool bar must not cover the picture in a window
++void RemoteAccessWidget::updateLayout()
++{
++	const auto space = toolBarSpace();
++
++	m_vncView->move(0, space);
++	m_vncView->setFixedSize(width(), qMax(1, height() - space));
++	m_toolBar->setFixedSize(width(), m_toolBar->height());
++	m_toolBar->setDocked(space > 0);
++	m_previousButton->move(0, (height() + space - m_previousButton->height()) / 2);
++	m_nextButton->move(width() - m_nextButton->width(), (height() + space - m_nextButton->height()) / 2);
++}
++
++
++
++void RemoteAccessWidget::showMessage(const QString& message)
++{
++	m_toolBar->showMessage(message);
++}
++
++
++
++void RemoteAccessWidget::requestClipboard()
++{
++	showMessage(tr("Getting the clipboard..."));
++	m_clipboardTimer.start(ClipboardTimeout);
++	Q_EMIT clipboardRequested();
++}
++
++
++
++void RemoteAccessWidget::finishClipboardRequest(const QString& message)
++{
++	m_clipboardTimer.stop();
++	showMessage(message);
++}
++
++
++
+ void RemoteAccessWidget::updateSize()
+@@ -651,3 +773,3 @@ void RemoteAccessWidget::updateSize()
+ 		{
+-			const auto maximumSize = windowScreen->availableGeometry().size() - (frameSize() - size());
++			const auto maximumSize = windowScreen->availableGeometry().size() - (frameSize() - size()) - QSize(0, toolBarSpace());
+ 			if (newSize.width() > maximumSize.width() || newSize.height() > maximumSize.height())
+@@ -658,2 +780,3 @@ void RemoteAccessWidget::updateSize()
+ 
++		newSize.rheight() += toolBarSpace();
+ 		resize(newSize);
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -32,2 +32,5 @@ public:
+ 	void disappear();
++	// always visible above the picture, except in full screen
++	void setDocked(bool docked);
++	void showMessage(const QString& message);
+ 	void updateControls(bool viewOnly);
+@@ -55,2 +58,5 @@ private:
+ 	QTimeLine m_showHideTimeLine;
++	bool m_docked{false};
++	QString m_message;
++	QTimer m_messageTimer;
+ 
+@@ -65,2 +71,3 @@ private:
+ 	ToolButton* m_chatButton;
++	ToolButton* m_clipboardButton;
+ 	ToolButton* m_refreshButton;
+@@ -74,2 +81,3 @@ private:
+ 	static constexpr int DisappearDelay = 500;
++	static constexpr int MessageTime = 5000;
+ };
+@@ -113,2 +121,5 @@ public:
+ 	void refresh();
++	void requestClipboard();
++	void finishClipboardRequest(const QString& message);
++	void showMessage(const QString& message);
+ 	// takes over the place of another window, e.g. in full screen
+@@ -128,2 +139,3 @@ protected:
+ 	void resizeEvent(QResizeEvent* event) override;
++	void changeEvent(QEvent* event) override;
+ 
+@@ -132,2 +144,4 @@ private:
+ 	void updateSize();
++	void updateLayout();
++	int toolBarSpace() const;
+ 	void updateRemoteAccessTitle();
+@@ -158,2 +172,4 @@ private:
+ 	bool m_refreshed{false};
++	QTimer m_clipboardTimer;
++	static constexpr int ClipboardTimeout = 4000;
+ 	static constexpr int MaximumAutomaticRefreshs = 3;
+@@ -170,2 +186,4 @@ Q_SIGNALS:
+ 	void computerRequested(ComputerControlInterface::Pointer computer);
++	void clipboardRequested();
++	void clipboardSendingRequested();
+ };
+diff --git a/server/src/ServerAuthenticationManager.cpp b/server/src/ServerAuthenticationManager.cpp
+--- a/server/src/ServerAuthenticationManager.cpp
++++ b/server/src/ServerAuthenticationManager.cpp
+@@ -47,3 +47,3 @@ void ServerAuthenticationManager::prepareLogonKeys()
+ 		// objects of the crypto library are not passed to another thread
+-		const auto key = CryptoCore::KeyGenerator().createRSA(CryptoCore::RsaKeySize).toDER();
++		const auto key = CryptoCore::KeyGenerator().createRSA(LogonKeySize).toDER();
+ 		QMetaObject::invokeMethod(this, [this, key]() {
+diff --git a/server/src/ServerAuthenticationManager.h b/server/src/ServerAuthenticationManager.h
+--- a/server/src/ServerAuthenticationManager.h
++++ b/server/src/ServerAuthenticationManager.h
+@@ -46,2 +46,4 @@ private:
+ 	static constexpr int PreparedLogonKeyCount = 2;
++	// used for one login only and much faster to create than the 4096 bits of key files
++	static constexpr int LogonKeySize = 3072;
+ 	static constexpr int MaximumWaitingClients = 32;
