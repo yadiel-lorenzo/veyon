@@ -1,0 +1,158 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -7,2 +7,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ **Fixed**
++- The picture of a computer does not turn **black** for a second anymore when it switches between the desktop and the sign-in screen. Veyon Master keeps the last picture until there is a new one.
+ - **Refresh** in the window of a computer keeps the picture and the connection. It only transfers the whole screen again.
+diff --git a/core/src/VncConnection.cpp b/core/src/VncConnection.cpp
+--- a/core/src/VncConnection.cpp
++++ b/core/src/VncConnection.cpp
+@@ -16,2 +16,3 @@
+ 
++#include <algorithm>
+ #include <cstdio>
+@@ -694,2 +695,4 @@ void VncConnection::handleConnection()
+ 
++		releaseHeldPicture();
++
+ 		applyQualityChange();
+@@ -765,2 +768,6 @@ bool VncConnection::initFrameBuffer()
+ 
++	// same screen again, keep the picture until there is a new one
++	const auto keepPicture = m_framebufferState == FramebufferState::Valid && m_lastPictureBlack == false &&
++							 m_framebuffer.size() == QSize(m_client->width, m_client->height);
++
+ 	m_client->frameBuffer = reinterpret_cast<uint8_t*>(new RfbPixel[pixelCount]);
+@@ -777,3 +784,10 @@ bool VncConnection::initFrameBuffer()
+ 	m_imgLock.lockForWrite();
+-	m_image = m_presentingCompleteUpdates ? m_framebuffer.copy() : m_framebuffer;
++	if (m_presentingCompleteUpdates == false)
++	{
++		m_image = m_framebuffer;
++	}
++	else if (keepPicture == false || m_image.size() != m_framebuffer.size())
++	{
++		m_image = m_framebuffer.copy();
++	}
+ 	m_imgLock.unlock();
+@@ -795,3 +809,16 @@ bool VncConnection::initFrameBuffer()
+ 
+-	m_framebufferState = FramebufferState::Initialized;
++	if (keepPicture)
++	{
++		if (m_holdingPicture == false)
++		{
++			m_holdingPicture = true;
++			m_pictureHoldTimer.restart();
++		}
++	}
++	else
++	{
++		m_framebufferState = FramebufferState::Initialized;
++		m_holdingPicture = false;
++		m_lastPictureBlack = true;
++	}
+ 	m_initialFramebufferUpdateRegion = {};
+@@ -826,2 +853,9 @@ void VncConnection::finishFrameBufferUpdate()
+ {
++	if (holdLastPicture())
++	{
++		m_incrementalFramebufferUpdateTimer.restart();
++		m_fullFramebufferUpdateTimer.restart();
++		return;
++	}
++
+ 	presentFramebufferUpdate();
+@@ -845,2 +879,3 @@ void VncConnection::finishFrameBufferUpdate()
+ 			m_initialFramebufferUpdateRegion = {};
++			m_lastPictureBlack = isFramebufferBlack();
+ 		}
+@@ -854,2 +889,68 @@ void VncConnection::finishFrameBufferUpdate()
+ 
++bool VncConnection::isFramebufferBlack() const
++{
++	static constexpr int SampleDistance = 16;
++	static constexpr int MaximumBrightness = 12;
++
++	int samples = 0;
++	int brightSamples = 0;
++	for (int y = SampleDistance / 2; y < m_framebuffer.height(); y += SampleDistance)
++	{
++		const auto* line = reinterpret_cast<const QRgb*>(m_framebuffer.constScanLine(y));
++		for (int x = SampleDistance / 2; x < m_framebuffer.width(); x += SampleDistance)
++		{
++			++samples;
++			if (std::max({qRed(line[x]), qGreen(line[x]), qBlue(line[x])}) > MaximumBrightness)
++			{
++				++brightSamples;
++			}
++		}
++	}
++
++	// the mouse cursor can already be visible
++	return brightSamples * 200 <= samples;
++}
++
++
++
++bool VncConnection::holdLastPicture()
++{
++	if (m_framebuffer.isNull() || m_framebufferState != FramebufferState::Valid)
++	{
++		return false;
++	}
++
++	const auto black = isFramebufferBlack();
++	if (black && m_lastPictureBlack == false)
++	{
++		if (m_holdingPicture == false)
++		{
++			m_holdingPicture = true;
++			m_pictureHoldTimer.restart();
++		}
++		if (m_pictureHoldTimer.elapsed() < MaximumPictureHoldTime)
++		{
++			return true;
++		}
++	}
++
++	m_holdingPicture = false;
++	m_lastPictureBlack = black;
++
++	return false;
++}
++
++
++
++void VncConnection::releaseHeldPicture()
++{
++	// the screen is really black
++	if (m_holdingPicture && m_pictureHoldTimer.elapsed() >= MaximumPictureHoldTime)
++	{
++		finishFrameBufferUpdate();
++	}
++}
++
++
++
+ void VncConnection::presentFramebufferUpdate()
+diff --git a/core/src/VncConnection.h b/core/src/VncConnection.h
+--- a/core/src/VncConnection.h
++++ b/core/src/VncConnection.h
+@@ -194,2 +194,5 @@ private:
+ 	void presentFramebufferUpdate();
++	bool isFramebufferBlack() const;
++	bool holdLastPicture();
++	void releaseHeldPicture();
+ 	void updatePresentationMode();
+@@ -261,2 +264,9 @@ private:
+ 	bool m_presentingCompleteUpdates{false}; // connection thread only
++
++	// The computer starts capturing its screen again when it switches between the desktop and the sign-in
++	// screen and sends a black picture first, so the last picture is kept for a moment (connection thread only)
++	static constexpr int MaximumPictureHoldTime = 2500;
++	bool m_holdingPicture{false};
++	bool m_lastPictureBlack{true};
++	QElapsedTimer m_pictureHoldTimer{};
+ 	QImage m_image{};						 // m_framebuffer itself, or a copy that receives complete updates only
