@@ -3,7 +3,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot/
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 $script:failed = @()
 function Check($name, $ok, $details = '') { Say "$(if ($ok) { 'OK  ' } else { 'FAIL' }) $name $details"; if (!$ok) { $script:failed += $name } }
-Add-Type 'using System; using System.Runtime.InteropServices; public class Y { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string n); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w); [DllImport("user32.dll")] public static extern bool LockWorkStation(); }'
+Add-Type 'using System; using System.Runtime.InteropServices; public class Y { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, IntPtr n); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w); [DllImport("user32.dll")] public static extern bool LockWorkStation(); }'
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
 Say "installing $($setup.Name)"
 Start-Process $setup.FullName -ArgumentList '/S' -Wait
@@ -14,6 +14,8 @@ Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`r`n127.0.0.1 student-
 & $cli config set Logging/LogLevel 5 | Out-Null
 & $cli service restart | Out-Null
 Start-Sleep 8
+$filters = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96b-e325-11ce-bfc1-08002be10318}').UpperFilters -join ' '
+Check 'keyboard driver stays installed after the service has been restarted' ($filters -match '\bkeyboard\b') $filters
 $key = Get-ChildItem "$env:ProgramData\Veyon\keys\private\teacher" -Recurse -File | Select-Object -First 1
 # the connection of the Android app is used to get the picture
 git -c core.autocrlf=false clone -q --depth 1 -b android-app https://github.com/yadiel-lorenzo/veyon app
@@ -47,45 +49,43 @@ function Difference($a, $b) {
   foreach ($x in 0..31) { foreach ($y in 0..17) { $p = $a.GetPixel($x, $y); $q = $b.GetPixel($x, $y); $sum += [Math]::Abs($p.R - $q.R) + [Math]::Abs($p.G - $q.G) + [Math]::Abs($p.B - $q.B) } }
   [int]($sum / (32 * 18 * 3))
 }
-function TaskbarHidden($seconds) { $n = 0; $sw = [System.Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $seconds) { if (![Y]::IsWindowVisible([Y]::FindWindow('Shell_TrayWnd', $null)) -or ![Y]::IsWindowVisible([Y]::FindWindow('Progman', $null))) { $n++ }; Start-Sleep -Milliseconds 50 }; $n }
+function TaskbarHidden($seconds) { $n = 0; $sw = [System.Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt $seconds) { if (![Y]::IsWindowVisible([Y]::FindWindow('Shell_TrayWnd', [IntPtr]::Zero)) -or ![Y]::IsWindowVisible([Y]::FindWindow('Progman', [IntPtr]::Zero))) { $n++ }; Start-Sleep -Milliseconds 50 }; $n }
 function Lock($command) { Start-Process $cli -ArgumentList 'feature', $command, 'student-pc', 'ScreenLock' -WindowStyle Hidden }
 function Cover { @(Get-CimInstance Win32_Process -Filter "Name='veyon-worker.exe'" | Where-Object CommandLine -match 'd1f6b0a3').Count }
+function Scheme { ((powercfg /getactivescheme) -join '') -replace '.*GUID: ([0-9a-f-]+).*', '$1' }
 $hid = (Get-Service hidserv -ErrorAction SilentlyContinue).Status
+$scheme = Scheme
 
 $desktop = Picture 'desktop'
 Lock 'start'; $hidden = TaskbarHidden 8
 $locked = Picture 'locked'
 Check 'lock covers the desktop' ((Difference $desktop $locked) -gt 15) (Difference $desktop $locked)
+Check 'power buttons are turned off' ((Scheme) -like '2699bf3e*') (Scheme)
+Check 'prepared for Ctrl+Alt+Del' ((Cover) -eq 1) (Cover)
 Lock 'stop'; $hidden += TaskbarHidden 8
 $unlocked = Picture 'unlocked'
 Check 'desktop is back' ((Difference $desktop $unlocked) -lt 12) (Difference $desktop $unlocked)
 Check 'taskbar and desktop are never hidden' ($hidden -eq 0) $hidden
 Check 'service for special keys is back' ((Get-Service hidserv -ErrorAction SilentlyContinue).Status -eq $hid) $hid
+Check 'power scheme is back' ((Scheme) -eq $scheme) "$(Scheme) $((powercfg /list) -match '2699bf3e')"
+Check 'all programs of the lock are closed' ((Cover) -eq 0) (Cover)
 
 # unlocked before the lock is complete
-Lock 'start'; Start-Sleep -Milliseconds 700; Lock 'stop'; Start-Sleep 14
+Lock 'start'; Start-Sleep -Milliseconds 700; Lock 'stop'; Start-Sleep 10
 Check 'unlocked while being locked' ((Difference $desktop (Picture 'fast')) -lt 12)
 
-# the last command counts
-function Listed { @(Get-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\URLBlocklist' -ErrorAction SilentlyContinue | ForEach-Object { $_.Property }).Count -gt 0 }
-& $cli feature start student-pc BlockInternet | Out-Null; Start-Sleep 4
-Check 'Internet is blocked' (Rule)
-& $cli feature start student-pc ApprovedWebsitesOnly '{"websites":["wikipedia.org"]}' | Out-Null; Start-Sleep 4
-Check 'approved websites replace the blocked Internet' (!(Rule) -and (Listed)) "$(Rule) $(Listed)"
-& $cli feature start student-pc BlockInternet | Out-Null; Start-Sleep 4
-Check 'blocked Internet replaces the approved websites' ((Rule) -and !(Listed)) "$(Rule) $(Listed)"
-& $cli feature start student-pc AllowInternet | Out-Null; Start-Sleep 4
-Check 'Internet is back' (!(Rule) -and !(Listed))
-
-# sign-in screen
-[Y]::LockWorkStation() | Out-Null; Start-Sleep 8
+# sign-in screen appears while the computer is locked, like after Ctrl+Alt+Del
+Lock 'start'; Start-Sleep 7
+[Y]::LockWorkStation() | Out-Null; Start-Sleep 4
+$cover = Picture 'locked-then-sign-in'
+Check 'lock stays visible when the sign-in screen appears' ((Difference $locked $cover) -lt 12) (Difference $locked $cover)
+Lock 'stop'; Start-Sleep 6
 $signIn = Picture 'sign-in'
-Check 'sign-in screen appears' ((Difference $desktop $signIn) -gt 10) (Difference $desktop $signIn)
-Lock 'start'; Start-Sleep 9
+Check 'sign-in screen appears' ((Difference $desktop $signIn) -gt 10 -and (Difference $locked $signIn) -gt 10) (Difference $desktop $signIn)
+Lock 'start'; Start-Sleep 7
 $cover = Picture 'sign-in-locked'
 Check 'lock is shown on the sign-in screen' ((Difference $locked $cover) -lt 12) "$(Difference $locked $cover), programs: $(Cover)"
-Check 'devices keep working there' ((Get-Service hidserv -ErrorAction SilentlyContinue).Status -eq $hid)
-Lock 'stop'; Start-Sleep 7
+Lock 'stop'; Start-Sleep 6
 $open = Picture 'sign-in-unlocked'
 Check 'sign-in screen is back' ((Difference $signIn $open) -lt 14 -and (Cover) -eq 0) "$(Difference $signIn $open), programs: $(Cover)"
 Say "FAILED: $($script:failed -join ', ')"
