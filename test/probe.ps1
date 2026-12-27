@@ -6,8 +6,9 @@ Say "installing $($setup.Name)"
 Start-Process $setup.FullName -ArgumentList '/S' -Wait
 $dir = "$env:ProgramFiles\Veyon"; $cli = "$dir\veyon-cli.exe"
 & $cli config set Authentication/Method 0 | Out-Null
-$password = 'Pw!' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
-net user profe $password /add | Out-Null
+$password = 'Pw!' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+net user profe $password /add 2>&1 | Out-Host
+Say "account: $((Get-LocalUser profe -ErrorAction SilentlyContinue).Enabled)"
 & $cli service restart | Out-Null
 Start-Sleep 8
 # the connection of the Android app is used
