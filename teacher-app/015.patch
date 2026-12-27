@@ -1,0 +1,415 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,2 +1 @@
+-- New button: Close apps closes all programs on the PCs. It was only in the menu of Power before.
+-- Change the order of the buttons: hold one of them and drag it to another place.
++- A PC opens at once: the app uses the open connection and shows the small picture until the large one is there.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Client.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Client.java
+@@ -46,7 +46,12 @@
+     private final int port;
+     private final Login login;
+     private final Listener listener;
+-    private final int maximumWidth;
++    private volatile int maximumWidth;
++    /** Shows the picture in full size; uses the open connection since a new login takes seconds. */
++    private volatile Listener viewer;
++    private volatile boolean sizeChanged;
++    private boolean incomplete;
++    private long incompleteSince, covered;
+     private volatile int interval;
+ 
+     private final Socket socket = new Socket();
+@@ -90,6 +95,30 @@
+         thread.start();
+     }
+ 
++    /** Has to be called before start(). */
++    void setViewer(Listener listener) {
++        viewer = listener;
++    }
++
++    /** Changes the size of the picture and who gets it, null for the listener of the connection. */
++    void setPicture(int width, int milliseconds, Listener listener) {
++        maximumWidth = width;
++        interval = milliseconds;
++        viewer = listener;
++        if (isConnected()) {
++            sizeChanged = true;
++            outgoing.offer(encodings(screen.sourceWidth));
++            requestUpdate(false);
++        }
++    }
++
++    /** Asks for the whole picture again. */
++    void refresh() {
++        if (isConnected()) {
++            requestUpdate(false);
++        }
++    }
++
+     void setRestartIfBlack(boolean on) {
+         restartIfBlack = on;
+     }
+@@ -261,6 +290,10 @@
+                 }
+             }
+             listener.onClosed(this, denied, reason);
++            Listener view = viewer;
++            if (view != null) {
++                view.onClosed(this, denied, reason);
++            }
+         }
+     }
+ 
+@@ -292,17 +325,21 @@
+ 
+         // 32 bits per pixel, blue in the lowest byte
+         out.write(new byte[]{0, 0, 0, 0, 32, 24, 0, 1, 0, (byte) 255, 0, (byte) 255, 0, (byte) 255, 16, 8, 0, 0, 0, 0});
++        out.write(encodings(width));
++        out.flush();
++    }
++
++    private byte[] encodings(int width) {
+         // Tight needs much less of the Wi-Fi. Windows computers do not know ZRLE and would send raw pictures.
+         int[] encodings = jpeg != null
+                 ? new int[]{TIGHT, ZRLE, RAW, DESKTOP_SIZE, LAST_RECT, maximumWidth >= width ? QUALITY_8 : QUALITY_5, COMPRESSION_6}
+                 : new int[]{ZRLE, RAW, DESKTOP_SIZE, LAST_RECT};
+-        out.write(2);
+-        out.write(0);
+-        out.writeShort(encodings.length);
++        java.nio.ByteBuffer message = java.nio.ByteBuffer.allocate(4 + encodings.length * 4);
++        message.put((byte) 2).put((byte) 0).putShort((short) encodings.length);
+         for (int encoding : encodings) {
+-            out.writeInt(encoding);
++            message.putInt(encoding);
+         }
+-        out.flush();
++        return message.array();
+     }
+ 
+     private void resize(int width, int height) throws IOException {
+@@ -359,7 +396,7 @@
+         boolean missing = !s.isDrawn() || s.isBlack();
+         if (!missing) {
+             lastPicture = now;
+-        } else if (restartIfBlack && now - lastPicture > BLACK_TIMEOUT) {
++        } else if (restartIfBlack && viewer == null && now - lastPicture > BLACK_TIMEOUT) {
+             black = true;
+             close();
+             return;
+@@ -407,12 +444,20 @@
+         boolean resized = false;
+         // the computer can prepare the next picture while this one is being received
+         boolean requested = interval <= FAST_INTERVAL;
++        if (sizeChanged) {
++            sizeChanged = false;
++            screen = new Screen(screen.sourceWidth, screen.sourceHeight, maximumWidth);
++            incomplete = true;
++            incompleteSince = System.currentTimeMillis();
++            covered = 0;
++        }
+         if (requested) {
+             requestUpdate(true);
+         }
+         for (int i = 0; i < count; i++) {
+             int x = in.readUnsignedShort(), y = in.readUnsignedShort(), w = in.readUnsignedShort(), h = in.readUnsignedShort();
+             int encoding = in.readInt();
++            covered += encoding >= 0 ? (long) w * h : 0;
+             if (encoding == LAST_RECT) {
+                 break;
+             } else if (encoding == DESKTOP_SIZE) {
+@@ -429,7 +474,13 @@
+             }
+         }
+         lastUpdate = System.currentTimeMillis();
+-        showPicture();
++        if (incomplete && (covered >= (long) screen.sourceWidth * screen.sourceHeight * 95 / 100 || lastUpdate - incompleteSince > 3000)) {
++            incomplete = false;
++        }
++        // the small picture is shown in the meantime
++        if (!incomplete) {
++            showPicture();
++        }
+ 
+         if (requested) {
+             if (resized) {
+@@ -484,7 +535,8 @@
+         }
+         darkSince = 0;
+         lastDark = dark;
+-        listener.onScreen(this);
++        Listener view = viewer;
++        (view != null ? view : listener).onScreen(this);
+     }
+ 
+     private void receiveRaw(int x, int y, int w, int h) throws IOException {
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -69,7 +69,6 @@
+     private Button selectAll;
+     private View snackbar, viewerPanel;
+     private Viewer viewer;
+-    private Client viewerClient;
+     private Room.Computer viewed;
+     private boolean unlocked, confirming, visible, refreshPending, setupShown, picking;
+     private long hiddenSince;
+@@ -1412,13 +1411,13 @@
+     }
+ 
+     private void connectViewer(final Room.Computer computer) {
+-        if (viewerClient != null) {
+-            Client old = viewerClient;
+-            viewerClient = null;
+-            old.close();
+-        }
+         final Viewer view = viewer;
+-        viewerClient = room.openViewer(computer, new Client.Listener() {
++        Bitmap small = pictures.get(computer);
++        if (small != null && computer.isConnected() && computer.client.screen() != null) {
++            // something to look at until the large picture is there
++            view.setPreview(small, computer.client.screen());
++        }
++        room.openViewer(computer, new Client.Listener() {
+             @Override
+             public void onConnected(Client client) {
+             }
+@@ -1428,7 +1427,7 @@
+                 handler.post(new Runnable() {
+                     @Override
+                     public void run() {
+-                        if (viewerClient == client) {
++                        if (viewer == view && computer.client == client) {
+                             view.setScreen(client.screen());
+                         }
+                     }
+@@ -1444,28 +1443,20 @@
+                 handler.post(new Runnable() {
+                     @Override
+                     public void run() {
+-                        if (viewerClient != client) {
+-                            return;
+-                        }
+-                        if (denied) {
+-                            view.setMessage("The PC refused your login.");
+-                            return;
++                        if (viewer == view && computer.client == client) {
++                            view.setMessage(denied ? "The PC refused your login." : "Reconnecting...");
+                         }
+-                        view.setMessage("Reconnecting...");
+-                        handler.postDelayed(new Runnable() {
+-                            @Override
+-                            public void run() {
+-                                if (viewerClient == client && viewerPanel != null) {
+-                                    connectViewer(computer);
+-                                }
+-                            }
+-                        }, 1500);
+                     }
+                 });
+             }
+         });
+     }
+ 
++    /** @return the connection to the computer which is shown in full size, or null */
++    private Client viewerClient() {
++        return viewed != null && viewer != null ? viewed.client : null;
++    }
++
+     /** Buttons below the screen of a computer. */
+     private View controlBar(final Room.Computer computer) {
+         final LinearLayout bar = new LinearLayout(this);
+@@ -1485,8 +1476,8 @@
+                 viewer.setMouse(on ? new Viewer.Mouse() {
+                     @Override
+                     public void onMouse(int buttons, int x, int y) {
+-                        if (viewerClient != null) {
+-                            viewerClient.pointer(buttons, x, y);
++                        if (viewerClient() != null) {
++                            viewerClient().pointer(buttons, x, y);
+                         }
+                     }
+                 } : null);
+@@ -1513,8 +1504,8 @@
+                 public void onClick(View view) {
+                     if (symbol == null) {
+                         showKeyboard(keyboard, true);
+-                    } else if (viewerClient != null) {
+-                        viewerClient.keys(symbol);
++                    } else if (viewerClient() != null) {
++                        viewerClient().keys(symbol);
+                     }
+                 }
+             });
+@@ -1525,18 +1516,21 @@
+         reload.setOnClickListener(new View.OnClickListener() {
+             @Override
+             public void onClick(View view) {
+-                if (viewerClient != null) {
+-                    viewerClient.send(Features.TEACHER, Features.TEACHER_REFRESH_SCREEN, Features.NO_ARGUMENTS);
++                final Viewer current = viewer;
++                if (viewerClient() != null) {
++                    viewerClient().send(Features.TEACHER, Features.TEACHER_REFRESH_SCREEN, Features.NO_ARGUMENTS);
++                    viewerClient().refresh();
+                 }
+-                viewer.setMessage("Refreshing...");
++                current.setMessage("Refreshing...");
+                 handler.postDelayed(new Runnable() {
+                     @Override
+                     public void run() {
+-                        if (viewerPanel != null && viewed == computer) {
+-                            connectViewer(computer);
++                        // only connect again if there is no answer
++                        if (viewer == current && current.hasMessage()) {
++                            room.reconnect(computer);
+                         }
+                     }
+-                }, 400);
++                }, 5000);
+             }
+         });
+         bar.addView(reload);
+@@ -1593,15 +1587,15 @@
+ 
+             @Override
+             public void onTextChanged(CharSequence text, int start, int before, int count) {
+-                if (resetting || viewerClient == null) {
++                if (resetting || viewerClient() == null) {
+                     return;
+                 }
+                 for (int i = 0; i < before; i++) {
+-                    viewerClient.keys(0xff08);
++                    viewerClient().keys(0xff08);
+                 }
+                 for (int i = start; i < start + count; ) {
+                     int character = Character.codePointAt(text, i);
+-                    viewerClient.keys(Client.symbol(character));
++                    viewerClient().keys(Client.symbol(character));
+                     i += Character.charCount(character);
+                 }
+             }
+@@ -1637,9 +1631,8 @@
+                 wifiLock.release();
+             }
+         }
+-        if (viewerClient != null) {
+-            viewerClient.close();
+-            viewerClient = null;
++        if (viewed != null) {
++            room.closeViewer(viewed);
+         }
+         if (viewerPanel != null) {
+             root.removeView(viewerPanel);
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -35,6 +35,8 @@
+         /** Installed version of Veyon and what an update is doing. */
+         String version = "", update = "";
+         int blackRestarts;
++        /** Gets the picture in full size while the teacher looks at this computer. */
++        Client.Listener viewer;
+         final Chat chat = new Chat();
+         /** The computer is ready for the chat and knows that this teacher takes part. */
+         boolean chatReady, chatJoined;
+@@ -97,7 +99,8 @@
+         }
+     }
+ 
+-    private static final int THUMBNAIL_WIDTH = 500, THUMBNAIL_INTERVAL = 1500, SLOW_INTERVAL = 8000, RETRY = 6000;
++    private static final int THUMBNAIL_WIDTH = 500, THUMBNAIL_INTERVAL = 1500, SLOW_INTERVAL = 8000, RETRY = 6000,
++            VIEWER_WIDTH = 4096, VIEWER_INTERVAL = 40, VIEWER_RETRY = 1500;
+ 
+     private final MainThread main;
+     private final Observer observer;
+@@ -267,16 +270,31 @@
+     void setPicturesSlow(boolean slow) {
+         this.slow = slow;
+         for (Computer computer : computers) {
+-            if (computer.client != null) {
++            if (computer.client != null && computer.viewer == null) {
+                 computer.client.setInterval(slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL);
+             }
+         }
+     }
+ 
+-    Client openViewer(Computer computer, Client.Listener listener) {
+-        Client client = new Client(computer.address, Client.PORT, login, 4096, 40, listener);
+-        client.start();
+-        return client;
++    /** The connection of the small picture is used, so there is no new login. */
++    void openViewer(Computer computer, Client.Listener listener) {
++        computer.viewer = listener;
++        if (computer.isConnected()) {
++            computer.client.setPicture(VIEWER_WIDTH, VIEWER_INTERVAL, listener);
++        } else {
++            connect(computer);
++        }
++    }
++
++    void closeViewer(Computer computer) {
++        computer.viewer = null;
++        if (computer.client != null) {
++            computer.client.setPicture(THUMBNAIL_WIDTH, slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL, null);
++        }
++    }
++
++    void reconnect(Computer computer) {
++        connect(computer);
+     }
+ 
+     private boolean matches(String name) {
+@@ -311,7 +329,8 @@
+     private void connect(final Computer computer) {
+         disconnect(computer);
+         computer.chatReady = computer.chatJoined = false;
+-        computer.client = new Client(computer.address, Client.PORT, login, THUMBNAIL_WIDTH, slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL, new Client.Listener() {
++        computer.client = new Client(computer.address, Client.PORT, login, computer.viewer != null ? VIEWER_WIDTH : THUMBNAIL_WIDTH,
++                computer.viewer != null ? VIEWER_INTERVAL : slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL, new Client.Listener() {
+             @Override
+             public void onConnected(final Client client) {
+                 post(client, new Runnable() {
+@@ -380,6 +399,7 @@
+                 });
+             }
+         });
++        computer.client.setViewer(computer.viewer);
+         computer.client.setRestartIfBlack(computer.blackRestarts < 3);
+         computer.client.start();
+     }
+@@ -392,7 +412,7 @@
+                     connect(computer);
+                 }
+             }
+-        }, RETRY + (int) (Math.random() * 2000));
++        }, computer.viewer != null ? VIEWER_RETRY : RETRY + (int) (Math.random() * 2000));
+     }
+ 
+     /** Messages of students are only sent to teachers who take part in the chat. */
+--- a/src/io/github/yadiellorenzo/veyonteacher/Viewer.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Viewer.java
+@@ -88,6 +88,20 @@
+         this.mouse = mouse;
+     }
+ 
++    /** Shows a small picture of the same screen until the large one is there. */
++    void setPreview(Bitmap small, Screen screen) {
++        bitmap = small.copy(Bitmap.Config.ARGB_8888, true);
++        shown = null;
++        sourceWidth = screen.sourceWidth;
++        sourceHeight = screen.sourceHeight;
++        message = null;
++        invalidate();
++    }
++
++    boolean hasMessage() {
++        return message != null;
++    }
++
+     void setScreen(Screen screen) {
+         sourceWidth = screen.sourceWidth;
+         sourceHeight = screen.sourceHeight;
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-14
++15
