@@ -1,7 +1,7 @@
 {
-  "code": 16,
-  "version": "0.16",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.16/Veyon-Teacher.apk",
-  "sha256": "3b447e456bf530c99707cd0b0bed78c097db9b5164fd9d7e3302339f4220bf43",
-  "notes": "- The names of all buttons have the same size.\n- A PC opens at once: the app uses the open connection and shows the small picture until the large one is there.\n"
+  "code": 17,
+  "version": "0.17",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.17/Veyon-Teacher.apk",
+  "sha256": "92bb2be8ff8187c84f470b697bf9316c517e050241e3e6cc305da53308ae1064",
+  "notes": "- New buttons when you view or control a PC: \"Get clipboard\" copies the text from the PC to your phone, \"Send clipboard\" sends the text you have copied to the PC.\n"
 }
