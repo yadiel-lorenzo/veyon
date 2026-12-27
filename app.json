@@ -1,7 +1,7 @@
 {
-  "code": 10,
-  "version": "0.10",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.10/Veyon-Teacher.apk",
-  "sha256": "a5e0547eb4bd80729a6ee04b92e69303d4ca4d319eaa53c3eefaf162d6fbce7a",
-  "notes": "- Grid: the new button at the top shows all PCs on one screen, or 1 to 5 PCs per row. The app keeps your choice.\n- \"Control this PC\" unlocks the PC first if it is locked.\n- If the picture of a PC is black, the app asks the PC for a new one.\n"
+  "code": 11,
+  "version": "0.11",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.11/Veyon-Teacher.apk",
+  "sha256": "892184fe40dabadb2edb9555693c9076d86896ea8c37a7d027d898b4e75209d4",
+  "notes": "- Small pictures don't stay black anymore: the app asks again if a PC doesn't answer and connects again if it only gets a black picture.\n- PCs show \"Loading...\" until their first picture is there.\n"
 }
