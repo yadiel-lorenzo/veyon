@@ -1,0 +1,748 @@
+diff --git a/master/src/DemoAudienceDialog.cpp b/master/src/DemoAudienceDialog.cpp
+new file mode 100644
+--- /dev/null
++++ b/master/src/DemoAudienceDialog.cpp
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <functional>
++
++#include <QCheckBox>
++#include <QDialogButtonBox>
++#include <QGridLayout>
++#include <QLabel>
++#include <QPushButton>
++#include <QScrollArea>
++#include <QScrollBar>
++
++#include "DemoAudienceDialog.h"
++#include "StudentName.h"
++
++
++DemoAudienceDialog::DemoAudienceDialog(const ComputerControlInterfaceList& computers, const ComputerControlInterfaceList& selected,
++									   const QString& presenter, QWidget* parent) :
++	QDialog(parent),
++	m_computers(computers),
++	m_summary(new QLabel(this))
++{
++	setWindowTitle(tr("Demo"));
++
++	auto title = new QLabel(presenter.isEmpty() ? tr("Who should see your screen?") : tr("Who should see the screen of %1?").arg(presenter), this);
++	title->setTextFormat(Qt::PlainText);
++	auto titleFont = title->font();
++	titleFont.setPointSize(titleFont.pointSize() + 3);
++	titleFont.setBold(true);
++	title->setFont(titleFont);
++
++	auto list = new QWidget;
++	auto grid = new QGridLayout(list);
++	grid->setHorizontalSpacing(18);
++	grid->setVerticalSpacing(8);
++	for (const auto& computer : m_computers)
++	{
++		auto text = computer->computer().displayName();
++		const auto student = StudentName::get(computer);
++		const auto isConnected = computer->state() == ComputerControlInterface::State::Connected;
++		if (isConnected == false)
++		{
++			text = tr("%1 (off)").arg(text);
++		}
++		else if (student.isEmpty() == false)
++		{
++			text = QStringLiteral("%1 \u2013 %2").arg(text, student);
++		}
++
++		auto box = new QCheckBox(text.replace(QLatin1Char('&'), QStringLiteral("&&")), list);
++		box->setChecked(true);
++		if (isConnected == false)
++		{
++			box->setStyleSheet(QStringLiteral("color: #94a3b8;"));
++			box->setToolTip(tr("This computer shows the demo as soon as it is turned on."));
++		}
++		connect(box, &QCheckBox::toggled, this, &DemoAudienceDialog::updateSummary);
++		grid->addWidget(box, int(m_boxes.size()) / Columns, int(m_boxes.size()) % Columns);
++		m_boxes.append(box);
++	}
++	grid->setRowStretch(grid->rowCount(), 1);
++
++	auto scrollArea = new QScrollArea(this);
++	scrollArea->setWidgetResizable(true);
++	scrollArea->setWidget(list);
++	const auto size = list->sizeHint();
++	scrollArea->setMinimumSize(qMin(size.width() + scrollArea->verticalScrollBar()->sizeHint().width() + 8, 900), qMin(size.height() + 8, 420));
++
++	const auto choose = [this](const std::function<bool(const ComputerControlInterface::Pointer&)>& isChosen) {
++		for (int i = 0; i < m_boxes.size(); ++i)
++		{
++			m_boxes[i]->setChecked(isChosen(m_computers[i]));
++		}
++	};
++
++	auto buttons = new QHBoxLayout;
++	const auto addButton = [this, buttons](const QString& text) {
++		auto button = new QPushButton(text, this);
++		button->setAutoDefault(false);
++		buttons->addWidget(button);
++		return button;
++	};
++	connect(addButton(tr("Select all")), &QPushButton::clicked, this, [choose]() { choose([](const auto&) { return true; }); });
++	connect(addButton(tr("Select none")), &QPushButton::clicked, this, [choose]() { choose([](const auto&) { return false; }); });
++	const auto selectedCount = std::count_if(m_computers.begin(), m_computers.end(), [&selected](const auto& computer) { return selected.contains(computer); });
++	if (selectedCount > 0 && selectedCount < m_computers.size())
++	{
++		connect(addButton(tr("Only the ones I clicked (%1)").arg(selectedCount)), &QPushButton::clicked, this,
++				[choose, selected]() { choose([&selected](const auto& computer) { return selected.contains(computer); }); });
++	}
++	buttons->addStretch();
++
++	auto buttonBox = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
++	m_startButton = buttonBox->addButton(tr("Start demo"), QDialogButtonBox::AcceptRole);
++	m_startButton->setDefault(true);
++	connect(buttonBox, &QDialogButtonBox::accepted, this, &QDialog::accept);
++	connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
++
++	auto footer = new QHBoxLayout;
++	footer->addWidget(m_summary, 1);
++	footer->addWidget(buttonBox);
++
++	auto layout = new QVBoxLayout(this);
++	layout->setSpacing(12);
++	layout->addWidget(title);
++	layout->addLayout(buttons);
++	layout->addWidget(scrollArea, 1);
++	layout->addLayout(footer);
++
++	updateSummary();
++	m_startButton->setFocus();
++}
++
++
++
++ComputerControlInterfaceList DemoAudienceDialog::audience() const
++{
++	ComputerControlInterfaceList audience;
++	for (int i = 0; i < m_boxes.size(); ++i)
++	{
++		if (m_boxes[i]->isChecked())
++		{
++			audience.append(m_computers[i]);
++		}
++	}
++	return audience;
++}
++
++
++
++void DemoAudienceDialog::updateSummary()
++{
++	const auto count = std::count_if(m_boxes.begin(), m_boxes.end(), [](const QCheckBox* box) { return box->isChecked(); });
++	m_summary->setText(count == m_boxes.size() ? tr("All computers") : tr("%1 of %2 computers").arg(count).arg(m_boxes.size()));
++	if (m_startButton)
++	{
++		m_startButton->setEnabled(count > 0);
++	}
++}
+diff --git a/master/src/DemoAudienceDialog.h b/master/src/DemoAudienceDialog.h
+new file mode 100644
+--- /dev/null
++++ b/master/src/DemoAudienceDialog.h
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QDialog>
++
++#include "ComputerControlInterface.h"
++
++class QCheckBox;
++class QLabel;
++class QPushButton;
++
++// Shows who is going to see the screen before a demo starts. All computers are chosen at first, no matter which
++// ones have been clicked before.
++class DemoAudienceDialog : public QDialog
++{
++	Q_OBJECT
++public:
++	DemoAudienceDialog(const ComputerControlInterfaceList& computers, const ComputerControlInterfaceList& selected,
++					   const QString& presenter, QWidget* parent);
++
++	ComputerControlInterfaceList audience() const;
++
++private:
++	void updateSummary();
++
++	static constexpr int Columns = 4;
++
++	const ComputerControlInterfaceList m_computers;
++	QList<QCheckBox*> m_boxes;
++	QLabel* m_summary;
++	QPushButton* m_startButton{nullptr};
++};
+diff --git a/plugins/studenttoolbar/CMakeLists.txt b/plugins/studenttoolbar/CMakeLists.txt
+new file mode 100644
+--- /dev/null
++++ b/plugins/studenttoolbar/CMakeLists.txt
+@@ -0,0 +1,17 @@
++include(BuildVeyonPlugin)
++
++build_veyon_plugin(studenttoolbar
++	NAME StudentToolbar
++	SOURCES
++	StudentToolbarFeaturePlugin.cpp
++	StudentToolbarFeaturePlugin.h
++	TeacherInfoDialog.cpp
++	TeacherInfoDialog.h
++	../webcontrol/BrowserPolicy.cpp
++	../webcontrol/BrowserPolicy.h)
++
++target_include_directories(studenttoolbar PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../webcontrol)
++
++if(VEYON_BUILD_WINDOWS)
++	target_link_libraries(studenttoolbar PRIVATE -luserenv -lole32 -loleaut32 -luuid)
++endif()
+diff --git a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+@@ -0,0 +1,316 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <QHostInfo>
++#include <QJsonArray>
++#include <QSettings>
++
++#include "BrowserPolicy.h"
++#include "BuiltinFeatures.h"
++#include "Configuration/Object.h"
++#include "FeatureManager.h"
++#include "FeatureWorkerManager.h"
++#include "StudentName.h"
++#include "StudentToolbarFeaturePlugin.h"
++#include "SystemTrayIcon.h"
++#include "TeacherInfo.h"
++#include "TeacherInfoDialog.h"
++#include "VeyonMasterInterface.h"
++#include "VeyonServerInterface.h"
++
++namespace {
++
++// functions of other plugins which are shown in the bar or cover it
++namespace Uids {
++Feature::Uid uid(const char* string)
++{
++	return Feature::Uid(QLatin1String(string));
++}
++
++const auto Internet = uid("3c44749d-abb3-4f46-b5c7-314ab847d7fa");
++const auto InternetBlocked = uid("1c2c8857-7973-416f-b874-7eff785a0b8e");
++const auto Websites = uid("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84");
++const auto Camera = uid("b25bef40-e9f5-4fda-b6cb-7a226bee4a67");
++const auto CameraBlocked = uid("0ba75a7e-d82f-418e-adeb-9d9ba86411a7");
++const auto Printing = uid("0afa0b1b-40dd-4d1f-a3dd-5716effcb7aa");
++const auto PrintingBlocked = uid("53979ceb-72af-4b29-8b3b-b977b12cebf0");
++const auto Sound = uid("7be4c1f8-03da-4e67-95b2-d8a60f4e2c71");
++const auto SoundMuted = uid("e15a9d36-7c42-4b80-a6fd-2038c5e7b94f");
++const auto Register = uid("9d3f7f0b-5a7e-4f3b-9d53-0b8f6a1c2e47");
++const auto ScreenLock = uid("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79");
++const auto FullScreenDemo = uid("7b6231bd-eb89-45d3-af32-f70663b2f878");
++const auto Exam = uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0");
++const auto TeacherWatch = uid("5ac0f7e2-1b9d-4836-a4e5-c20d8f63b719");
++}
++
++// see TeacherWatchPlugin
++constexpr auto TeacherLeaves = 1;
++
++// see StudentRegisterFeaturePlugin
++QString studentName()
++{
++#ifdef Q_OS_WIN
++	const QSettings store(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Veyon Solutions\\VeyonStudentRegister"), QSettings::NativeFormat);
++#else
++	const QSettings store(QStringLiteral("/var/lib/veyon-student-register.conf"), QSettings::IniFormat);
++#endif
++	return StudentName::sanitize(store.value(QStringLiteral("Name")).toString());
++}
++
++}
++
++
++StudentToolbarFeaturePlugin::StudentToolbarFeaturePlugin(QObject* parent) :
++	QObject(parent),
++	m_toolbarFeature(QStringLiteral("StudentToolbar"),
++					 Feature::Flag::Action | Feature::Flag::AllComponents,
++					 Feature::Uid("92c5d7e1-3f60-4b8d-a1e9-7c04b6f2d835"), Feature::Uid(),
++					 tr("Student toolbar"), {},
++					 tr("Show a toolbar at the top of the screens of the students. Click to turn it on or off.")),
++	m_teacherFeature(QStringLiteral("TeacherAndRoom"),
++					 Feature::Flag::Action | Feature::Flag::Master,
++					 Feature::Uid("0d6a4f18-e2b7-4c95-8f3d-51b9c7e08a26"), Feature::Uid(),
++					 tr("Teacher and room"), {},
++					 tr("Change your name and the room number which are shown to the students.")),
++	m_features({m_toolbarFeature, m_teacherFeature})
++{
++	if (VeyonCore::component() == VeyonCore::Component::Server)
++	{
++		for (auto timer : {&m_updateTimer, &m_secondUpdateTimer})
++		{
++			timer->setSingleShot(true);
++			connect(timer, &QTimer::timeout, this, &StudentToolbarFeaturePlugin::update);
++		}
++		// only running while the bar is visible
++		connect(&m_checkTimer, &QTimer::timeout, this, &StudentToolbarFeaturePlugin::update);
++	}
++}
++
++
++
++bool StudentToolbarFeaturePlugin::isEnabled(VeyonMasterInterface& master)
++{
++	return master.userConfigurationObject()->value(QStringLiteral("StudentToolbar"), QStringLiteral("UI"), true).toBool();
++}
++
++
++
++bool StudentToolbarFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
++											   const ComputerControlInterfaceList& computerControlInterfaces)
++{
++	Q_UNUSED(computerControlInterfaces)
++
++	if (feature.uid() == m_toolbarFeature.uid())
++	{
++		master.userConfigurationObject()->setValue(QStringLiteral("StudentToolbar"), isEnabled(master) == false, QStringLiteral("UI"));
++		master.userConfigurationObject()->flushStore();
++	}
++	else if (feature.uid() != m_teacherFeature.uid())
++	{
++		return false;
++	}
++	else if (TeacherInfoDialog(master.mainWindow()).exec() != QDialog::Accepted)
++	{
++		return true;
++	}
++
++	sendInfo(master, master.allComputerControlInterfaces());
++
++	return true;
++}
++
++
++
++void StudentToolbarFeaturePlugin::sendInfo(VeyonMasterInterface& master, ComputerControlInterfaceList computers)
++{
++	computers.removeLocalHostInterfaces();
++
++	for (const auto& computer : std::as_const(computers))
++	{
++		computer->sendFeatureMessage(FeatureMessage{m_toolbarFeature.uid(), Command::SetInfo}
++										 .addArgument(Argument::Enabled, isEnabled(master))
++										 .addArgument(Argument::Teacher, TeacherInfo::name())
++										 .addArgument(Argument::Room, TeacherInfo::room())
++										 .addArgument(Argument::Computer, computer->computer().displayName()));
++	}
++}
++
++
++
++bool StudentToolbarFeaturePlugin::handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface,
++													   const FeatureMessage& message)
++{
++	if (message.featureUid() != m_toolbarFeature.uid())
++	{
++		return false;
++	}
++
++	// windows such as the one for remote control have connections of their own
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (message.command<Command>() == Command::Hello && master && master->allComputerControlInterfaces().contains(computerControlInterface))
++	{
++		sendInfo(*master, {computerControlInterface});
++	}
++
++	return true;
++}
++
++
++
++void StudentToolbarFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext)
++{
++	if (messageContext.ioDevice() && messageContext.ioDevice()->property(helloProperty()).toBool() == false)
++	{
++		messageContext.ioDevice()->setProperty(helloProperty(), true);
++		server.sendFeatureMessageReply(messageContext, FeatureMessage{m_toolbarFeature.uid(), Command::Hello});
++	}
++}
++
++
++
++bool StudentToolbarFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, const MessageContext& messageContext,
++													   const FeatureMessage& message)
++{
++	const auto uid = message.featureUid();
++
++	if (uid == m_toolbarFeature.uid())
++	{
++		if (message.command<Command>() == Command::SetInfo)
++		{
++			m_teachers.removeIf([&messageContext](const Teacher& teacher) {
++				return teacher.context.ioDevice() == nullptr || teacher.context.ioDevice() == messageContext.ioDevice();
++			});
++			m_teachers.append({messageContext, message.argument(Argument::Enabled).toBool(),
++							   TeacherInfo::sanitize(message.argument(Argument::Teacher).toString()),
++							   TeacherInfo::sanitize(message.argument(Argument::Room).toString()),
++							   TeacherInfo::sanitize(message.argument(Argument::Computer).toString())});
++			// do not wait if it is turned off
++			m_absence.invalidate();
++			scheduleUpdate(server);
++		}
++		return true;
++	}
++
++	if (uid == Uids::TeacherWatch && message.command<int>() == TeacherLeaves)
++	{
++		m_teachers.removeIf([&messageContext](const Teacher& teacher) { return teacher.context.ioDevice() == messageContext.ioDevice(); });
++		m_absence.invalidate();
++		scheduleUpdate(server);
++	}
++
++	static const FeatureUidList watchedFeatures{Uids::Internet, Uids::Websites, Uids::Camera, Uids::Printing, Uids::Sound,
++												Uids::Register, Uids::ScreenLock, Uids::FullScreenDemo, Uids::Exam};
++	if (watchedFeatures.contains(uid))
++	{
++		scheduleUpdate(server);
++	}
++
++	return false;
++}
++
++
++
++bool StudentToolbarFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& server, const FeatureMessage& message)
++{
++	if (message.featureUid() == Uids::Register || message.featureUid() == Uids::Exam)
++	{
++		scheduleUpdate(server);
++	}
++
++	return false;
++}
++
++
++
++void StudentToolbarFeaturePlugin::scheduleUpdate(VeyonServerInterface& server)
++{
++	m_server = &server;
++	m_updateTimer.start(UpdateDelay);
++	m_secondUpdateTimer.start(SecondUpdateDelay);
++}
++
++
++
++void StudentToolbarFeaturePlugin::update()
++{
++	if (m_server == nullptr)
++	{
++		return;
++	}
++
++	const auto newState = state();
++	const auto visible = newState[QStringLiteral("visible")].toBool();
++	if (newState != m_state)
++	{
++		m_state = newState;
++		VeyonCore::builtinFeatures().systemTrayIcon().setToolbar(m_state, m_server->featureWorkerManager());
++	}
++
++	if (visible == false)
++	{
++		m_checkTimer.stop();
++	}
++	else if (m_checkTimer.isActive() == false)
++	{
++		m_checkTimer.start(CheckInterval);
++	}
++}
++
++
++
++QJsonObject StudentToolbarFeaturePlugin::state()
++{
++	const auto visibleKey = QStringLiteral("visible");
++
++	// closed connections have ioDevice=nullptr
++	m_teachers.removeIf([](const Teacher& teacher) { return teacher.context.ioDevice() == nullptr || teacher.context.ioDevice()->isOpen() == false; });
++
++	const auto teacher = std::find_if(m_teachers.crbegin(), m_teachers.crend(), [](const Teacher& teacher) { return teacher.enabled; });
++	if (teacher != m_teachers.crend())
++	{
++		m_teacher = *teacher;
++		m_absence.start();
++	}
++	else if (m_absence.isValid() == false || m_absence.elapsed() > MaximumAbsence)
++	{
++		return {{visibleKey, false}};
++	}
++
++	const auto activeFeatures = VeyonCore::featureManager().activeFeatures(*m_server);
++
++	// students must not leave the exam
++	if (activeFeatures.contains(Uids::Exam))
++	{
++		return {{visibleKey, false}};
++	}
++
++	auto internet = QStringLiteral("all");
++	QStringList websites;
++	const auto websiteMode = BrowserPolicy::currentMode();
++	if (activeFeatures.contains(Uids::InternetBlocked))
++	{
++		internet = QStringLiteral("none");
++	}
++	else if (websiteMode == BrowserPolicy::ApprovedOnly)
++	{
++		internet = QStringLiteral("approved");
++		websites = BrowserPolicy::currentWebsites();
++	}
++	else if (websiteMode == BrowserPolicy::BlockRestricted)
++	{
++		internet = QStringLiteral("restricted");
++	}
++
++	return {
++		{visibleKey, true},
++		{QStringLiteral("computer"), m_teacher.computer.isEmpty() ? QHostInfo::localHostName() : m_teacher.computer},
++		{QStringLiteral("student"), studentName()},
++		{QStringLiteral("teacher"), m_teacher.name},
++		{QStringLiteral("room"), m_teacher.room},
++		{QStringLiteral("internet"), internet},
++		{QStringLiteral("websites"), QJsonArray::fromStringList(websites)},
++		{QStringLiteral("printingBlocked"), activeFeatures.contains(Uids::PrintingBlocked)},
++		{QStringLiteral("cameraBlocked"), activeFeatures.contains(Uids::CameraBlocked)},
++		{QStringLiteral("soundMuted"), activeFeatures.contains(Uids::SoundMuted)},
++		{QStringLiteral("covered"), activeFeatures.contains(Uids::ScreenLock) || activeFeatures.contains(Uids::FullScreenDemo)},
++	};
++}
+diff --git a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.h b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.h
+@@ -0,0 +1,139 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QElapsedTimer>
++#include <QJsonObject>
++#include <QTimer>
++
++#include "FeatureProviderInterface.h"
++
++// Bar at the top of the screens of the students with the names of the computer, the teacher and the room, the
++// active restrictions and buttons to turn in files, ask for help and chat. It's shown while Veyon Master is
++// running unless the teacher turns it off. The bar itself belongs to the program with the icon in the taskbar,
++// see StudentToolbar.
++class StudentToolbarFeaturePlugin : public QObject, FeatureProviderInterface, PluginInterface
++{
++	Q_OBJECT
++	Q_PLUGIN_METADATA(IID "io.veyon.Veyon.Plugins.StudentToolbar")
++	Q_INTERFACES(PluginInterface FeatureProviderInterface)
++public:
++	enum class Argument {
++		Enabled,
++		Teacher,
++		Room,
++		Computer
++	};
++	Q_ENUM(Argument)
++
++	enum class Command {
++		// server to master when a connection has been established
++		Hello,
++		// master to server
++		SetInfo
++	};
++
++	explicit StudentToolbarFeaturePlugin(QObject* parent = nullptr);
++	~StudentToolbarFeaturePlugin() override = default;
++
++	Plugin::Uid uid() const override
++	{
++		return Plugin::Uid{QStringLiteral("4b8e1c70-95d2-4f3a-8a6e-d17c2b90f5e4")};
++	}
++
++	QVersionNumber version() const override
++	{
++		return QVersionNumber(1, 0);
++	}
++
++	QString name() const override
++	{
++		return QStringLiteral("StudentToolbar");
++	}
++
++	QString description() const override
++	{
++		return tr("Show a toolbar at the top of the screens of the students");
++	}
++
++	QString vendor() const override
++	{
++		return QStringLiteral("Veyon Community");
++	}
++
++	QString copyright() const override
++	{
++		return QStringLiteral("Veyon Community");
++	}
++
++	const FeatureList& featureList() const override
++	{
++		return m_features;
++	}
++
++	bool controlFeature(Feature::Uid featureUid, Operation operation, const QVariantMap& arguments,
++						const ComputerControlInterfaceList& computerControlInterfaces) override
++	{
++		Q_UNUSED(featureUid)
++		Q_UNUSED(operation)
++		Q_UNUSED(arguments)
++		Q_UNUSED(computerControlInterfaces)
++
++		return false;
++	}
++
++	bool startFeature(VeyonMasterInterface& master, const Feature& feature,
++					  const ComputerControlInterfaceList& computerControlInterfaces) override;
++
++	bool handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface, const FeatureMessage& message) override;
++
++	bool handleFeatureMessage(VeyonServerInterface& server, const MessageContext& messageContext,
++							  const FeatureMessage& message) override;
++
++	bool handleFeatureMessageFromWorker(VeyonServerInterface& server, const FeatureMessage& message) override;
++
++	void sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext) override;
++
++private:
++	struct Teacher
++	{
++		MessageContext context;
++		bool enabled;
++		QString name;
++		QString room;
++		QString computer;
++	};
++
++	void sendInfo(VeyonMasterInterface& master, ComputerControlInterfaceList computers);
++	void scheduleUpdate(VeyonServerInterface& server);
++	void update();
++	QJsonObject state();
++
++	static bool isEnabled(VeyonMasterInterface& master);
++
++	static constexpr const char* helloProperty()
++	{
++		return "studentToolbarHello";
++	}
++
++	static constexpr int UpdateDelay = 400;
++	// some restrictions need a moment
++	static constexpr int SecondUpdateDelay = 4000;
++	static constexpr int CheckInterval = 10000;
++	// connections can be interrupted for a moment
++	static constexpr int MaximumAbsence = 20000;
++
++	const Feature m_toolbarFeature;
++	const Feature m_teacherFeature;
++	const FeatureList m_features;
++
++	// server: the newest teacher is the last one
++	VeyonServerInterface* m_server{nullptr};
++	QList<Teacher> m_teachers;
++	Teacher m_teacher{};
++	QElapsedTimer m_absence;
++	QJsonObject m_state;
++	QTimer m_updateTimer;
++	QTimer m_secondUpdateTimer;
++	QTimer m_checkTimer;
++};
+diff --git a/plugins/studenttoolbar/TeacherInfoDialog.cpp b/plugins/studenttoolbar/TeacherInfoDialog.cpp
+new file mode 100644
+--- /dev/null
++++ b/plugins/studenttoolbar/TeacherInfoDialog.cpp
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <QDialogButtonBox>
++#include <QFormLayout>
++#include <QLabel>
++#include <QLineEdit>
++#include <QVBoxLayout>
++
++#include "TeacherInfo.h"
++#include "TeacherInfoDialog.h"
++
++
++TeacherInfoDialog::TeacherInfoDialog(QWidget* parent) :
++	QDialog(parent),
++	m_name(new QLineEdit(TeacherInfo::name(), this)),
++	m_room(new QLineEdit(TeacherInfo::room(), this))
++{
++	setWindowTitle(tr("Teacher and room"));
++	setMinimumWidth(420);
++
++	m_name->setMaxLength(TeacherInfo::MaximumLength);
++	m_room->setMaxLength(TeacherInfo::MaximumLength);
++	m_room->setPlaceholderText(tr("For example: 101"));
++
++	auto form = new QFormLayout;
++	form->addRow(tr("Teacher name:"), m_name);
++	form->addRow(tr("Room number:"), m_room);
++
++	auto buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
++	connect(buttonBox, &QDialogButtonBox::accepted, this, &TeacherInfoDialog::accept);
++	connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
++
++	auto layout = new QVBoxLayout(this);
++	layout->setSpacing(14);
++	layout->addWidget(new QLabel(tr("Students see this at the top of their screens."), this));
++	layout->addLayout(form);
++	layout->addWidget(buttonBox);
++}
++
++
++
++void TeacherInfoDialog::accept()
++{
++	TeacherInfo::setName(m_name->text());
++	TeacherInfo::setRoom(m_room->text());
++	QDialog::accept();
++}
+diff --git a/plugins/studenttoolbar/TeacherInfoDialog.h b/plugins/studenttoolbar/TeacherInfoDialog.h
+new file mode 100644
+--- /dev/null
++++ b/plugins/studenttoolbar/TeacherInfoDialog.h
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QDialog>
++
++class QLineEdit;
++
++// Lets the teacher change the name and the room without signing in again
++class TeacherInfoDialog : public QDialog
++{
++	Q_OBJECT
++public:
++	explicit TeacherInfoDialog(QWidget* parent);
++
++	void accept() override;
++
++private:
++	QLineEdit* m_name;
++	QLineEdit* m_room;
++};
