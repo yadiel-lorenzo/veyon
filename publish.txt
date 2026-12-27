@@ -1,8 +1,4 @@
-52076747229
-Lock and unlock are faster on slow computers, and Unlock is shown at once
-Ctrl+Alt+Del does not get around the lock
-Computers stay connected while somebody signs in
-Refresh in the window of a computer keeps the picture
-Veyon Configurator only shows options which make sense in a classroom
-Restart the computers once after this update
-See all changes in About Veyon > What's new
+52180709092
+The picture of a computer does not turn black for a second at the sign-in screen
+The buttons to restrict computers change at once and do not move anymore
+Remote control without a selected computer shows a list and uses the open connection
