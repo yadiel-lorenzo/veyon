@@ -1,0 +1,458 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -4,3 +4,15 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ 
+-## December 26, 2026: latest version
++## December 27, 2026: latest version
++
++**Fixed**
++- Computers stay unlocked after **Unlock** in the window of a computer or in the app of the phone. They could be locked again at once before.
++- A **double click** does not leave the computer selected anymore. *Lock* and *Unlock* only applied to this computer afterwards, and all others stayed locked.
++- Slow computers can be unlocked at any time, even while they are still being locked. If a lock does not close, it is ended after a few seconds.
++
++**Better**
++- **Lock** shows the picture with the lock on the sign-in screen of Windows as well. The mouse and the keyboard are not turned off there, so computers do not seem to be frozen anymore.
++- The taskbar and the desktop do not disappear and come back anymore after *Unlock* or at the end of a demo in full screen.
++- **Double click or Remote control** unlocks a locked computer, so that it can be used at once. All others stay locked.
++
++## 4.11.7.48
+ 
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -446,2 +446,12 @@ void ComputerControlInterface::setActiveFeatures(const FeatureUidList& activeFea
+ 	{
++		// Somebody else has unlocked the computer, e.g. with the app of the teacher. Do not lock it again. The
++		// computer only has to be locked again if the connection has been lost, e.g. after signing in.
++		static const FeatureUidList lockFeatures{Feature::Uid("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79"),
++												 Feature::Uid("e4a77879-e544-4fec-bc18-e534f33b934c")};
++		if (state() == State::Connected && lockFeatures.contains(m_designatedModeFeature) &&
++			m_activeFeatures.contains(m_designatedModeFeature) && activeFeatures.contains(m_designatedModeFeature) == false)
++		{
++			m_designatedModeFeature = Feature::Uid();
++		}
++
+ 		m_activeFeatures = activeFeatures;
+diff --git a/core/src/FeatureManager.cpp b/core/src/FeatureManager.cpp
+--- a/core/src/FeatureManager.cpp
++++ b/core/src/FeatureManager.cpp
+@@ -147,2 +147,14 @@ bool FeatureManager::controlFeature(Feature::Uid featureUid,
+ 
++	// otherwise Veyon Master would e.g. lock a computer again as soon as it has been unlocked
++	if (handled && operation == FeatureProviderInterface::Operation::Stop)
++	{
++		for (const auto& controlInterface : computerControlInterfaces)
++		{
++			if (controlInterface->designatedModeFeature() == featureUid)
++			{
++				controlInterface->setDesignatedModeFeature(Feature::Uid());
++			}
++		}
++	}
++
+ 	return handled;
+diff --git a/core/src/FeatureWorkerManager.cpp b/core/src/FeatureWorkerManager.cpp
+--- a/core/src/FeatureWorkerManager.cpp
++++ b/core/src/FeatureWorkerManager.cpp
+@@ -17,2 +17,6 @@
+ 
++#ifdef Q_OS_WIN
++#include <windows.h>
++#endif
++
+ // clazy:excludeall=detaching-member
+@@ -127,3 +131,3 @@ bool FeatureWorkerManager::startManagedSystemWorker(Feature::Uid featureUid)
+ 
+-	if (useStandbyWorker(systemStandbyUid(), featureUid))
++	if (featureUid != signInScreenUid() && useStandbyWorker(systemStandbyUid(), featureUid))
+ 	{
+@@ -137,2 +141,12 @@ bool FeatureWorkerManager::startManagedSystemWorker(Feature::Uid featureUid)
+ 
++#ifdef Q_OS_WIN
++	if (featureUid == signInScreenUid())
++	{
++		worker.process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* arguments) {
++			static std::array<wchar_t, 17> desktop{L"winsta0\\Winlogon"};
++			arguments->startupInfo->lpDesktop = desktop.data();
++		});
++	}
++#endif
++
+ 	// a worker that terminates before connecting should not remain registered;
+diff --git a/core/src/FeatureWorkerManager.h b/core/src/FeatureWorkerManager.h
+--- a/core/src/FeatureWorkerManager.h
++++ b/core/src/FeatureWorkerManager.h
+@@ -52,2 +52,8 @@ public:
+ 
++	// the worker of this feature shows its windows above the sign-in screen of Windows
++	static Feature::Uid signInScreenUid()
++	{
++		return Feature::Uid("d1f6b0a3-52c8-4e97-8b14-c39e7a60f25d");
++	}
++
+ private:
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -54,2 +54,12 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 
++	// Windows puts its own windows in front from time to time, e.g. the taskbar or the sign-in screen
++	auto raiseTimer = new QTimer(this);
++	connect(raiseTimer, &QTimer::timeout, this, [this]() { VeyonCore::platform().coreFunctions().raiseWindow(this, true); });
++	raiseTimer->start(RaiseInterval);
++
++	if (mode == SignInScreen)
++	{
++		return;
++	}
++
+ 	setFocusPolicy(Qt::StrongFocus);
+@@ -66,3 +76,4 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 	QTimer::singleShot(DisableInputDevicesDelay, this, []() {
+-		VeyonCore::platform().coreFunctions().setSystemUiState(false);
++		// The taskbar and the desktop are not hidden. They are behind this window, and it looks as if Windows is
++		// started again when they come back.
+ 		VeyonCore::platform().inputDeviceFunctions().disableInputDevices();
+@@ -77,4 +88,8 @@ LockWidget::~LockWidget()
+ 
++	if (m_mode == SignInScreen)
++	{
++		return;
++	}
++
+ 	VeyonCore::platform().inputDeviceFunctions().enableInputDevices();
+-	VeyonCore::platform().coreFunctions().setSystemUiState(true);
+ 
+@@ -97,2 +112,3 @@ void LockWidget::paintEvent(QPaintEvent* event)
+ 	case BackgroundPixmap:
++	case SignInScreen:
+ 		p.fillRect(rect(), QColor(20, 16, 51));
+diff --git a/core/src/LockWidget.h b/core/src/LockWidget.h
+--- a/core/src/LockWidget.h
++++ b/core/src/LockWidget.h
+@@ -18,3 +18,5 @@ public:
+ 		BackgroundPixmap,
+-		NoBackground
++		NoBackground,
++		// only shows the picture above the sign-in screen, the mouse and the keyboard keep working
++		SignInScreen
+ 	};
+@@ -29,2 +31,3 @@ private:
+ 	static constexpr auto DisableInputDevicesDelay = 50;
++	static constexpr auto RaiseInterval = 1000;
+ 
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -434,2 +434,5 @@ void ComputerMonitoringWidget::runDoubleClickFeature(const QModelIndex& index)
+ 		runFeature(feature);
++
++		// the next commands, e.g. to unlock all computers, are not only for this one
++		clearSelection();
+ 	}
+diff --git a/plugins/platform/windows/WindowsInputDeviceFunctions.cpp b/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
+--- a/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
++++ b/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
+@@ -77,7 +77,16 @@ void WindowsInputDeviceFunctions::enableInputDevices()
+ 	disableInterception();
+-	restoreHIDService();
+-	restorePowerScheme();
+ 
++	if (m_disableThread)
++	{
++		m_disableThread->wait();
++		delete m_disableThread;
++		m_disableThread = nullptr;
++	}
++
++	// the user waits for the devices only
+ 	WindowsDeviceFunctions::setDevicesState(inputDevicesToDisable(), WindowsDeviceFunctions::State::Enabled);
+ 
++	restoreHIDService();
++	restorePowerScheme();
++
+ 	m_inputDevicesDisabled = false;
+@@ -92,6 +101,11 @@ void WindowsInputDeviceFunctions::disableInputDevices()
+ 		enableInterception();
+-		stopHIDService();
+-		setCustomPowerScheme();
+ 
+-		WindowsDeviceFunctions::setDevicesState(inputDevicesToDisable(), WindowsDeviceFunctions::State::Disabled);
++		// this takes several seconds on slow computers which could not be unlocked in the meantime
++		m_disableThread = QThread::create([this]() {
++			stopHIDService();
++			setCustomPowerScheme();
++
++			WindowsDeviceFunctions::setDevicesState(inputDevicesToDisable(), WindowsDeviceFunctions::State::Disabled);
++		});
++		m_disableThread->start();
+ 
+diff --git a/plugins/platform/windows/WindowsInputDeviceFunctions.h b/plugins/platform/windows/WindowsInputDeviceFunctions.h
+--- a/plugins/platform/windows/WindowsInputDeviceFunctions.h
++++ b/plugins/platform/windows/WindowsInputDeviceFunctions.h
+@@ -9,2 +9,4 @@
+ 
++#include <QThread>
++
+ #include "PlatformInputDeviceFunctions.h"
+@@ -47,2 +49,3 @@ private:
+ 	bool m_inputDevicesDisabled{false};
++	QThread* m_disableThread{nullptr};
+ 	InterceptionContext m_interceptionContext{nullptr};
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+@@ -9,2 +9,3 @@
+ #include "AuthenticationCredentials.h"
++#include "FeatureManager.h"
+ #include "FeatureWorkerManager.h"
+@@ -112,2 +113,10 @@ bool RemoteAccessFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 		{
++			// a locked computer cannot be controlled
++			if (viewOnly == false)
++			{
++				for (const auto* lockFeature : {"ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "e4a77879-e544-4fec-bc18-e534f33b934c"})
++				{
++					VeyonCore::featureManager().controlFeature(Feature::Uid(lockFeature), Operation::Stop, {}, {computerControlInterface});
++				}
++			}
+ 			createRemoteAccessWindow(computerControlInterface, viewOnly);
+diff --git a/plugins/screenlock/ScreenLockFeaturePlugin.cpp b/plugins/screenlock/ScreenLockFeaturePlugin.cpp
+--- a/plugins/screenlock/ScreenLockFeaturePlugin.cpp
++++ b/plugins/screenlock/ScreenLockFeaturePlugin.cpp
+@@ -14,2 +14,6 @@
+ 
++#ifdef Q_OS_WIN
++#include <windows.h>
++#endif
++
+ 
+@@ -36,3 +40,6 @@ ScreenLockFeaturePlugin::ScreenLockFeaturePlugin(QObject* parent) :
+ 							  QStringLiteral(":/screenlock/system-lock-screen.png")),
+-	m_features({m_screenLockFeature, m_lockInputDevicesFeature}),
++	m_signInScreenFeature(QStringLiteral("SignInScreenLock"),
++						  Feature::Flag::Session | Feature::Flag::Service | Feature::Flag::Worker | Feature::Flag::Builtin,
++						  FeatureWorkerManager::signInScreenUid(), {}, tr("Lock"), {}, {}),
++	m_features({m_screenLockFeature, m_lockInputDevicesFeature, m_signInScreenFeature}),
+ 	m_lockWidget(nullptr)
+@@ -63,3 +70,3 @@ bool ScreenLockFeaturePlugin::controlFeature(Feature::Uid featureUid, Operation
+ 
+-	if (hasFeature(featureUid) == false)
++	if (featureUid != m_screenLockFeature.uid() && featureUid != m_lockInputDevicesFeature.uid())
+ 	{
+@@ -100,2 +107,11 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++	// the teacher signs in a user, the picture would be in front of the sign-in screen
++	static const Feature::Uid userLoginUid("7310707d-3918-460d-a949-65bd152cb958");
++	if (message.featureUid() == userLoginUid)
++	{
++		unlock(server, m_screenLockFeature.uid());
++		unlock(server, m_lockInputDevicesFeature.uid());
++		return false;
++	}
++
+ 	if (message.featureUid() == m_screenLockFeature.uid() ||
+@@ -105,5 +121,3 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 		{
+-			if (server.featureWorkerManager().isWorkerRunning(message.featureUid()))
+-				server.featureWorkerManager().sendMessageToManagedSystemWorker(message);
+-
++			unlock(server, message.featureUid());
+ 			return true;
+@@ -111,10 +125,9 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
+-		if (VeyonCore::platform().sessionFunctions().currentSessionHasUser() == false)
++		if (m_locks.contains(message.featureUid()) == false)
+ 		{
+-			vDebug() << "not locking screen since not running in a user session";
+-			return true;
++			m_locks[message.featureUid()] = true;
++			m_startedWorkers.clear();
+ 		}
+ 
+-		// forward message to worker
+-		server.featureWorkerManager().sendMessageToManagedSystemWorker(message);
++		updateLocks(server);
+ 
+@@ -128,2 +141,127 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++bool ScreenLockFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const
++{
++	Q_UNUSED(server)
++
++	return m_locks.contains(featureUid);
++}
++
++
++
++bool ScreenLockFeaturePlugin::isSignInScreenVisible()
++{
++#ifdef Q_OS_WIN
++	const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
++	if (desktop)
++	{
++		std::array<wchar_t, MAX_PATH> name{};
++		const auto success = GetUserObjectInformationW(desktop, UOI_NAME, name.data(), DWORD(name.size() * sizeof(wchar_t)), nullptr);
++		CloseDesktop(desktop);
++		return success && QString::fromWCharArray(name.data()).compare(QLatin1String("Winlogon"), Qt::CaseInsensitive) == 0;
++	}
++#endif
++	return false;
++}
++
++
++
++void ScreenLockFeaturePlugin::unlock(VeyonServerInterface& server, Feature::Uid featureUid)
++{
++	m_locks.remove(featureUid);
++
++	stopLockWorker(server, featureUid);
++	if (m_locks.isEmpty())
++	{
++		stopLockWorker(server, m_signInScreenFeature.uid());
++	}
++
++	updateLocks(server);
++}
++
++
++
++void ScreenLockFeaturePlugin::stopLockWorker(VeyonServerInterface& server, Feature::Uid workerUid)
++{
++	if (server.featureWorkerManager().isWorkerRunning(workerUid))
++	{
++		server.featureWorkerManager().sendMessageToManagedSystemWorker(FeatureMessage{workerUid, FeatureCommand::StopLock});
++
++		if (m_stoppingWorkers.contains(workerUid) == false)
++		{
++			m_stoppingWorkers[workerUid].start();
++		}
++	}
++}
++
++
++
++// The sign-in screen can appear and disappear at any time while the computer is locked. A lock behind it would only
++// turn off the mouse and the keyboard without showing anything.
++void ScreenLockFeaturePlugin::updateLocks(VeyonServerInterface& server)
++{
++	auto& workerManager = server.featureWorkerManager();
++
++	const auto stoppingWorkers = m_stoppingWorkers.keys();
++	for (const auto& workerUid : stoppingWorkers)
++	{
++		if (workerManager.isWorkerRunning(workerUid))
++		{
++			if (m_stoppingWorkers[workerUid].hasExpired(UnlockTimeout) == false)
++			{
++				continue;
++			}
++
++			vWarning() << "the computer has not been unlocked in time - closing the lock";
++			workerManager.stopWorker(workerUid);
++			VeyonCore::platform().inputDeviceFunctions().enableInputDevices();
++		}
++		m_stoppingWorkers.remove(workerUid);
++		m_startedWorkers.remove(workerUid);
++	}
++
++	const auto startWorker = [this, &workerManager](Feature::Uid workerUid) {
++		// a worker which is about to quit would ignore the message
++		if (m_stoppingWorkers.contains(workerUid) || workerManager.isWorkerRunning(workerUid) ||
++			(m_startedWorkers.contains(workerUid) && m_startedWorkers[workerUid].hasExpired(WorkerRetryInterval) == false))
++		{
++			return;
++		}
++		m_startedWorkers[workerUid].start();
++		workerManager.sendMessageToManagedSystemWorker(FeatureMessage{workerUid, FeatureCommand::StartLock});
++	};
++
++	if (m_locks.isEmpty() == false)
++	{
++		if (isSignInScreenVisible())
++		{
++			startWorker(m_signInScreenFeature.uid());
++		}
++		else if (VeyonCore::platform().sessionFunctions().currentSessionHasUser())
++		{
++			const auto featureUids = m_locks.keys();
++			for (const auto& featureUid : featureUids)
++			{
++				startWorker(featureUid);
++			}
++		}
++		else
++		{
++			vDebug() << "not locking screen since not running in a user session";
++		}
++	}
++
++	m_updateTimer.disconnect(this);
++	if (m_locks.isEmpty() && m_stoppingWorkers.isEmpty())
++	{
++		m_updateTimer.stop();
++	}
++	else
++	{
++		connect(&m_updateTimer, &QTimer::timeout, this, [this, &server]() { updateLocks(server); });
++		m_updateTimer.start(m_stoppingWorkers.isEmpty() ? LockCheckInterval : UnlockCheckInterval);
++	}
++}
++
++
++
+ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message)
+@@ -133,3 +271,4 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker,
+ 	if (message.featureUid() == m_screenLockFeature.uid() ||
+-		message.featureUid() == m_lockInputDevicesFeature.uid())
++		message.featureUid() == m_lockInputDevicesFeature.uid() ||
++		message.featureUid() == m_signInScreenFeature.uid())
+ 	{
+@@ -147,2 +286,6 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker,
+ 				}
++				else if (message.featureUid() == m_signInScreenFeature.uid())
++				{
++					mode = LockWidget::SignInScreen;
++				}
+ 
+diff --git a/plugins/screenlock/ScreenLockFeaturePlugin.h b/plugins/screenlock/ScreenLockFeaturePlugin.h
+--- a/plugins/screenlock/ScreenLockFeaturePlugin.h
++++ b/plugins/screenlock/ScreenLockFeaturePlugin.h
+@@ -5,2 +5,6 @@
+ 
++#include <QElapsedTimer>
++#include <QMap>
++#include <QTimer>
++
+ #include "FeatureProviderInterface.h"
+@@ -62,2 +66,4 @@ public:
+ 
++	bool isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const override;
++
+ private:
+@@ -70,2 +76,3 @@ private:
+ 	const Feature m_lockInputDevicesFeature;
++	const Feature m_signInScreenFeature;
+ 	const FeatureList m_features;
+@@ -73,2 +80,20 @@ private:
+ 	LockWidget* m_lockWidget;
++
++	static constexpr int LockCheckInterval = 1000;
++	static constexpr int UnlockCheckInterval = 200;
++	static constexpr int UnlockTimeout = 8000;
++	static constexpr int WorkerRetryInterval = 5000;
++
++	static bool isSignInScreenVisible();
++
++	void unlock(VeyonServerInterface& server, Feature::Uid featureUid);
++	void stopLockWorker(VeyonServerInterface& server, Feature::Uid workerUid);
++	void updateLocks(VeyonServerInterface& server);
++
++	// what the teacher wants
++	QMap<Feature::Uid, bool> m_locks;
++	// workers which have been told to quit
++	QMap<Feature::Uid, QElapsedTimer> m_stoppingWorkers;
++	QMap<Feature::Uid, QElapsedTimer> m_startedWorkers;
++	QTimer m_updateTimer;
+ };
