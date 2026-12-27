@@ -1,0 +1,317 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -8,2 +8,4 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The picture of a computer does not turn **black** for a second anymore when it switches between the desktop and the sign-in screen. Veyon Master keeps the last picture until there is a new one.
++- **Remote control** without a selected computer shows a list of the computers. The picture is there at once, like after a double click, because the open connection is used.
++- The buttons to **restrict** computers change at once when they are clicked. The check mark is in the corner, so the other buttons do not move anymore.
+ - **Refresh** in the window of a computer keeps the picture and the connection. It only transfers the whole screen again.
+diff --git a/core/src/ToolButton.cpp b/core/src/ToolButton.cpp
+--- a/core/src/ToolButton.cpp
++++ b/core/src/ToolButton.cpp
+@@ -4,2 +4,3 @@
+ #include <QAction>
++#include <QPainter>
+ #include <QTimer>
+@@ -111,2 +112,43 @@ QSize ToolButton::sizeHint() const
+ 
++void ToolButton::setBadge(const QString& badge)
++{
++	if (badge != m_badge)
++	{
++		m_badge = badge;
++		update();
++	}
++}
++
++
++
++void ToolButton::paintEvent(QPaintEvent* event)
++{
++	QToolButton::paintEvent(event);
++
++	if (m_badge.isEmpty())
++	{
++		return;
++	}
++
++	auto badgeFont = font();
++	badgeFont.setBold(true);
++	badgeFont.setPixelSize(11);
++
++	static constexpr int Height = 16;
++	static constexpr int Margin = 5;
++	const auto width = qMax(Height, QFontMetrics(badgeFont).horizontalAdvance(m_badge) + 8);
++	const QRect rect(this->width() - width - Margin, Margin, width, Height);
++
++	QPainter painter(this);
++	painter.setRenderHint(QPainter::Antialiasing);
++	painter.setPen(Qt::NoPen);
++	painter.setBrush(QColor(0x25, 0x63, 0xeb));
++	painter.drawRoundedRect(rect, Height / 2.0, Height / 2.0);
++	painter.setPen(Qt::white);
++	painter.setFont(badgeFont);
++	painter.drawText(rect, Qt::AlignCenter, m_badge);
++}
++
++
++
+ bool ToolButton::checkForLeaveEvent()
+diff --git a/core/src/ToolButton.h b/core/src/ToolButton.h
+--- a/core/src/ToolButton.h
++++ b/core/src/ToolButton.h
+@@ -43,2 +43,5 @@ public:
+ 
++	// small label in the corner, e.g. a check mark; it does not change the size of the button
++	void setBadge(const QString& badge);
++
+ protected:
+@@ -50,2 +53,3 @@ protected:
+ 	void leaveEvent(QEvent* _e) override;
++	void paintEvent(QPaintEvent* event) override;
+ 	void mousePressEvent(QMouseEvent* _me) override;
+@@ -64,2 +68,3 @@ private:
+ 	QString m_descr;
++	QString m_badge;
+ };
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -789,2 +789,8 @@ void Ribbon::run(const QString& command)
+ 		}
++		const auto switchNames = switches().keys();
++		for (const auto& name : switchNames)
++		{
++			expectState(findFeature(name).uid(), false);
++		}
++		updateStates();
+ 		return;
+@@ -811,3 +817,23 @@ void Ribbon::run(const QString& command)
+ 		}
+-		m_master.runFeature(connectedCount > 0 && activeCount == connectedCount ? offFeature : feature);
++		const auto expected = m_expectedStates.constFind(feature.uid());
++		const auto isOn = expected != m_expectedStates.constEnd() ? expected->on : connectedCount > 0 && activeCount == connectedCount;
++		m_master.runFeature(isOn ? offFeature : feature);
++
++		if (connectedCount > 0)
++		{
++			expectState(feature.uid(), isOn == false);
++
++			// the last command for the Internet replaces the others
++			static const QStringList internetCommands{QStringLiteral("BlockInternet"), QStringLiteral("ApprovedWebsitesOnly"), QStringLiteral("BlockRestrictedWebsites")};
++			if (isOn == false && internetCommands.contains(command))
++			{
++				for (const auto& name : internetCommands)
++				{
++					if (name != command)
++					{
++						expectState(findFeature(name).uid(), false);
++					}
++				}
++			}
++		}
+ 	}
+@@ -1071,2 +1097,14 @@ void Ribbon::adoptMode(const ComputerControlInterfaceList& computers)
+ 
++void Ribbon::expectState(Feature::Uid featureUid, bool on)
++{
++	if (featureUid.isNull() == false)
++	{
++		QElapsedTimer age;
++		age.start();
++		m_expectedStates[featureUid] = {on, age};
++	}
++}
++
++
++
+ // shows which mode is active and what is in effect on the computers
+@@ -1083,2 +1121,4 @@ void Ribbon::updateStates()
+ 
++	QList<Feature::Uid> confirmedFeatures;
++
+ 	for (const auto& entry : std::as_const(m_buttons))
+@@ -1105,3 +1145,3 @@ void Ribbon::updateStates()
+ 			entry.button->setIcon(ThemeIcons::picture(picture, enabled ? ThemeIcons::Badge::None : ThemeIcons::Badge::Blocked));
+-			entry.button->setText(enabled ? QStringLiteral("\u2713 ") + title(entry.feature) : tr("%1 off").arg(title(entry.feature)));
++			entry.button->setBadge(enabled ? QStringLiteral("\u2713") : QString{});
+ 		}
+@@ -1109,13 +1149,23 @@ void Ribbon::updateStates()
+ 		{
+-			const auto count = std::count_if(computers.begin(), computers.end(), [&entry](const ComputerControlInterface::Pointer& computer) {
++			auto count = std::count_if(computers.begin(), computers.end(), [&entry](const ComputerControlInterface::Pointer& computer) {
+ 				return computer->activeFeatures().contains(entry.feature.uid());
+ 			});
+-			entry.button->setChecked(count > 0 && count == computers.size());
+-
+-			auto text = title(entry.feature);
+-			if (count > 0)
++			const auto expected = m_expectedStates.constFind(entry.feature.uid());
++			if (expected != m_expectedStates.constEnd())
+ 			{
+-				text = count == computers.size() ? QStringLiteral("\u2713 ") + text : QStringLiteral("%1 (%2/%3)").arg(text).arg(count).arg(computers.size());
++				const auto expectedCount = expected->on ? computers.size() : 0;
++				if (count == expectedCount || expected->age.elapsed() > MaximumConfirmationTime)
++				{
++					confirmedFeatures.append(entry.feature.uid());
++				}
++				else
++				{
++					count = expectedCount;
++				}
+ 			}
+-			entry.button->setText(text);
++			entry.button->setChecked(count > 0 && count == computers.size());
++
++			// the size of the button must not change, otherwise all others would move
++			entry.button->setBadge(count == 0 ? QString{} :
++								   count == computers.size() ? QStringLiteral("\u2713") : QStringLiteral("%1/%2").arg(count).arg(computers.size()));
+ 		}
+@@ -1123,2 +1173,8 @@ void Ribbon::updateStates()
+ 
++	// the same function can have a button on several tabs
++	for (const auto& featureUid : std::as_const(confirmedFeatures))
++	{
++		m_expectedStates.remove(featureUid);
++	}
++
+ 	// menus are highlighted if one of their functions is active
+@@ -1361,2 +1417,4 @@ void Ribbon::scheduleSelectionUpdate()
+ {
++	// the buttons show the state of other computers now
++	m_expectedStates.clear();
+ 	m_selectionTimer.start();
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -142,2 +142,12 @@ private:
+ 	QTimer m_stateTimer;
++
++	// The button of a switch changes at once. The computers confirm it a moment later.
++	struct ExpectedState
++	{
++		bool on;
++		QElapsedTimer age;
++	};
++	static constexpr int MaximumConfirmationTime = 6000;
++	void expectState(Feature::Uid featureUid, bool on);
++	QHash<Feature::Uid, ExpectedState> m_expectedStates;
+ 	Feature::Uid m_knownMode;
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp
+@@ -6,2 +6,3 @@
+ #include <QClipboard>
++#include <QHostAddress>
+ #include <QInputDialog>
+@@ -94,2 +95,26 @@ bool RemoteAccessFeaturePlugin::controlFeature(Feature::Uid featureUid, Operatio
+ 
++ComputerControlInterface::Pointer RemoteAccessFeaturePlugin::findComputer(const ComputerControlInterfaceList& computerControlInterfaces,
++																			const QString& name)
++{
++	const QHostAddress address{name};
++	const auto isSameName = [&name](const QString& other) {
++		return other.compare(name, Qt::CaseInsensitive) == 0 ||
++			   (QHostAddress{other}.isNull() && other.section(QLatin1Char('.'), 0, 0).compare(name, Qt::CaseInsensitive) == 0);
++	};
++
++	for (const auto& computerControlInterface : computerControlInterfaces)
++	{
++		const auto& computer = computerControlInterface->computer();
++		if (isSameName(computer.displayName()) || isSameName(computer.hostName()) ||
++			(address.isNull() == false && computer.hostAddress() == address))
++		{
++			return computerControlInterface;
++		}
++	}
++
++	return {};
++}
++
++
++
+ bool RemoteAccessFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
+@@ -107,26 +132,22 @@ bool RemoteAccessFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
+-	const auto selectedComputerControlInterfaces = master.selectedComputerControlInterfaces();
++	auto computers = master.selectedComputerControlInterfaces();
+ 
+-	if (selectedComputerControlInterfaces.count() > 0)
++	if (computers.isEmpty())
+ 	{
+-		for (const auto& computerControlInterface : selectedComputerControlInterfaces)
++		const auto roomComputers = master.filteredComputerControlInterfaces();
++
++		QStringList names;
++		for (const auto& computerControlInterface : roomComputers)
+ 		{
+-			// a locked computer cannot be controlled
+-			if (viewOnly == false)
+-			{
+-				for (const auto* lockFeature : {"ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "e4a77879-e544-4fec-bc18-e534f33b934c"})
+-				{
+-					VeyonCore::featureManager().controlFeature(Feature::Uid(lockFeature), Operation::Stop, {}, {computerControlInterface});
+-				}
+-			}
+-			createRemoteAccessWindow(computerControlInterface, viewOnly);
++			names.append(computerControlInterface->computer().displayName());
+ 		}
+-	}
+-	else
+-	{
+-		const auto hostAddress = QInputDialog::getText(master.mainWindow(),
+-													   tr("Remote access"),
+-													   tr("No computer has been selected so you can enter a hostname "
+-														  "or IP address of a computer for manual access:"));
+-		if (hostAddress.isEmpty())
++		names.removeDuplicates();
++		names.sort(Qt::CaseInsensitive);
++		names.prepend({});
++
++		auto accepted = false;
++		const auto name = QInputDialog::getItem(master.mainWindow(), tr("Remote access"),
++												tr("Choose a computer, or write its name or IP address:"),
++												names, 0, true, &accepted).trimmed();
++		if (accepted == false || name.isEmpty())
+ 		{
+@@ -135,7 +156,29 @@ bool RemoteAccessFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
+-		Computer customComputer;
+-		customComputer.setHostAddress(hostAddress);
+-		customComputer.setDisplayName(hostAddress);
++		// a computer of the room is connected already, so its picture is there at once
++		const auto knownComputer = findComputer(master.allComputerControlInterfaces(), name);
++		if (knownComputer)
++		{
++			computers.append(knownComputer);
++		}
++		else
++		{
++			Computer customComputer;
++			customComputer.setHostAddress(name);
++			customComputer.setDisplayName(name);
++
++			createRemoteAccessWindow(ComputerControlInterface::Pointer::create(customComputer), viewOnly);
++		}
++	}
+ 
+-		createRemoteAccessWindow(ComputerControlInterface::Pointer::create(customComputer), viewOnly);
++	for (const auto& computerControlInterface : std::as_const(computers))
++	{
++		// a locked computer cannot be controlled
++		if (viewOnly == false)
++		{
++			for (const auto* lockFeature : {"ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "e4a77879-e544-4fec-bc18-e534f33b934c"})
++			{
++				VeyonCore::featureManager().controlFeature(Feature::Uid(lockFeature), Operation::Stop, {}, {computerControlInterface});
++			}
++		}
++		createRemoteAccessWindow(computerControlInterface, viewOnly);
+ 	}
+diff --git a/plugins/remoteaccess/RemoteAccessFeaturePlugin.h b/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
+--- a/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
++++ b/plugins/remoteaccess/RemoteAccessFeaturePlugin.h
+@@ -113,2 +113,3 @@ private:
+ 	bool remoteAccess(const QString& hostAddress, bool viewOnly);
++	static ComputerControlInterface::Pointer findComputer(const ComputerControlInterfaceList& computerControlInterfaces, const QString& name);
+ 	RemoteAccessWidget* createRemoteAccessWindow(const ComputerControlInterface::Pointer& computerControlInterface, bool viewOnly);
