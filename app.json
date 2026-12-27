@@ -1,7 +1,7 @@
 {
-  "code": 14,
-  "version": "0.14",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.14/Veyon-Teacher.apk",
-  "sha256": "99546a38d2cb1da2a21ff318c91944824d8eb3b7fc7ee592a61b52efed3ea5d1",
-  "notes": "- New button: Close apps closes all programs on the PCs. It was only in the menu of Power before.\n- Change the order of the buttons: hold one of them and drag it to another place.\n"
+  "code": 15,
+  "version": "0.15",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.15/Veyon-Teacher.apk",
+  "sha256": "6d3fbfd8ff6446ac46368935e35c944bfc11b771fa5bf3bba08836165ea7695c",
+  "notes": "- A PC opens at once: the app uses the open connection and shows the small picture until the large one is there.\n"
 }
