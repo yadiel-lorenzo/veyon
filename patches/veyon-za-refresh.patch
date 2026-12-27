@@ -1,0 +1,99 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -6,2 +6,8 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ 
++**Fixed**
++- **Refresh** in the window of a computer keeps the picture and the connection. It only transfers the whole screen again.
++- Veyon Configurator: the options to hide the taskbar, the start menu and the desktop have been removed. They are not needed anymore, and the desktop seemed to be started again after unlocking.
++
++## 4.11.7.50
++
+ **Fixed**
+diff --git a/core/src/VncConnection.cpp b/core/src/VncConnection.cpp
+--- a/core/src/VncConnection.cpp
++++ b/core/src/VncConnection.cpp
+@@ -248,2 +248,9 @@ void VncConnection::restart()
+ 
++void VncConnection::requestFullUpdate()
++{
++	setControlFlag(ControlFlag::FullUpdateRequested, true);
++}
++
++
++
+ void VncConnection::stop()
+@@ -689,2 +696,9 @@ void VncConnection::handleConnection()
+ 
++		if (isControlFlagSet(ControlFlag::FullUpdateRequested))
++		{
++			setControlFlag(ControlFlag::FullUpdateRequested, false);
++			requestFrameufferUpdate(FramebufferUpdateType::Full);
++			m_fullFramebufferUpdateTimer.restart();
++		}
++
+ 		sendEvents();
+diff --git a/core/src/VncConnection.h b/core/src/VncConnection.h
+--- a/core/src/VncConnection.h
++++ b/core/src/VncConnection.h
+@@ -61,2 +61,4 @@ public:
+ 	void restart();
++	// transfers the whole screen again without closing the connection
++	void requestFullUpdate();
+ 	void stop();
+@@ -174,2 +176,3 @@ private:
+ 		UpdateQuality = 0x200,
++		FullUpdateRequested = 0x400,
+ 	};
+diff --git a/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp b/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp
+--- a/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp
++++ b/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp
+@@ -18,2 +18,10 @@ WindowsPlatformConfigurationPage::WindowsPlatformConfigurationPage() :
+ 	Configuration::UiMapping::setFlags(this, Configuration::Property::Flag::Advanced);
++
++	// the taskbar, the start menu and the desktop are not hidden anymore, see LockWidget
++	auto unusedOptions = new QWidget(this);
++	unusedOptions->hide();
++	for (auto* option : {ui->hideTaskbarForScreenLock, ui->hideStartMenuForScreenLock, ui->hideDesktopForScreenLock})
++	{
++		option->setParent(unusedOptions);
++	}
+ }
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -456,2 +456,4 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ 
++	connect(m_vncView->connection(), &VncConnection::framebufferUpdateComplete, this, [this]() { m_refreshed = true; });
++
+ 	connect(&m_imageCheckTimer, &QTimer::timeout, this, &RemoteAccessWidget::checkImage);
+@@ -733,3 +735,3 @@ void RemoteAccessWidget::takeScreenshot()
+ 
+-// turns on the remote screen, draws it again and transfers it from scratch
++// turns on the remote screen, draws it again and transfers it completely
+ void RemoteAccessWidget::refresh()
+@@ -738,3 +740,15 @@ void RemoteAccessWidget::refresh()
+ 
+-	QTimer::singleShot(RefreshDelay, m_vncView, [this]() { m_vncView->connection()->restart(); });
++	QTimer::singleShot(RefreshDelay, m_vncView, [this]() {
++		m_refreshed = false;
++		m_vncView->connection()->requestFullUpdate();
++	});
++
++	// the picture stays visible, only connect again if the computer does not send anything
++	QTimer::singleShot(RefreshTimeout, m_vncView, [this]() {
++		const auto connection = m_vncView->connection();
++		if (m_refreshed == false && connection->isConnected())
++		{
++			connection->restart();
++		}
++	});
+ }
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -156,2 +156,4 @@ private:
+ 	static constexpr int RefreshDelay = 300;
++	static constexpr int RefreshTimeout = 5000;
++	bool m_refreshed{false};
+ 	static constexpr int MaximumAutomaticRefreshs = 3;
