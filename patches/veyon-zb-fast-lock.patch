@@ -1,0 +1,532 @@
+diff --git a/configurator/src/MainWindow.cpp b/configurator/src/MainWindow.cpp
+--- a/configurator/src/MainWindow.cpp
++++ b/configurator/src/MainWindow.cpp
+@@ -60,2 +60,4 @@ MainWindow::MainWindow(QWidget* parent) :
+ 
++	removeUnusedOptions();
++
+ 	connect(ui->buttonBox, &QDialogButtonBox::clicked, this, &MainWindow::resetOrApply);
+@@ -393,2 +395,52 @@ void MainWindow::openPage(const QString& className)
+ 
++// Options which do nothing anymore, or which are for servers with remote desktops and stop the computers of a
++// classroom from finding each other. Their values are kept.
++void MainWindow::removeUnusedOptions()
++{
++	static const QMultiMap<QString, QString> unusedOptions{
++		// see LockWidget
++		{QStringLiteral("WindowsPlatformConfigurationPage"), QStringLiteral("hideTaskbarForScreenLock")},
++		{QStringLiteral("WindowsPlatformConfigurationPage"), QStringLiteral("hideStartMenuForScreenLock")},
++		{QStringLiteral("WindowsPlatformConfigurationPage"), QStringLiteral("hideDesktopForScreenLock")},
++		// session mode, the app of the teacher always uses the default port
++		{QStringLiteral("ServiceConfigurationPage"), QStringLiteral("groupBox")},
++		{QStringLiteral("ServiceConfigurationPage"), QStringLiteral("networkPortNumbersGroupBox")},
++		{QStringLiteral("ServiceConfigurationPage"), QStringLiteral("sessionMetaDataGroupBox")},
++		{QStringLiteral("ServiceConfigurationPage"), QStringLiteral("vncServerGroupBox")},
++		{QStringLiteral("ServiceConfigurationPage"), QStringLiteral("localConnectOnly")},
++		// guests and names of terminal servers
++		{QStringLiteral("MasterConfigurationPage"), QStringLiteral("advancedSettingsGroupBox")},
++	};
++
++	auto unusedWidgets = new QWidget(this);
++	unusedWidgets->hide();
++
++	for (int i = 0; i < ui->configPages->count(); ++i)
++	{
++		const auto page = ui->configPages->widget(i);
++		const auto names = unusedOptions.values(QLatin1String(page->metaObject()->className()));
++		for (const auto& name : names)
++		{
++			const auto widget = page->findChild<QWidget*>(name);
++			if (widget)
++			{
++				widget->setParent(unusedWidgets);
++			}
++			else
++			{
++				vWarning() << "option not found:" << name;
++			}
++		}
++	}
++}
++
++
++
++bool MainWindow::isUnusedPage(int index) const
++{
++	return QLatin1String(ui->configPages->widget(index)->metaObject()->className()) == QLatin1String("LdapConfigurationPage");
++}
++
++
++
+ void MainWindow::switchToSimpleView()
+@@ -438,3 +490,3 @@ void MainWindow::switchToStandardView()
+ 
+-			ui->pageSelector->setRowHidden(i, flags & Configuration::Property::Flag::Advanced);
++			ui->pageSelector->setRowHidden(i, (flags & Configuration::Property::Flag::Advanced) || isUnusedPage(i));
+ 			ui->configPages->widget(i)->setVisible(i == ui->pageSelector->currentRow());
+@@ -465,3 +517,3 @@ void MainWindow::switchToAdvancedView()
+ 	{
+-		ui->pageSelector->setRowHidden(i, false);
++		ui->pageSelector->setRowHidden(i, isUnusedPage(i));
+ 		ui->configPages->widget(i)->setVisible(i == ui->pageSelector->currentRow());
+diff --git a/configurator/src/MainWindow.h b/configurator/src/MainWindow.h
+--- a/configurator/src/MainWindow.h
++++ b/configurator/src/MainWindow.h
+@@ -43,2 +43,4 @@ private:
+ 	void openPage(const QString& className);
++	void removeUnusedOptions();
++	bool isUnusedPage(int index) const;
+ 	void switchToSimpleView();
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -8,3 +8,6 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Refresh** in the window of a computer keeps the picture and the connection. It only transfers the whole screen again.
+-- Veyon Configurator: the options to hide the taskbar, the start menu and the desktop have been removed. They are not needed anymore, and the desktop seemed to be started again after unlocking.
++- **Unlock** is shown at once in Veyon Master and in the app of the phone. Locking and unlocking are faster on slow computers.
++- **Ctrl+Alt+Del** does not get around the lock anymore. The driver which blocks these keys works after the next restart of the computer, until then the picture with the lock covers the screen of Windows.
++- Computers stay connected while somebody **signs in**.
++- **Veyon Configurator** does not show options anymore which do nothing or are not for classrooms: hiding the taskbar, the start menu and the desktop, several sessions per computer, port numbers and LDAP.
+ 
+diff --git a/core/src/FeatureManager.cpp b/core/src/FeatureManager.cpp
+--- a/core/src/FeatureManager.cpp
++++ b/core/src/FeatureManager.cpp
+@@ -293,3 +293,4 @@ FeatureUidList FeatureManager::activeFeatures(VeyonServerInterface& server) cons
+ 			if (featureInterface->isFeatureActive(server, feature.uid()) ||
+-				server.featureWorkerManager().isWorkerRunning(feature.uid()))
++				(featureInterface->isWorkerIgnored(feature.uid()) == false &&
++				 server.featureWorkerManager().isWorkerRunning(feature.uid())))
+ 			{
+diff --git a/core/src/FeatureProviderInterface.h b/core/src/FeatureProviderInterface.h
+--- a/core/src/FeatureProviderInterface.h
++++ b/core/src/FeatureProviderInterface.h
+@@ -190,2 +190,9 @@ public:
+ 
++	// true if a worker of this feature may still be running although the feature is not active anymore
++	virtual bool isWorkerIgnored(Feature::Uid featureUid) const
++	{
++		Q_UNUSED(featureUid)
++		return false;
++	}
++
+ 	virtual bool isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -61,2 +61,3 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 	{
++		VeyonCore::platform().inputDeviceFunctions().guardSignInScreen(this, true);
+ 		return;
+@@ -90,2 +91,3 @@ LockWidget::~LockWidget()
+ 	{
++		VeyonCore::platform().inputDeviceFunctions().guardSignInScreen(this, false);
+ 		return;
+diff --git a/core/src/PlatformInputDeviceFunctions.h b/core/src/PlatformInputDeviceFunctions.h
+--- a/core/src/PlatformInputDeviceFunctions.h
++++ b/core/src/PlatformInputDeviceFunctions.h
+@@ -10,2 +10,3 @@
+ class KeyboardShortcutTrapper;
++class QWidget;
+ 
+@@ -17,2 +18,9 @@ public:
+ 
++	// blocks the keyboard while the window is shown above the sign-in screen
++	virtual void guardSignInScreen(QWidget* window, bool enabled)
++	{
++		Q_UNUSED(window)
++		Q_UNUSED(enabled)
++	}
++
+ 	virtual KeyboardShortcutTrapper* createKeyboardShortcutTrapper(QObject* parent) = 0;
+diff --git a/plugins/platform/windows/CMakeLists.txt b/plugins/platform/windows/CMakeLists.txt
+--- a/plugins/platform/windows/CMakeLists.txt
++++ b/plugins/platform/windows/CMakeLists.txt
+@@ -69,3 +69,3 @@ target_include_directories(windows-platform PRIVATE
+ 
+-target_link_libraries(windows-platform PRIVATE -lws2_32 -lwtsapi32 -lnetapi32 -luserenv -limm32 -lntdll -linterception -liphlpapi -lsetupapi -lsecur32)
++target_link_libraries(windows-platform PRIVATE -lws2_32 -lwtsapi32 -lnetapi32 -luserenv -limm32 -lntdll -linterception -liphlpapi -lsetupapi -lsecur32 -lpowrprof)
+ target_link_libraries(windows-platform PRIVATE Qt6::GuiPrivate)
+diff --git a/plugins/platform/windows/WindowsInputDeviceFunctions.cpp b/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
+--- a/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
++++ b/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
+@@ -4,5 +4,10 @@
+ #include <windows.h>
++#include <powrprof.h>
+ 
+ #include <QCoreApplication>
++#include <QPointer>
+ #include <QProcess>
++#include <QSettings>
++#include <QTimer>
++#include <QWidget>
+ 
+@@ -10,3 +15,2 @@
+ #include "PlatformServiceFunctions.h"
+-#include "ProcessHelper.h"
+ #include "VeyonConfiguration.h"
+@@ -20,12 +24,2 @@
+ 
+-class Powercfg : public ProcessHelper
+-{
+-public:
+-	Powercfg(const QStringList& arguments) :
+-		ProcessHelper(QStringLiteral("powercfg"), arguments)
+-	{
+-	}
+-};
+-
+-
+ static int interception_is_any(InterceptionDevice device)
+@@ -85,4 +79,6 @@ void WindowsInputDeviceFunctions::enableInputDevices()
+ 
+-	// the user waits for the devices only
+-	WindowsDeviceFunctions::setDevicesState(inputDevicesToDisable(), WindowsDeviceFunctions::State::Enabled);
++	// the user waits for the devices only, looking for all devices takes some time
++	WindowsDeviceFunctions::setDevicesState(m_inputDevicesDisabled ? m_disabledDevices : inputDevicesToDisable(),
++											WindowsDeviceFunctions::State::Enabled);
++	m_disabledDevices.clear();
+ 
+@@ -107,3 +103,4 @@ void WindowsInputDeviceFunctions::disableInputDevices()
+ 
+-			WindowsDeviceFunctions::setDevicesState(inputDevicesToDisable(), WindowsDeviceFunctions::State::Disabled);
++			m_disabledDevices = inputDevicesToDisable();
++			WindowsDeviceFunctions::setDevicesState(m_disabledDevices, WindowsDeviceFunctions::State::Disabled);
+ 		});
+@@ -139,2 +136,7 @@ void WindowsInputDeviceFunctions::checkInterceptionInstallation()
+ 		}
++		// it has been installed already, but the computer has not been restarted since then
++		else if (isInterceptionInstalled())
++		{
++			vInfo() << "the interception driver is used after the next restart of the computer";
++		}
+ 		// try to (re)install interception driver
+@@ -255,4 +257,4 @@ void WindowsInputDeviceFunctions::setCustomPowerScheme()
+ 
+-	QUuid activeSchemeId{Powercfg{{QStringLiteral("/getactivescheme")}}.runAndReadAll().split(':').value(1).trimmed().split(' ').constFirst()};
+-	if (activeSchemeId.isNull() || activeSchemeId == CustomPowerSchemeId)
++	GUID* activeScheme = nullptr;
++	if (PowerGetActiveScheme(nullptr, &activeScheme) != ERROR_SUCCESS || activeScheme == nullptr)
+ 	{
+@@ -261,18 +263,31 @@ void WindowsInputDeviceFunctions::setCustomPowerScheme()
+ 
+-	m_originalPowerSchemeId = activeSchemeId.toString(QUuid::WithoutBraces);
+-	Powercfg{{QStringLiteral("/delete"), CustomPowerSchemeIdString}}.run();
+-	Powercfg{{QStringLiteral("/duplicatescheme"), m_originalPowerSchemeId, CustomPowerSchemeIdString}}.run();
+-	Powercfg{{QStringLiteral("/setacvalueindex"), CustomPowerSchemeIdString,
+-			  QStringLiteral("4f971e89-eebd-4455-a8de-9e59040e7347"), QStringLiteral("7648efa3-dd9c-4e3e-b566-50f929386280"), QStringLiteral("0")}}
+-		.run();
+-	Powercfg{{QStringLiteral("/setdcvalueindex"), CustomPowerSchemeIdString,
+-			  QStringLiteral("4f971e89-eebd-4455-a8de-9e59040e7347"), QStringLiteral("7648efa3-dd9c-4e3e-b566-50f929386280"), QStringLiteral("0")}}
+-		.run();
+-	Powercfg{{QStringLiteral("/setacvalueindex"), CustomPowerSchemeIdString,
+-			  QStringLiteral("4f971e89-eebd-4455-a8de-9e59040e7347"), QStringLiteral("96996bc0-ad50-47ec-923b-6f41874dd9eb"), QStringLiteral("0")}}
+-		.run();
+-	Powercfg{{QStringLiteral("/setdcvalueindex"), CustomPowerSchemeIdString,
+-			  QStringLiteral("4f971e89-eebd-4455-a8de-9e59040e7347"), QStringLiteral("96996bc0-ad50-47ec-923b-6f41874dd9eb"), QStringLiteral("0")}}
+-		.run();
+-	Powercfg{{QStringLiteral("/setactive"), CustomPowerSchemeIdString}}.run();
++	const GUID originalScheme = *activeScheme;
++	LocalFree(activeScheme);
++
++	GUID customScheme = CustomPowerSchemeId;
++	if (QUuid(originalScheme) == CustomPowerSchemeId)
++	{
++		return;
++	}
++
++	PowerDeleteScheme(nullptr, &customScheme);
++	auto customSchemePointer = &customScheme;
++	if (PowerDuplicateScheme(nullptr, &originalScheme, &customSchemePointer) != ERROR_SUCCESS)
++	{
++		vWarning() << "could not create power scheme";
++		return;
++	}
++
++	m_originalPowerSchemeId = QUuid(originalScheme).toString(QUuid::WithoutBraces);
++
++	// the buttons for turning off the computer and going to sleep do nothing
++	const GUID buttons = QUuid(QStringLiteral("4f971e89-eebd-4455-a8de-9e59040e7347"));
++	for (const auto& button : {QStringLiteral("7648efa3-dd9c-4e3e-b566-50f929386280"), QStringLiteral("96996bc0-ad50-47ec-923b-6f41874dd9eb")})
++	{
++		const GUID setting = QUuid(button);
++		PowerWriteACValueIndex(nullptr, &customScheme, &buttons, &setting, 0);
++		PowerWriteDCValueIndex(nullptr, &customScheme, &buttons, &setting, 0);
++	}
++
++	PowerSetActiveScheme(nullptr, &customScheme);
+ }
+@@ -283,6 +298,9 @@ void WindowsInputDeviceFunctions::restorePowerScheme()
+ {
+-	if (m_originalPowerSchemeId.isNull() == false)
++	if (m_originalPowerSchemeId.isEmpty() == false)
+ 	{
+-		Powercfg{{QStringLiteral("/setactive"), m_originalPowerSchemeId}}.run();
+-		Powercfg{{QStringLiteral("/delete"), CustomPowerSchemeIdString}}.run();
++		const GUID originalScheme = QUuid(m_originalPowerSchemeId);
++		const GUID customScheme = CustomPowerSchemeId;
++		PowerSetActiveScheme(nullptr, &originalScheme);
++		PowerDeleteScheme(nullptr, &customScheme);
++		m_originalPowerSchemeId.clear();
+ 	}
+@@ -304,2 +322,60 @@ void WindowsInputDeviceFunctions::stopHIDService()
+ 
++// Ctrl+Alt+Del opens this screen although the computer is locked if the interception driver is not used
++void WindowsInputDeviceFunctions::guardSignInScreen(QWidget* window, bool enabled)
++{
++	static HWINEVENTHOOK hook = nullptr;
++	static QPointer<QWidget> guardedWindow;
++	static constexpr auto EscapeDelay = 300;
++
++	guardedWindow = enabled ? window : nullptr;
++
++	if (enabled)
++	{
++		enableInterception();
++	}
++	else
++	{
++		disableInterception();
++	}
++
++	if (enabled && hook == nullptr)
++	{
++		hook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr,
++							   [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
++			if (guardedWindow == nullptr)
++			{
++				return;
++			}
++			SetWindowPos(HWND(guardedWindow->winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++			// go back to the locked desktop, this input is ignored if the sign-in screen is not visible
++			QTimer::singleShot(EscapeDelay, guardedWindow, []() {
++				for (const auto flags : {DWORD(0), DWORD(KEYEVENTF_KEYUP)})
++				{
++					INPUT input{};
++					input.type = INPUT_KEYBOARD;
++					input.ki.wVk = VK_ESCAPE;
++					input.ki.dwFlags = flags;
++					SendInput(1, &input, sizeof(input));
++				}
++			});
++		}, 0, 0, WINEVENT_OUTOFCONTEXT);
++	}
++	else if (enabled == false && hook)
++	{
++		UnhookWinEvent(hook);
++		hook = nullptr;
++	}
++}
++
++
++
++bool WindowsInputDeviceFunctions::isInterceptionInstalled()
++{
++	const QSettings keyboards(QStringLiteral("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e96b-e325-11ce-bfc1-08002be10318}"),
++							  QSettings::NativeFormat);
++	return keyboards.value(QStringLiteral("UpperFilters")).toStringList().contains(QStringLiteral("keyboard"), Qt::CaseInsensitive);
++}
++
++
++
+ bool WindowsInputDeviceFunctions::installInterception()
+diff --git a/plugins/platform/windows/WindowsInputDeviceFunctions.h b/plugins/platform/windows/WindowsInputDeviceFunctions.h
+--- a/plugins/platform/windows/WindowsInputDeviceFunctions.h
++++ b/plugins/platform/windows/WindowsInputDeviceFunctions.h
+@@ -12,2 +12,3 @@
+ #include "PlatformInputDeviceFunctions.h"
++#include "WindowsDeviceFunctions.h"
+ 
+@@ -23,2 +24,3 @@ public:
+ 	void disableInputDevices() override;
++	void guardSignInScreen(QWidget* window, bool enabled) override;
+ 
+@@ -44,2 +46,3 @@ private:
+ 
++	static bool isInterceptionInstalled();
+ 	static bool installInterception();
+@@ -50,2 +53,3 @@ private:
+ 	QThread* m_disableThread{nullptr};
++	WindowsDeviceFunctions::DeviceList m_disabledDevices{};
+ 	InterceptionContext m_interceptionContext{nullptr};
+diff --git a/plugins/platform/windows/WindowsPlatformConfiguration.h b/plugins/platform/windows/WindowsPlatformConfiguration.h
+--- a/plugins/platform/windows/WindowsPlatformConfiguration.h
++++ b/plugins/platform/windows/WindowsPlatformConfiguration.h
+@@ -12,5 +12,5 @@
+ 	OP(WindowsPlatformConfiguration, m_configuration, bool, disableSSPIBasedUserAuthentication, setDisableSSPIBasedUserAuthentication, "DisableSSPIBasedUserAuthentication", "Windows", false, Configuration::Property::Flag::Advanced) \
+-	OP(WindowsPlatformConfiguration, m_configuration, bool, hideDesktopForScreenLock, setHideDesktopForScreenLock, "HideDesktopForScreenLock", "Windows", true, Configuration::Property::Flag::Advanced) \
+-	OP(WindowsPlatformConfiguration, m_configuration, bool, hideTaskbarForScreenLock, setHideTaskbarForScreenLock, "HideTaskbarForScreenLock", "Windows", true, Configuration::Property::Flag::Advanced) \
+-	OP(WindowsPlatformConfiguration, m_configuration, bool, hideStartMenuForScreenLock, setHideStartMenuForScreenLock, "HideStartMenuForScreenLock", "Windows", true, Configuration::Property::Flag::Advanced) \
++	OP(WindowsPlatformConfiguration, m_configuration, bool, hideDesktopForScreenLock, setHideDesktopForScreenLock, "HideDesktopForScreenLock", "Windows", false, Configuration::Property::Flag::Advanced) \
++	OP(WindowsPlatformConfiguration, m_configuration, bool, hideTaskbarForScreenLock, setHideTaskbarForScreenLock, "HideTaskbarForScreenLock", "Windows", false, Configuration::Property::Flag::Advanced) \
++	OP(WindowsPlatformConfiguration, m_configuration, bool, hideStartMenuForScreenLock, setHideStartMenuForScreenLock, "HideStartMenuForScreenLock", "Windows", false, Configuration::Property::Flag::Advanced) \
+ 	OP(WindowsPlatformConfiguration, m_configuration, bool, useCustomPowerSchemeForScreenLock, setUseCustomPowerSchemeForScreenLock, "UseCustomPowerSchemeForScreenLock", "Windows", true, Configuration::Property::Flag::Advanced) \
+diff --git a/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp b/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp
+--- a/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp
++++ b/plugins/platform/windows/WindowsPlatformConfigurationPage.cpp
+@@ -18,10 +18,2 @@ WindowsPlatformConfigurationPage::WindowsPlatformConfigurationPage() :
+ 	Configuration::UiMapping::setFlags(this, Configuration::Property::Flag::Advanced);
+-
+-	// the taskbar, the start menu and the desktop are not hidden anymore, see LockWidget
+-	auto unusedOptions = new QWidget(this);
+-	unusedOptions->hide();
+-	for (auto* option : {ui->hideTaskbarForScreenLock, ui->hideStartMenuForScreenLock, ui->hideDesktopForScreenLock})
+-	{
+-		option->setParent(unusedOptions);
+-	}
+ }
+diff --git a/plugins/platform/windows/WindowsServiceCore.cpp b/plugins/platform/windows/WindowsServiceCore.cpp
+--- a/plugins/platform/windows/WindowsServiceCore.cpp
++++ b/plugins/platform/windows/WindowsServiceCore.cpp
+@@ -280,2 +280,3 @@ void WindowsServiceCore::manageServerForConsoleSession()
+ 	auto oldWtsSessionId = WtsSessionManager::InvalidSession;
++	auto startedWithoutUser = false;
+ 
+@@ -283,5 +284,20 @@ void WindowsServiceCore::manageServerForConsoleSession()
+ 	{
+-		const auto consoleSessionUserChanged = m_consoleSessionUserChanged.testAndSetOrdered(1, 0);
++		auto consoleSessionUserChanged = m_consoleSessionUserChanged.testAndSetOrdered(1, 0);
+ 		const auto wtsSessionId = WtsSessionManager::activeConsoleSession();
+ 
++		if (m_consoleSessionUserLoggedOn.testAndSetOrdered(1, 0))
++		{
++			// A server which has been started at the sign-in screen waits for the user. The connections of the
++			// teachers stay open.
++			if (startedWithoutUser && serverProcess && serverProcess->isRunning())
++			{
++				vInfo() << "User has logged on, keeping the server";
++			}
++			else
++			{
++				consoleSessionUserChanged = true;
++			}
++			startedWithoutUser = false;
++		}
++
+ 		// only restart the server if the console session or its user actually changed - session change
+@@ -304,2 +320,3 @@ void WindowsServiceCore::manageServerForConsoleSession()
+ 			{
++				startedWithoutUser = WtsSessionManager::querySessionInformation(wtsSessionId, WtsSessionManager::SessionInfo::UserName).isEmpty();
+ 				serverProcess = new VeyonServerProcess(wtsSessionId, m_dataManager.token());
+@@ -487,3 +504,10 @@ DWORD WindowsServiceCore::serviceCtrl(DWORD ctrlCode, DWORD eventType, LPVOID ev
+ 			{
+-				m_consoleSessionUserChanged = 1;
++				if (eventType == WTS_SESSION_LOGON)
++				{
++					m_consoleSessionUserLoggedOn = 1;
++				}
++				else
++				{
++					m_consoleSessionUserChanged = 1;
++				}
+ 			}
+diff --git a/plugins/platform/windows/WindowsServiceCore.h b/plugins/platform/windows/WindowsServiceCore.h
+--- a/plugins/platform/windows/WindowsServiceCore.h
++++ b/plugins/platform/windows/WindowsServiceCore.h
+@@ -51,2 +51,3 @@ private:
+ 	QAtomicInt m_consoleSessionUserChanged{0};
++	QAtomicInt m_consoleSessionUserLoggedOn{0};
+ 
+diff --git a/plugins/screenlock/ScreenLockFeaturePlugin.cpp b/plugins/screenlock/ScreenLockFeaturePlugin.cpp
+--- a/plugins/screenlock/ScreenLockFeaturePlugin.cpp
++++ b/plugins/screenlock/ScreenLockFeaturePlugin.cpp
+@@ -4,2 +4,4 @@
+ #include <QCoreApplication>
++#include <QPointer>
++#include <QtConcurrent>
+ 
+@@ -129,2 +131,3 @@ bool ScreenLockFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 			m_startedWorkers.clear();
++			m_lockTime.start();
+ 		}
+@@ -150,2 +153,43 @@ bool ScreenLockFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feat
+ 
++static bool canWatchDesktop()
++{
++#ifdef Q_OS_WIN
++	return true;
++#else
++	return false;
++#endif
++}
++
++
++
++// reacts at once if the sign-in screen appears or disappears
++void ScreenLockFeaturePlugin::watchDesktop(bool enabled)
++{
++#ifdef Q_OS_WIN
++	static HWINEVENTHOOK hook = nullptr;
++	static QPointer<ScreenLockFeaturePlugin> instance;
++
++	if (enabled && hook == nullptr)
++	{
++		instance = this;
++		hook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr,
++							   [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
++								   if (instance && instance->m_updateTimer.isActive())
++								   {
++									   instance->m_updateTimer.start(DesktopSwitchDelay);
++								   }
++							   }, 0, 0, WINEVENT_OUTOFCONTEXT);
++	}
++	else if (enabled == false && hook)
++	{
++		UnhookWinEvent(hook);
++		hook = nullptr;
++	}
++#else
++	Q_UNUSED(enabled)
++#endif
++}
++
++
++
+ bool ScreenLockFeaturePlugin::isSignInScreenVisible()
+@@ -215,3 +259,4 @@ void ScreenLockFeaturePlugin::updateLocks(VeyonServerInterface& server)
+ 			workerManager.stopWorker(workerUid);
+-			VeyonCore::platform().inputDeviceFunctions().enableInputDevices();
++			// takes a while on slow computers
++			(void) QtConcurrent::run([]() { VeyonCore::platform().inputDeviceFunctions().enableInputDevices(); });
+ 		}
+@@ -245,2 +290,8 @@ void ScreenLockFeaturePlugin::updateLocks(VeyonServerInterface& server)
+ 			}
++
++			// Ctrl+Alt+Del opens this screen, so be prepared
++			if (m_lockTime.hasExpired(SignInScreenDelay) && canWatchDesktop())
++			{
++				startWorker(m_signInScreenFeature.uid());
++			}
+ 		}
+@@ -252,2 +303,4 @@ void ScreenLockFeaturePlugin::updateLocks(VeyonServerInterface& server)
+ 
++	watchDesktop(m_locks.isEmpty() == false);
++
+ 	m_updateTimer.disconnect(this);
+diff --git a/plugins/screenlock/ScreenLockFeaturePlugin.h b/plugins/screenlock/ScreenLockFeaturePlugin.h
+--- a/plugins/screenlock/ScreenLockFeaturePlugin.h
++++ b/plugins/screenlock/ScreenLockFeaturePlugin.h
+@@ -68,2 +68,8 @@ public:
+ 
++	bool isWorkerIgnored(Feature::Uid featureUid) const override
++	{
++		// the computer is unlocked already while the worker still turns on all devices
++		return hasFeature(featureUid);
++	}
++
+ private:
+@@ -83,4 +89,6 @@ private:
+ 	static constexpr int UnlockCheckInterval = 200;
+-	static constexpr int UnlockTimeout = 8000;
++	static constexpr int UnlockTimeout = 20000;
++	static constexpr int SignInScreenDelay = 3000;
+ 	static constexpr int WorkerRetryInterval = 5000;
++	static constexpr int DesktopSwitchDelay = 50;
+ 
+@@ -91,2 +99,3 @@ private:
+ 	void updateLocks(VeyonServerInterface& server);
++	void watchDesktop(bool enabled);
+ 
+@@ -98,2 +107,3 @@ private:
+ 	QTimer m_updateTimer;
++	QElapsedTimer m_lockTime;
+ };
