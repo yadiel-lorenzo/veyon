@@ -1,0 +1,194 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -9,2 +9,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Remote control** without a selected computer shows a list of the computers. The picture is there at once, like after a double click, because the open connection is used.
++- **Commands are not delayed anymore** while somebody signs in to a computer with Veyon Master or the app of the phone. Creating the key for the login has stopped everything else for up to 8 seconds on some computers. The keys are prepared in the background now, so signing in is faster as well.
+ - The buttons to **restrict** computers change at once when they are clicked. The check mark is in the corner, so the other buttons do not move anymore.
+diff --git a/core/src/MonitoringMode.cpp b/core/src/MonitoringMode.cpp
+--- a/core/src/MonitoringMode.cpp
++++ b/core/src/MonitoringMode.cpp
+@@ -632,3 +632,9 @@ void MonitoringMode::updateSessionInfo()
+ 		guard->m_sessionInfoLock.lockForWrite();
+-		if (currentSessionInfo != guard->m_sessionInfo)
++		// the uptime changes all the time, so it's only a reason to tell the teachers from time to time
++		auto comparableSessionInfo = currentSessionInfo;
++		if (std::abs(currentSessionInfo.uptime - guard->m_sessionInfo.uptime) < SessionUptimeUpdateInterval)
++		{
++			comparableSessionInfo.uptime = guard->m_sessionInfo.uptime;
++		}
++		if (comparableSessionInfo != guard->m_sessionInfo)
+ 		{
+diff --git a/core/src/MonitoringMode.h b/core/src/MonitoringMode.h
+--- a/core/src/MonitoringMode.h
++++ b/core/src/MonitoringMode.h
+@@ -158,2 +158,4 @@ private:
+ 	static constexpr int SessionInfoUpdateInterval = 1000;
++	// seconds
++	static constexpr int SessionUptimeUpdateInterval = 60;
+ 	static constexpr int UserInfoUpdateRetryInterval = 1000;
+diff --git a/server/src/ServerAuthenticationManager.cpp b/server/src/ServerAuthenticationManager.cpp
+--- a/server/src/ServerAuthenticationManager.cpp
++++ b/server/src/ServerAuthenticationManager.cpp
+@@ -3,2 +3,4 @@
+ 
++#include <algorithm>
++
+ #include "AuthenticationCredentials.h"
+@@ -15,2 +17,93 @@ ServerAuthenticationManager::ServerAuthenticationManager(QObject* parent) :
+ {
++	m_logonKeyThread.setMaxThreadCount(1);
++	m_logonKeyThread.setThreadPriority(QThread::LowPriority);
++
++	if (VeyonCore::config().authenticationMethod() == VeyonCore::AuthenticationMethod::LogonAuthentication)
++	{
++		prepareLogonKeys();
++	}
++}
++
++
++
++ServerAuthenticationManager::~ServerAuthenticationManager()
++{
++	m_logonKeyThread.clear();
++	m_logonKeyThread.waitForDone();
++}
++
++
++
++void ServerAuthenticationManager::prepareLogonKeys()
++{
++	if (m_creatingLogonKey || (m_waitingClients.isEmpty() && m_logonKeys.size() >= PreparedLogonKeyCount))
++	{
++		return;
++	}
++
++	m_creatingLogonKey = true;
++
++	m_logonKeyThread.start([this]() {
++		// objects of the crypto library are not passed to another thread
++		const auto key = CryptoCore::KeyGenerator().createRSA(CryptoCore::RsaKeySize).toDER();
++		QMetaObject::invokeMethod(this, [this, key]() {
++			m_creatingLogonKey = false;
++			addLogonKey(CryptoCore::PrivateKey::fromDER(key));
++		}, Qt::QueuedConnection);
++	});
++}
++
++
++
++void ServerAuthenticationManager::addLogonKey(const CryptoCore::PrivateKey& key)
++{
++	if (key.isNull())
++	{
++		vCritical() << "could not create a key for logins";
++		for (const auto& waitingClient : std::as_const(m_waitingClients))
++		{
++			if (waitingClient.ioDevice)
++			{
++				waitingClient.ioDevice->close();
++			}
++		}
++		m_waitingClients.clear();
++		return;
++	}
++
++	auto used = false;
++	while (used == false && m_waitingClients.isEmpty() == false)
++	{
++		const auto waitingClient = m_waitingClients.takeFirst();
++		if (waitingClient.client && waitingClient.ioDevice && waitingClient.ioDevice->isOpen())
++		{
++			used = true;
++			if (sendLogonKey(waitingClient.client, waitingClient.ioDevice, key))
++			{
++				waitingClient.client->setAuthState(VncServerClient::AuthState::Password);
++			}
++			else
++			{
++				waitingClient.ioDevice->close();
++			}
++		}
++	}
++
++	if (used == false)
++	{
++		m_logonKeys.append(key);
++	}
++
++	prepareLogonKeys();
++}
++
++
++
++bool ServerAuthenticationManager::sendLogonKey(VncServerClient* client, QIODevice* ioDevice, const CryptoCore::PrivateKey& key)
++{
++	client->setPrivateKey(key);
++
++	return VariantArrayMessage(ioDevice, VariantArrayMessage::MaxAuthenticationMessageSize)
++		.write(key.toPublicKey().toPEM())
++		.send();
+ }
+@@ -159,8 +252,20 @@ VncServerClient::AuthState ServerAuthenticationManager::performLogonAuthenticati
+ 	case VncServerClient::AuthState::Init:
+-		client->setPrivateKey(CryptoCore::KeyGenerator().createRSA(CryptoCore::RsaKeySize));
++		if (m_logonKeys.isEmpty())
++		{
++			// answered as soon as there is a key, nothing may be received until then
++			if (m_waitingClients.size() >= MaximumWaitingClients ||
++				std::any_of(m_waitingClients.cbegin(), m_waitingClients.cend(),
++							[client](const WaitingClient& waitingClient) { return waitingClient.client == client; }))
++			{
++				return VncServerClient::AuthState::Failed;
++			}
++			m_waitingClients.append({client, message.ioDevice()});
++			prepareLogonKeys();
++			return VncServerClient::AuthState::Init;
++		}
+ 
+-		if (VariantArrayMessage(message.ioDevice(), VariantArrayMessage::MaxAuthenticationMessageSize)
+-				.write(client->privateKey().toPublicKey().toPEM())
+-				.send())
++		// each key is only used once
++		if (sendLogonKey(client, message.ioDevice(), m_logonKeys.takeFirst()))
+ 		{
++			prepareLogonKeys();
+ 			return VncServerClient::AuthState::Password;
+diff --git a/server/src/ServerAuthenticationManager.h b/server/src/ServerAuthenticationManager.h
+--- a/server/src/ServerAuthenticationManager.h
++++ b/server/src/ServerAuthenticationManager.h
+@@ -5,4 +5,7 @@
+ 
++#include <QIODevice>
+ #include <QMutex>
++#include <QPointer>
+ #include <QStringList>
++#include <QThreadPool>
+ 
+@@ -24,2 +27,3 @@ public:
+ 	explicit ServerAuthenticationManager(QObject* parent);
++	~ServerAuthenticationManager() override;
+ 
+@@ -38,2 +42,22 @@ private:
+ 	VncServerClient::AuthState performTokenAuthentication(VncServerClient* client, VariantArrayMessage& message);
++
++	// Each login needs a new key. Creating one takes several seconds on some computers, so keys are prepared
++	// in another thread - otherwise all commands of the teacher would have to wait.
++	static constexpr int PreparedLogonKeyCount = 2;
++	static constexpr int MaximumWaitingClients = 32;
++
++	struct WaitingClient
++	{
++		QPointer<VncServerClient> client;
++		QPointer<QIODevice> ioDevice;
++	};
++
++	void prepareLogonKeys();
++	void addLogonKey(const CryptoCore::PrivateKey& key);
++	static bool sendLogonKey(VncServerClient* client, QIODevice* ioDevice, const CryptoCore::PrivateKey& key);
++
++	QList<CryptoCore::PrivateKey> m_logonKeys;
++	QList<WaitingClient> m_waitingClients;
++	bool m_creatingLogonKey{false};
++	QThreadPool m_logonKeyThread;
+ };
