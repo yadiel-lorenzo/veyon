@@ -1,0 +1,158 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1 +1,2 @@
+-- The three dots open a menu now: Settings and Exit. Exit disconnects from the PCs, so students do not see a teacher anymore.
++- There is an Exit button after Update. It disconnects from the PCs and closes the app.
++- The notification has Exit instead of Disconnect. It does the same.
+--- a/res/drawable/ic_exit.xml
++++ b/res/drawable/ic_exit.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF" android:pathData="M5,3h8v2H5v14h8v2H5a2,2 0 0,1 -2,-2V5a2,2 0 0,1 2,-2zM16,7l5,5l-5,5l-1.4,-1.4l2.6,-2.6H9v-2h8.2l-2.6,-2.6z"/>
++</vector>
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -80,7 +80,7 @@
+     private String pickedKey;
+     private boolean sharing, shareFullScreen, notificationsAsked, controlling;
+     private static final long UPDATE_INTERVAL = 6 * 60 * 60 * 1000;
+-    private static final int UPDATE_ACTION = 10, CHAT_ACTION = 11, CHAT_COLOR = 0xff0284c7;
++    private static final int UPDATE_ACTION = 10, CHAT_ACTION = 11, EXIT_ACTION = 13, CHAT_COLOR = 0xff0284c7;
+     private ImageView chatImage;
+     private TextView chatName;
+     /** The open chat: with one student, or with the whole class if there is no student. */
+@@ -127,7 +127,7 @@
+             public void run() {
+                 handler.removeCallbacks(leave);
+                 if (!visible) {
+-                    room.stop();
++                    leaveNow();
+                 }
+             }
+         };
+@@ -757,10 +757,10 @@
+     /** All buttons in one row on tablets and in two rows on phones. */
+     private void layoutActions() {
+         actions.removeAllViews();
+-        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat, R.drawable.ic_programs};
+-        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat", "Close all"};
+-        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR, 0xffbe123c};
+-        final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 13 : 7;
++        int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat, R.drawable.ic_programs, R.drawable.ic_exit};
++        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat", "Close all", "Exit"};
++        int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR, 0xffbe123c, 0xff64748b};
++        final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 14 : 7;
+         final float labelSize = actionLabelSize(names, perRow);
+         final LinearLayout[] items = new LinearLayout[names.length];
+         for (int i = 0; i < names.length; i++) {
+@@ -862,6 +862,9 @@
+         if (order.isEmpty()) {
+             Collections.addAll(order, 0, 1, 6, 2, 4, 12, 3, 11, 7, 8, 5, 9, 10);
+         }
++        if (!order.contains(EXIT_ACTION) && order.contains(UPDATE_ACTION)) {
++            order.add(order.indexOf(UPDATE_ACTION) + 1, EXIT_ACTION);
++        }
+         for (int i = 0; i < count; i++) {
+             if (!order.contains(i)) {
+                 order.add(i);
+@@ -917,39 +920,40 @@
+ 
+     /** Closes all connections, like closing Veyon Master. The PCs lift the restrictions if no other teacher is there. */
+     private void exit() {
+-        final List<Room.Computer> connected = new ArrayList<Room.Computer>();
+         boolean restricted = false;
+         for (Room.Computer computer : room.computers()) {
+             if (computer.isConnected()) {
+-                connected.add(computer);
+                 for (UUID feature : new UUID[]{Features.LOCK, Features.DEMO, Features.INTERNET_BLOCKED, Features.WEB_APPROVED, Features.WEB_RESTRICTED, Features.CAMERA_BLOCKED, Features.PRINTING_BLOCKED, Features.SOUND_MUTED, Features.EXAM}) {
+                     restricted |= computer.active.contains(feature);
+                 }
+             }
+         }
+-        final Runnable leave = new Runnable() {
+-            @Override
+-            public void run() {
+-                if (ShareService.isRunning()) {
+-                    stopService(new Intent(MainActivity.this, ShareService.class));
+-                }
+-                Room.send(connected, Features.TEACHER, Features.TEACHER_LEAVES, Features.NO_ARGUMENTS);
+-                // the message has to be sent before the connections are closed
+-                handler.postDelayed(new Runnable() {
+-                    @Override
+-                    public void run() {
+-                        room.stop();
+-                        stopService(new Intent(MainActivity.this, StayService.class));
+-                        finishAndRemoveTask();
+-                    }
+-                }, 400);
+-            }
+-        };
+         if (restricted) {
+-            confirm("Exit Veyon Teacher?", "If Veyon Master is not open either, the PCs are unlocked, all limits end and an exam is closed.", "Exit", leave);
++            confirm("Exit Veyon Teacher?", "If Veyon Master is not open either, the PCs are unlocked, all limits end and an exam is closed.", "Exit", new Runnable() {
++                @Override
++                public void run() {
++                    leaveNow();
++                }
++            });
+         } else {
+-            leave.run();
++            leaveNow();
++        }
++    }
++
++    private void leaveNow() {
++        if (ShareService.isRunning()) {
++            stopService(new Intent(this, ShareService.class));
+         }
++        Room.send(room.computers(), Features.TEACHER, Features.TEACHER_LEAVES, Features.NO_ARGUMENTS);
++        // the message has to be sent before the connections are closed
++        handler.postDelayed(new Runnable() {
++            @Override
++            public void run() {
++                room.stop();
++                stopService(new Intent(MainActivity.this, StayService.class));
++                finishAndRemoveTask();
++            }
++        }, 400);
+     }
+ 
+     /** A student has clicked on "Ask for help" next to the clock of the PC. */
+@@ -1823,6 +1827,10 @@
+     }
+ 
+     private void perform(int action, final List<Room.Computer> list) {
++        if (action == EXIT_ACTION) {
++            exit();
++            return;
++        }
+         if (action == HELP_ACTION) {
+             help();
+             return;
+--- a/src/io/github/yadiellorenzo/veyonteacher/StayService.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/StayService.java
+@@ -16,7 +16,7 @@
+     private static final String STOP = "stop", CONNECTED = "connected", HELP = "help", CHAT = "chat";
+     private static final int IMMUTABLE = 0x04000000;
+ 
+-    /** Closes the connections. */
++    /** Closes the connections and the app. */
+     static Runnable onStop;
+ 
+     @Override
+@@ -37,8 +37,8 @@
+             int count = intent.getIntExtra(COUNT, 0);
+             PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, StayService.class).setAction(STOP), IMMUTABLE);
+             startForeground(2, builder(this, CONNECTED, "Connection", 2).setSmallIcon(R.drawable.ic_demo)
+-                    .setContentTitle("Connected to " + count + (count == 1 ? " PC" : " PCs")).setContentText("Tap Disconnect when the class is over.")
+-                    .addAction(R.drawable.ic_close, "Disconnect", stop).setOngoing(true).build());
++                    .setContentTitle("Connected to " + count + (count == 1 ? " PC" : " PCs")).setContentText("Tap Exit when the class is over.")
++                    .addAction(R.drawable.ic_close, "Exit", stop).setOngoing(true).build());
+         } catch (Exception e) {
+             stopSelf();
+         }
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-20
++21
