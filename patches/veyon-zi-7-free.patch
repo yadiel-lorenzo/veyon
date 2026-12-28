@@ -1,0 +1,674 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,3 +11,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Student toolbar**: a narrow bar at the top of the screens of the students shows the name of the computer and the student, the teacher and the room, and what is blocked at the moment. Students can open the approved websites, turn in files, ask for help (the bar turns red) and chat. Turn it on or off with **Class > Student toolbar**.
+-- The **slideshow** shows several computers at the same time. Choose how many, and after how many seconds the next ones are shown. It is in **Manage > Slideshow**.
++- The **slideshow** shows several computers at the same time. Choose how many, and after how many seconds the next ones are shown. It is at the bottom of the window.
+ - **Lock and demo together**: the one which has been started last is in front, and the other one comes back afterwards. Computers which have been locked before a demo are locked again when it ends.
+@@ -17,2 +17,7 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The **taskbar** always comes back after an exam: Windows Explorer is started again after every exam. The student toolbar does not wait for it anymore, and it disappears at once if it has only been shown because of the exam.
++- **Free computer** in the right-click menu unlocks a computer, stops the demo, closes the chat and allows everything at once.
++- **Fewer tabs**: *Manage* is gone since its buttons are on Home. The others are called **Share, Restrict, Class and Computers** now.
++- Veyon Master tells you if a computer is **disconnected during an exam**.
++- **Restart Veyon** in the right-click menu of a computer (and in Computers) starts Veyon again on it if something is stuck. Windows and the programs stay open. A message says when the computer is connected again.
++- The pictures for **chat and exam** disappear from a computer as soon as the chat is closed or the exam has ended.
+ - The page of an **exam does not jump** anymore when the student clicks.
+@@ -40,3 +45,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - Computers which are turned on or **connected again** get everything you have applied: locked screen, demo, Internet, websites, camera, printing, sound, exam and open register.
+-- **Full screen** for the screens of all computers: press F11, the button next to the size of the pictures or **Manage > Full screen**. Esc ends it.
++- **Full screen** for the screens of all computers: press F11, the button next to the size of the pictures or **Full screen** on Home. Esc ends it.
+ - **Share with Veyon** in the context menu of the desktop opens the window to send files and folders. It is also there for folders. Both are available while Veyon Master is open.
+diff --git a/core/src/ExamRules.h b/core/src/ExamRules.h
+--- a/core/src/ExamRules.h
++++ b/core/src/ExamRules.h
+@@ -63,2 +63,3 @@ public:
+ 		static constexpr auto OpenFolder = 4;
++		static const Feature::Uid restartVeyon("e2b6d04c-79f1-4c35-8a0e-d51c3f9b7a28");
+ 
+@@ -69,3 +70,3 @@ public:
+ 			   (demos().contains(uid) && command == StartDemo) ||
+-			   programs.contains(uid) || power.contains(uid) ||
++			   programs.contains(uid) || power.contains(uid) || uid == restartVeyon ||
+ 			   (uid == studentRegister && command == 0) ||
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -495,3 +495,3 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 
+-	// a browser in full screen mode moves its window when another one becomes active
++	// see updatePosition()
+ 	if (msg->message == WM_MOUSEACTIVATE && m_exam)
+@@ -627,2 +627,11 @@ void StudentToolbar::updatePosition()
+ 
++	// a browser in full screen mode moves its window when another one becomes active, menus need an active window
++	const auto window = HWND(winId());
++	const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
++	const auto newStyle = m_exam ? style | WS_EX_NOACTIVATE : style & ~LONG_PTR(WS_EX_NOACTIVATE);
++	if (newStyle != style)
++	{
++		SetWindowLongPtrW(window, GWL_EXSTYLE, newStyle);
++	}
++
+ 	// all numbers are physical pixels here
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -114,2 +114,4 @@ const QHash<QString, FeaturePicture>& featurePictures()
+ 		{QStringLiteral("CheckWindowsUpdates"), {Picture::Refresh, Badge::Check}},
++		{QStringLiteral("FreeComputer"), {Picture::Monitor, Badge::Check}},
++		{QStringLiteral("RestartVeyon"), {Picture::Refresh}},
+ 		{QStringLiteral("UserLogin"), {Picture::Person, Badge::Check}},
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -373,3 +373,10 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
+-	const auto shownCommands = addButtonPanel(computerControlInterfaces);
++	auto shownCommands = addButtonPanel(computerControlInterfaces);
++
++	// if something is stuck
++	for (const auto& command : {QStringLiteral("FreeComputer"), QStringLiteral("RestartVeyon")})
++	{
++		addFeatureToMenu(m_featureMenu, Ribbon::findFeature(*master(), command), computerControlInterfaces);
++		shownCommands.append(command);
++	}
+ 
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -156,4 +156,7 @@ Ribbon::Ribbon(VeyonMaster& master, QWidget* parent) :
+ 	{
+-		m_tabs->addTab(page.title);
+-		m_stack->addWidget(createPage(page.groups, false));
++		if (page.hidden == false)
++		{
++			m_tabs->addTab(page.title);
++			m_stack->addWidget(createPage(page.groups, false));
++		}
+ 	}
+@@ -190,3 +193,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 	QList<Page> pages{
+-		{tr("Manage"),
++		{tr("Main"),
+ 		 {{tr("Attention"), {q("MonitoringMode"), q("ScreenLock")}},
+@@ -195,4 +198,4 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		  {tr("Programs"), {q("AppsAndWebsites"), q("ClosePrograms")}},
+-		  {tr("View"), {fullScreenCommand(), slideshowCommand(), refreshCommand()}}}},
+-		{tr("Send/Receive"),
++		  {tr("View"), {fullScreenCommand(), slideshowCommand(), refreshCommand()}}}, true},
++		{tr("Share"),
+ 		 {{tr("Messages"), {q("ClassChat"), q("CloseChat"), q("TextMessage"), studentChatCommand()}},
+@@ -209,6 +212,7 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		  {tr("Toolbar"), {studentToolbarCommand(), q("TeacherAndRoom")}}}},
+-		{tr("Administer"),
++		{tr("Computers"),
+ 		 {{tr("Power"), {q("PowerOn"), q("Reboot"), q("PowerDown")}},
+ 		  {tr("Users"), {q("UserLogin"), q("UserLogoff")}},
+-		  {tr("Updates"), {q("UpdateComputers"), q("CheckWindowsUpdates")}}}},
++		  {tr("Updates"), {q("UpdateComputers"), q("CheckWindowsUpdates")}},
++		  {tr("Problems"), {q("FreeComputer"), q("RestartVeyon")}}}},
+ 	};
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -51,2 +51,4 @@ public:
+ 		QList<Group> groups;
++		// the functions are on Home already, they only do not have a tab
++		bool hidden{false};
+ 	};
+diff --git a/master/src/UpdateChecker.cpp b/master/src/UpdateChecker.cpp
+--- a/master/src/UpdateChecker.cpp
++++ b/master/src/UpdateChecker.cpp
+@@ -144,3 +144,3 @@ void UpdateChecker::offer(const SoftwareUpdate::Info& info)
+ 	}
+-	box->setInformativeText(text + tr("Veyon Master closes during the update. Afterwards, update the student computers with Administer > Update Veyon."));
++	box->setInformativeText(text + tr("Veyon Master closes during the update. Afterwards, update the student computers with Computers > Update Veyon."));
+ 
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -321,3 +321,3 @@ bool VeyonMaster::checkExams(const QString& featureName)
+ 		QStringLiteral("ExamMode"), QStringLiteral("StartExam"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"), QStringLiteral("PowerDownNow"),
+-		QStringLiteral("PowerDownConfirmed"), QStringLiteral("PowerDownDelayed"), QStringLiteral("InstallUpdatesAndPowerDown"), QStringLiteral("UserLogoff")};
++		QStringLiteral("PowerDownConfirmed"), QStringLiteral("PowerDownDelayed"), QStringLiteral("InstallUpdatesAndPowerDown"), QStringLiteral("UserLogoff"), QStringLiteral("RestartVeyon")};
+ 
+diff --git a/master/src/main.cpp b/master/src/main.cpp
+--- a/master/src/main.cpp
++++ b/master/src/main.cpp
+@@ -14,2 +14,3 @@
+ 
++#include "ConnectionWatcher.h"
+ #include "DocumentationFigureCreator.h"
+@@ -91,2 +92,4 @@ int main(int argc, char** argv)
+ 
++	new ConnectionWatcher(masterCore, masterCore.mainWindow());
++
+ 	auto updateChecker = new UpdateChecker(masterCore.mainWindow());
+diff --git a/plugins/classchat/ChatStudentWindow.cpp b/plugins/classchat/ChatStudentWindow.cpp
+--- a/plugins/classchat/ChatStudentWindow.cpp
++++ b/plugins/classchat/ChatStudentWindow.cpp
+@@ -149,2 +149,43 @@ void ChatStudentWindow::closeEvent(QCloseEvent* event)
+ 
++void ChatStudentWindow::showEvent(QShowEvent* event)
++{
++	QWidget::showEvent(event);
++	reportState();
++}
++
++
++
++void ChatStudentWindow::hideEvent(QHideEvent* event)
++{
++	QWidget::hideEvent(event);
++	reportState();
++}
++
++
++
++void ChatStudentWindow::changeEvent(QEvent* event)
++{
++	QWidget::changeEvent(event);
++	if (event->type() == QEvent::WindowStateChange)
++	{
++		reportState();
++	}
++}
++
++
++
++// Veyon Master shows whether the student sees the chat
++void ChatStudentWindow::reportState()
++{
++	const auto open = isVisible() && isMinimized() == false;
++	if (open != m_reportedOpen)
++	{
++		m_reportedOpen = open;
++		m_worker.sendFeatureMessageReply(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), Command::WindowChanged}
++											 .addArgument(Argument::WindowOpen, open));
++	}
++}
++
++
++
+ void ChatStudentWindow::send()
+diff --git a/plugins/classchat/ChatStudentWindow.h b/plugins/classchat/ChatStudentWindow.h
+--- a/plugins/classchat/ChatStudentWindow.h
++++ b/plugins/classchat/ChatStudentWindow.h
+@@ -25,4 +25,9 @@ protected:
+ 	void closeEvent(QCloseEvent* event) override;
++	void showEvent(QShowEvent* event) override;
++	void hideEvent(QHideEvent* event) override;
++	void changeEvent(QEvent* event) override;
+ 
+ private:
++	void reportState();
++	bool m_reportedOpen{false};
+ 	void send();
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.cpp b/plugins/classchat/ClassChatFeaturePlugin.cpp
+--- a/plugins/classchat/ClassChatFeaturePlugin.cpp
++++ b/plugins/classchat/ClassChatFeaturePlugin.cpp
+@@ -326,2 +326,8 @@ bool ClassChatFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface
+ 
++	if (message.featureUid() == m_chatFeature.uid() && message.command<Command>() == Command::WindowChanged)
++	{
++		m_windowOpen = message.argument(Argument::WindowOpen).toBool();
++		return true;
++	}
++
+ 	if (message.featureUid() != m_chatFeature.uid() ||
+@@ -371,2 +377,9 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker,
+ 
++bool ClassChatFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const
++{
++	return featureUid == m_chatFeature.uid() && m_windowOpen && server.featureWorkerManager().isWorkerRunning(featureUid);
++}
++
++
++
+ bool ClassChatFeaturePlugin::sendToMasters(VeyonServerInterface& server, const FeatureMessage& message)
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.h b/plugins/classchat/ClassChatFeaturePlugin.h
+--- a/plugins/classchat/ClassChatFeaturePlugin.h
++++ b/plugins/classchat/ClassChatFeaturePlugin.h
+@@ -23,3 +23,4 @@ public:
+ 		GroupChat,
+-		StudentsCanWrite
++		StudentsCanWrite,
++		WindowOpen
+ 	};
+@@ -45,3 +46,5 @@ public:
+ 		// the teacher has deleted all messages, the chat stays open
+-		ClearHistory
++		ClearHistory,
++		// worker to server: the student sees the chat, or has closed it
++		WindowChanged
+ 	};
+@@ -141,2 +144,10 @@ public:
+ 
++	// the program with the chat keeps the messages while its window is closed
++	bool isFeatureActive(VeyonServerInterface& server, Feature::Uid featureUid) const override;
++
++	bool isWorkerIgnored(Feature::Uid featureUid) const override
++	{
++		return featureUid == m_chatFeature.uid();
++	}
++
+ private:
+@@ -169,2 +180,3 @@ private:
+ 	// The teacher who has written last. The window is closed when this one leaves, even if others are connected.
++	bool m_windowOpen{false};
+ 	QPointer<QIODevice> m_chatTeacher;
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.cpp
+@@ -11,2 +11,3 @@
+ #include "ClientUpdateFeaturePlugin.h"
++#include "Toast.h"
+ #include "VeyonMasterInterface.h"
+@@ -30,3 +31,10 @@ ClientUpdateFeaturePlugin::ClientUpdateFeaturePlugin(QObject* parent) :
+ 						   QStringLiteral(":/powercontrol/system-reboot.png")),
+-	m_features({m_updateFeature, m_windowsUpdateFeature})
++	// see ExamRules
++	m_restartFeature(QStringLiteral("RestartVeyon"),
++					 Feature::Flag::Action | Feature::Flag::Master | Feature::Flag::Service,
++					 Feature::Uid("e2b6d04c-79f1-4c35-8a0e-d51c3f9b7a28"), Feature::Uid(),
++					 tr("Restart Veyon"), {},
++					 tr("Start Veyon again on the computers if something does not work. Windows and the programs of the students stay open."),
++					 QStringLiteral(":/powercontrol/system-reboot.png")),
++	m_features({m_updateFeature, m_windowsUpdateFeature, m_restartFeature})
+ {
+@@ -52,2 +60,8 @@ bool ClientUpdateFeaturePlugin::controlFeature(Feature::Uid featureUid, Operatio
+ 
++	if (featureUid == m_restartFeature.uid() && operation == Operation::Start)
++	{
++		sendFeatureMessage(FeatureMessage{featureUid, Command::RestartService}, computerControlInterfaces);
++		return true;
++	}
++
+ 	if (featureUid != m_updateFeature.uid() || operation != Operation::Start)
+@@ -83,2 +97,27 @@ bool ClientUpdateFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
++	if (feature.uid() == m_restartFeature.uid())
++	{
++		auto computers = computerControlInterfaces;
++		computers.removeLocalHostInterfaces();
++		computers.removeIf([](const ComputerControlInterface::Pointer& computer) {
++			return computer->state() != ComputerControlInterface::State::Connected;
++		});
++		if (computers.isEmpty())
++		{
++			QMessageBox::information(master.mainWindow(), tr("Restart Veyon"), tr("No computer is connected."));
++			return true;
++		}
++
++		const auto question = computers.size() == 1 ? tr("Restart Veyon on %1?").arg(computers.constFirst()->computer().displayName()) :
++													  tr("Restart Veyon on %1 computers?").arg(computers.size());
++		if (QMessageBox::question(master.mainWindow(), tr("Restart Veyon"),
++								  question + QStringLiteral("\n\n") +
++									  tr("It takes a few seconds. Windows and the programs of the students stay open.")) == QMessageBox::Yes)
++		{
++			controlFeature(feature.uid(), Operation::Start, {}, computers);
++			watchRestart(computers, master.mainWindow());
++		}
++		return true;
++	}
++
+ 	if (feature.uid() != m_updateFeature.uid())
+@@ -104,2 +143,69 @@ bool ClientUpdateFeaturePlugin::startFeature(VeyonMasterInterface& master, const
+ 
++void ClientUpdateFeaturePlugin::watchRestart(const ComputerControlInterfaceList& computers, QWidget* window)
++{
++	m_restarted.clear();
++	m_restarting.clear();
++	for (const auto& computer : computers)
++	{
++		m_restarting.append({computer});
++	}
++	m_restartTime.start();
++
++	m_restartTimer.disconnect();
++	connect(&m_restartTimer, &QTimer::timeout, this, [this, window]() {
++		for (auto it = m_restarting.begin(); it != m_restarting.end();)
++		{
++			const auto connected = it->computer->state() == ComputerControlInterface::State::Connected;
++			it->wasOff |= connected == false;
++			if (connected && it->wasOff)
++			{
++				m_restarted.append(it->computer->computer().displayName());
++				it = m_restarting.erase(it);
++			}
++			else
++			{
++				++it;
++			}
++		}
++
++		if (m_restarting.isEmpty() == false && m_restartTime.elapsed() < MaximumRestartTime)
++		{
++			return;
++		}
++		m_restartTimer.stop();
++
++		QStringList missing;
++		QStringList notRestarted;
++		for (const auto& entry : std::as_const(m_restarting))
++		{
++			(entry.wasOff ? missing : notRestarted).append(entry.computer->computer().displayName());
++		}
++		m_restarting.clear();
++
++		QStringList lines;
++		if (m_restarted.isEmpty() == false)
++		{
++			lines.append(tr("Connected again: %1").arg(m_restarted.join(QStringLiteral(", "))));
++		}
++		if (missing.isEmpty() == false)
++		{
++			lines.append(tr("Not connected yet: %1. Restart these computers if they do not come back.").arg(missing.join(QStringLiteral(", "))));
++		}
++		if (notRestarted.isEmpty() == false)
++		{
++			lines.append(tr("Not restarted: %1. These computers may need an update of Veyon.").arg(notRestarted.join(QStringLiteral(", "))));
++		}
++
++		auto toast = new Toast(window);
++		toast->setTitle(tr("Restart Veyon"));
++		toast->setText(lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")));
++		toast->applyPreset(missing.isEmpty() && notRestarted.isEmpty() ? Toast::Preset::Success : Toast::Preset::Warning);
++		toast->setDuration(RestartMessageTime);
++		toast->show();
++	});
++	m_restartTimer.start(RestartCheckInterval);
++}
++
++
++
+ void ClientUpdateFeaturePlugin::prepareInstaller(const SoftwareUpdate::Info& info)
+@@ -182,2 +288,11 @@ bool ClientUpdateFeaturePlugin::handleFeatureMessage(VeyonServerInterface& serve
+ 
++	if (message.featureUid() == m_restartFeature.uid())
++	{
++		if (message.command<Command>() == Command::RestartService)
++		{
++			restartService();
++		}
++		return true;
++	}
++
+ 	if (message.featureUid() != m_updateFeature.uid())
+@@ -343,2 +458,19 @@ void ClientUpdateFeaturePlugin::install(const QString& fileName)
+ 
++// The service ends this process, so another one has to start it again.
++void ClientUpdateFeaturePlugin::restartService()
++{
++#ifdef Q_OS_WIN
++	// the version of the command line tool which does not open a window
++	const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/veyon-wcli.exe");
++	if (QProcess::startDetached(program, {QStringLiteral("service"), QStringLiteral("restart")}) == false)
++#else
++	if (QProcess::startDetached(QStringLiteral("veyon-cli"), {QStringLiteral("service"), QStringLiteral("restart")}) == false)
++#endif
++	{
++		vWarning() << "could not restart the service";
++	}
++}
++
++
++
+ void ClientUpdateFeaturePlugin::setState(State state, const QString& details)
+diff --git a/plugins/clientupdate/ClientUpdateFeaturePlugin.h b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+--- a/plugins/clientupdate/ClientUpdateFeaturePlugin.h
++++ b/plugins/clientupdate/ClientUpdateFeaturePlugin.h
+@@ -4,2 +4,3 @@
+ 
++#include <QElapsedTimer>
+ #include <QFile>
+@@ -40,3 +41,4 @@ public:
+ 		// only looks for updates of Windows
+-		Check
++		Check,
++		RestartService
+ 	};
+@@ -129,2 +131,5 @@ private:
+ 	void install(const QString& fileName);
++	static void restartService();
++	// tells the teacher when the computers are connected again
++	void watchRestart(const ComputerControlInterfaceList& computers, QWidget* window);
+ 	void setState(State state, const QString& details = {});
+@@ -134,2 +139,3 @@ private:
+ 	const Feature m_windowsUpdateFeature;
++	const Feature m_restartFeature;
+ 	const FeatureList m_features;
+@@ -146,2 +152,15 @@ private:
+ 
++	struct RestartingComputer
++	{
++		ComputerControlInterface::Pointer computer;
++		bool wasOff{false};
++	};
++	QList<RestartingComputer> m_restarting;
++	QStringList m_restarted;
++	QElapsedTimer m_restartTime;
++	QTimer m_restartTimer;
++	static constexpr int RestartCheckInterval = 250;
++	static constexpr int MaximumRestartTime = 60 * 1000;
++	static constexpr int RestartMessageTime = 12 * 1000;
++
+ 	// server
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -150,3 +150,3 @@ bool ExamFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
+ 				QMessageBox::information(master.mainWindow(), tr("Exam"),
+-										 tr("Nobody has signed in on these computers yet:\n%1\n\nThe exam opens there as soon as the student signs in. You can also sign in on all of them with Administer > Log in.")
++										 tr("Nobody has signed in on these computers yet:\n%1\n\nThe exam opens there as soon as the student signs in. You can also sign in on all of them with Computers > Log in.")
+ 											 .arg(withoutStudent.join(QStringLiteral(", "))));
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -26,3 +26,9 @@ TeacherWatchPlugin::TeacherWatchPlugin(QObject* parent) :
+ 			  tr("Lift restrictions without a teacher"), {}, {}),
+-	m_features({m_feature})
++	m_freeFeature(QStringLiteral("FreeComputer"),
++				  Feature::Flag::Action | Feature::Flag::Master,
++				  Feature::Uid("91c7e5a0-3d6b-4f28-b14c-6e0a9f2d8b53"), Feature::Uid(),
++				  tr("Free computer"), {},
++				  tr("Unlock, stop the demo, close the chat and allow Internet, websites, camera, printing and sound. An exam goes on."),
++				  QStringLiteral(":/core/icon32.png")),
++	m_features({m_feature, m_freeFeature})
+ {
+@@ -66,2 +72,43 @@ QList<TeacherWatchPlugin::Restriction> TeacherWatchPlugin::restrictions()
+ 
++// everything at once, also what does not seem to be active
++bool TeacherWatchPlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
++									  const ComputerControlInterfaceList& computerControlInterfaces)
++{
++	Q_UNUSED(master)
++
++	if (feature != m_freeFeature)
++	{
++		return false;
++	}
++
++	static const Feature::Uid websiteLists("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84");
++	static const Feature::Uid chat("868744e0-be3f-45de-a74c-c08f09e1280d");
++	// the messages are kept
++	static constexpr auto CloseChatWindow = 10;
++
++	for (const auto& computer : computerControlInterfaces)
++	{
++		FeatureUidList sent;
++		for (const auto& restriction : restrictions())
++		{
++			if (sent.contains(restriction.feature) ||
++				// the page of the exam would be opened again
++				(restriction.feature == websiteLists && computer->activeFeatures().contains(ExamRules::examUid())))
++			{
++				continue;
++			}
++			sent.append(restriction.feature);
++
++			FeatureMessage message{restriction.feature, FeatureMessage::Command(restriction.feature == chat ? CloseChatWindow : restriction.command)};
++			// used by the web control plugin only
++			message.addArgument(Argument::Mode, 0);
++			computer->sendFeatureMessage(message);
++		}
++	}
++
++	return true;
++}
++
++
++
+ void TeacherWatchPlugin::initMaster()
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.h b/plugins/teacherwatch/TeacherWatchPlugin.h
+--- a/plugins/teacherwatch/TeacherWatchPlugin.h
++++ b/plugins/teacherwatch/TeacherWatchPlugin.h
+@@ -81,2 +81,5 @@ public:
+ 
++	bool startFeature(VeyonMasterInterface& master, const Feature& feature,
++					  const ComputerControlInterfaceList& computerControlInterfaces) override;
++
+ 	bool handleFeatureMessage(VeyonServerInterface& server, const MessageContext& messageContext,
+@@ -131,2 +134,3 @@ private:
+ 	const Feature m_feature;
++	const Feature m_freeFeature;
+ 	const FeatureList m_features;
+diff --git a/master/src/ConnectionWatcher.cpp b/master/src/ConnectionWatcher.cpp
+new file mode 100644
+--- /dev/null
++++ b/master/src/ConnectionWatcher.cpp
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "ConnectionWatcher.h"
++#include "ExamRules.h"
++#include "StudentName.h"
++#include "Toast.h"
++#include "VeyonMaster.h"
++
++
++ConnectionWatcher::ConnectionWatcher(const VeyonMaster& master, QWidget* window) :
++	QObject(window),
++	m_master(master),
++	m_window(window)
++{
++	connect(&m_timer, &QTimer::timeout, this, &ConnectionWatcher::check);
++	m_timer.start(CheckInterval);
++}
++
++
++
++void ConnectionWatcher::check()
++{
++	QStringList lost;
++	QStringList back;
++
++	const auto computers = m_master.allComputerControlInterfaces();
++	for (const auto& controlInterface : computers)
++	{
++		auto& computer = m_computers[controlInterface->computer().hostName()];
++		const auto student = StudentName::get(controlInterface);
++		const auto name = student.isEmpty() ? controlInterface->computer().displayName() :
++											  QStringLiteral("%1 (%2)").arg(controlInterface->computer().displayName(), student);
++
++		if (controlInterface->state() == ComputerControlInterface::State::Connected)
++		{
++			if (computer.warned)
++			{
++				back.append(name);
++			}
++			computer.warned = false;
++			computer.lost.invalidate();
++			computer.exam = controlInterface->activeFeatures().contains(ExamRules::examUid());
++		}
++		else if (computer.exam)
++		{
++			if (computer.lost.isValid() == false)
++			{
++				computer.lost.start();
++			}
++			else if (computer.warned == false && computer.lost.elapsed() > MaximumLostTime)
++			{
++				computer.warned = true;
++				lost.append(name);
++			}
++		}
++	}
++
++	if (lost.isEmpty() == false)
++	{
++		showMessage(tr("Disconnected during the exam"), lost, true);
++	}
++	if (back.isEmpty() == false)
++	{
++		showMessage(tr("Connected again"), back, false);
++	}
++}
++
++
++
++void ConnectionWatcher::showMessage(const QString& title, const QStringList& computers, bool warning)
++{
++	static constexpr auto MaximumNames = 6;
++
++	auto text = computers.mid(0, MaximumNames).join(QStringLiteral(", "));
++	if (computers.size() > MaximumNames)
++	{
++		text += tr(" and %1 more").arg(computers.size() - MaximumNames);
++	}
++
++	auto toast = new Toast(m_window);
++	toast->setTitle(title);
++	toast->setText(text.toHtmlEscaped());
++	toast->applyPreset(warning ? Toast::Preset::Warning : Toast::Preset::Success);
++	toast->setDuration(warning ? WarningTime : InformationTime);
++	toast->show();
++}
+diff --git a/master/src/ConnectionWatcher.h b/master/src/ConnectionWatcher.h
+new file mode 100644
+--- /dev/null
++++ b/master/src/ConnectionWatcher.h
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QElapsedTimer>
++#include <QHash>
++#include <QObject>
++#include <QTimer>
++
++class QWidget;
++class VeyonMaster;
++
++// Tells the teacher if a computer is not connected anymore while its student is doing an exam, e.g. because the
++// network cable has been unplugged.
++class ConnectionWatcher : public QObject
++{
++	Q_OBJECT
++public:
++	ConnectionWatcher(const VeyonMaster& master, QWidget* window);
++
++private:
++	struct Computer
++	{
++		bool exam{false};
++		bool warned{false};
++		QElapsedTimer lost{};
++	};
++
++	void check();
++	void showMessage(const QString& title, const QStringList& computers, bool warning);
++
++	static constexpr int CheckInterval = 1000;
++	// short problems of the network are not worth a message
++	static constexpr int MaximumLostTime = 15 * 1000;
++	static constexpr int WarningTime = 20 * 1000;
++	static constexpr int InformationTime = 8 * 1000;
++
++	const VeyonMaster& m_master;
++	QWidget* m_window;
++	QTimer m_timer;
++	QHash<QString, Computer> m_computers;
++};
