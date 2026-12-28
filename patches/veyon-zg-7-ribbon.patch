@@ -1,0 +1,428 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,2 +11,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Student toolbar**: a narrow bar at the top of the screens of the students shows the name of the computer and the student, the teacher and the room, and what is blocked at the moment. Students can open the approved websites, turn in files, ask for help (the bar turns red) and chat. Turn it on or off with **Class > Student toolbar**.
++- The functions of Veyon Master are in a **better order** and every group has a **name**. To use the original order on Home, right-click one of its buttons.
+ - The toolbar also shows the **battery, the network and the clock**. During an **exam** it stays at the top with these and "Ask for help" only.
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -374,9 +374,6 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 		auto menu = new QMenu(page.title, moreMenu);
+-		for (const auto& command : page.commands)
++		for (const auto& group : page.groups)
+ 		{
+-			if (command.isEmpty())
+-			{
+-				menu->addSeparator();
+-			}
+-			else
++			menu->addSeparator();
++			for (const auto& command : group.commands)
+ 			{
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -27,2 +27,3 @@
+ #include "Ribbon.h"
++#include "RibbonPage.h"
+ #include "ThemeIcons.h"
+@@ -121,3 +122,3 @@ Ribbon::Ribbon(VeyonMaster& master, QWidget* parent) :
+ 	m_tabs->addTab(tr("Home"));
+-	m_stack->addWidget(createPage(homeCommands(), true));
++	m_stack->addWidget(createPage(homeGroups(), true));
+ 	for (const auto& page : std::as_const(m_pages))
+@@ -125,3 +126,3 @@ Ribbon::Ribbon(VeyonMaster& master, QWidget* parent) :
+ 		m_tabs->addTab(page.title);
+-		m_stack->addWidget(createPage(page.commands, false));
++		m_stack->addWidget(createPage(page.groups, false));
+ 	}
+@@ -154,19 +155,29 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ {
++	const auto q = [](const char* name) { return QString::fromLatin1(name); };
++
++	// what is needed most often comes first
+ 	QList<Page> pages{
+ 		{tr("Manage"),
+-		 {QStringLiteral("MonitoringMode"), QStringLiteral("ScreenLock"), QStringLiteral("ClosePrograms"), {}, QStringLiteral("Demo"), whiteboardCommand(), {},
+-		  QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"), {}, fullScreenCommand(), refreshCommand()}},
++		 {{tr("Attention"), {q("MonitoringMode"), q("ScreenLock")}},
++		  {tr("Present"), {q("Demo"), whiteboardCommand()}},
++		  {tr("Remote"), {q("RemoteView"), q("RemoteControl"), q("Screenshot")}},
++		  {tr("Programs"), {q("AppsAndWebsites"), q("ClosePrograms")}},
++		  {tr("View"), {fullScreenCommand(), refreshCommand()}}}},
+ 		{tr("Send/Receive"),
+-		 {QStringLiteral("ClassChat"), studentChatCommand(), QStringLiteral("TextMessage"), {}, QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
+-		  QStringLiteral("AppsAndWebsites")}},
++		 {{tr("Messages"), {q("ClassChat"), q("TextMessage"), studentChatCommand()}},
++		  {tr("Files"), {q("DistributeFiles"), q("FileCollect")}},
++		  {tr("Turn in"), {q("HandIn"), q("OpenHandInFolder")}}}},
+ 		{tr("Restrict"),
+-		 {QStringLiteral("BlockInternet"), {}, QStringLiteral("ApprovedWebsitesOnly"), QStringLiteral("BlockRestrictedWebsites"),
+-		  QStringLiteral("EditWebsiteLists"), {}, QStringLiteral("BlockCamera"), QStringLiteral("BlockPrinting"), QStringLiteral("MuteSound"), {}, allowEverythingCommand()}},
++		 {{tr("Internet"), {q("BlockInternet"), q("ApprovedWebsitesOnly"), q("BlockRestrictedWebsites"), q("EditWebsiteLists")}},
++		  {tr("Devices"), {q("BlockCamera"), q("BlockPrinting"), q("MuteSound")}},
++		  {tr("End restrictions"), {allowEverythingCommand()}}}},
+ 		{tr("Class"),
+-		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), QStringLiteral("SaveAttendance"), {},
+-		  studentToolbarCommand(), QStringLiteral("TeacherAndRoom"), {}, QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
+-		  QStringLiteral("FinishHelpRequest"), QStringLiteral("ClearHelpRequests"), helpSoundCommand(), {}, QStringLiteral("StartExam"), QStringLiteral("EndExam")}},
++		 {{tr("Register"), {q("RequestStudentNames"), q("CloseStudentRegister"), q("SaveAttendance"), q("SignOutStudents")}},
++		  {tr("Help requests"), {q("FinishHelpRequest"), q("ClearHelpRequests"), helpSoundCommand()}},
++		  {tr("Exam"), {q("StartExam"), q("EndExam")}},
++		  {tr("Toolbar"), {studentToolbarCommand(), q("TeacherAndRoom")}}}},
+ 		{tr("Administer"),
+-		 {QStringLiteral("PowerOn"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"), {},
+-		  QStringLiteral("UserLogin"), QStringLiteral("UserLogoff"), {}, QStringLiteral("UpdateComputers"), QStringLiteral("CheckWindowsUpdates")}},
++		 {{tr("Power"), {q("PowerOn"), q("Reboot"), q("PowerDown")}},
++		  {tr("Users"), {q("UserLogin"), q("UserLogoff")}},
++		  {tr("Updates"), {q("UpdateComputers"), q("CheckWindowsUpdates")}}}},
+ 	};
+@@ -177,3 +188,6 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 	{
+-		known += page.commands;
++		for (const auto& group : page.groups)
++		{
++			known += group.commands;
++		}
+ 	}
+@@ -183,3 +197,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 
+-	pages.last().commands.append(QString{});
++	Group others{tr("Other"), {}};
+ 	for (const auto& feature : master.features())
+@@ -190,5 +204,9 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		{
+-			pages.last().commands.append(feature.name());
++			others.commands.append(feature.name());
+ 		}
+ 	}
++	if (others.commands.isEmpty() == false)
++	{
++		pages.last().groups.append(others);
++	}
+ 
+@@ -385,33 +403,48 @@ QString Ribbon::commandTitle(const QString& command) const
+ 
+-QWidget* Ribbon::createPage(const QStringList& commands, bool home)
++// the buttons of Home can be moved, neighbors with the same group get a common name
++QList<Ribbon::Group> Ribbon::homeGroups() const
+ {
+-	auto page = new QWidget;
+-	auto layout = new QHBoxLayout(page);
+-	layout->setContentsMargins(0, 0, 0, 0);
+-	layout->setSpacing(4);
+-
+-	auto separatorNeeded = false;
+-	for (const auto& command : commands)
++	QHash<QString, QString> titles{
++		{QStringLiteral("MenuPresent"), tr("Screens")}, {QStringLiteral("MenuRemote"), tr("Screens")},
++		{QStringLiteral("MenuRestrict"), tr("Control")}, {programsMenuCommand(), tr("Control")},
++		{QStringLiteral("MenuChat"), tr("Share")}, {QStringLiteral("MenuFiles"), tr("Share")},
++		{QStringLiteral("MenuRegister"), tr("Class")}, {QStringLiteral("MenuHelp"), tr("Class")}, {QStringLiteral("MenuExam"), tr("Class")},
++		{QStringLiteral("MenuPower"), tr("Power")},
++	};
++	for (const auto& page : m_pages)
+ 	{
+-		if (command.isEmpty())
++		for (const auto& group : page.groups)
+ 		{
+-			separatorNeeded = layout->count() > 0;
+-			continue;
++			for (const auto& command : group.commands)
++			{
++				titles.insert(command, group.title);
++			}
+ 		}
++	}
++
++	QList<Group> groups;
++	const auto commands = homeCommands();
++	for (const auto& command : commands)
++	{
++		groups.append({titles.value(command), {command}});
++	}
++	return groups;
++}
+ 
+-		auto button = createButton(command, home);
+-		if (button == nullptr)
+-		{
+-			continue;
+-		}
+ 
+-		if (separatorNeeded)
++
++QWidget* Ribbon::createPage(const QList<Group>& groups, bool home)
++{
++	auto page = new RibbonPage;
++	const auto layout = page->buttonLayout();
++
++	for (const auto& group : groups)
++	{
++		for (const auto& command : group.commands)
+ 		{
+-			auto separator = new QFrame(page);
+-			separator->setFrameShape(QFrame::VLine);
+-			separator->setStyleSheet(QStringLiteral("color: palette(mid); margin: 8px 2px;"));
+-			layout->addWidget(separator);
+-			separatorNeeded = false;
++			if (auto button = createButton(command, home); button)
++			{
++				page->addButton(button, group.title);
++			}
+ 		}
+-		layout->addWidget(button);
+ 	}
+@@ -424,3 +457,3 @@ QWidget* Ribbon::createPage(const QStringList& commands, bool home)
+ 		connect(button, &QToolButton::clicked, this, &Ribbon::customizeHome);
+-		layout->addWidget(button);
++		page->addButton(button, tr("View"));
+ 	}
+@@ -451,3 +484,3 @@ void Ribbon::rebuildHome()
+ 
+-	m_stack->insertWidget(0, createPage(homeCommands(), true));
++	m_stack->insertWidget(0, createPage(homeGroups(), true));
+ 	m_stack->setCurrentIndex(currentIndex);
+@@ -1285,2 +1318,3 @@ void Ribbon::showButtonMenu(ToolButton* button, const QString& command, bool hom
+ 		menu.addAction(tr("Customize Home..."), this, &Ribbon::customizeHome);
++		menu.addAction(tr("Restore the original Home"), this, [this]() { setHomeCommands(defaultHomeCommands()); });
+ 	}
+@@ -1328,8 +1362,10 @@ void Ribbon::customizeHome()
+ 		pageItem->setFlags(Qt::ItemIsEnabled);
+-		for (const auto& command : page.commands)
++		for (const auto& group : page.groups)
+ 		{
+-			const auto title = command.isEmpty() ? QString{} : commandTitle(command);
+-			if (title.isEmpty() == false)
++			for (const auto& command : group.commands)
+ 			{
+-				addItem(pageItem, command, title);
++				if (const auto title = commandTitle(command); title.isEmpty() == false)
++				{
++					addItem(pageItem, command, title);
++				}
+ 			}
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -40,6 +40,6 @@ public:
+ 
+-	struct Page
++	struct Group
+ 	{
+ 		QString title;
+-		// names of features, an empty name is a separator
++		// names of features
+ 		QStringList commands;
+@@ -47,2 +47,8 @@ public:
+ 
++	struct Page
++	{
++		QString title;
++		QList<Group> groups;
++	};
++
+ 	// all functions by category, also used by the context menu of the computers
+@@ -109,3 +115,4 @@ private:
+ 
+-	QWidget* createPage(const QStringList& commands, bool home);
++	QWidget* createPage(const QList<Group>& groups, bool home);
++	QList<Group> homeGroups() const;
+ 	void rebuildHome();
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -232,2 +232,3 @@ bool ExamFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& ser
+ 		++m_leaveCount;
++		m_leaveTimer.start();
+ 		handleFeatureMessage(server, MessageContext{}, FeatureMessage{m_examFeature.uid(), Command::EndExam});
+@@ -273,3 +274,6 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ 		messageContext.ioDevice()->setProperty(leaveCountProperty(), m_leaveCount);
+-		server.sendFeatureMessageReply(messageContext, FeatureMessage{m_examFeature.uid(), Command::StudentLeft});
++		if (m_leaveTimer.elapsed() < MaximumLeaveAge)
++		{
++			server.sendFeatureMessageReply(messageContext, FeatureMessage{m_examFeature.uid(), Command::StudentLeft});
++		}
+ 	}
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -4,2 +4,3 @@
+ 
++#include <QElapsedTimer>
+ #include <QPointer>
+@@ -116,2 +117,5 @@ private:
+ 	int m_leaveCount{0};
++	// teachers who connect later are not told
++	QElapsedTimer m_leaveTimer;
++	static constexpr int MaximumLeaveAge = 60000;
+ 	static constexpr const char* leaveCountProperty()
+diff --git a/master/src/RibbonPage.cpp b/master/src/RibbonPage.cpp
+new file mode 100644
+--- /dev/null
++++ b/master/src/RibbonPage.cpp
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <QEvent>
++#include <QHBoxLayout>
++#include <QPainter>
++
++#include "RibbonPage.h"
++
++
++RibbonPage::RibbonPage(QWidget* parent) :
++	QWidget(parent),
++	m_layout(new QHBoxLayout(this))
++{
++	m_layout->setSpacing(Spacing);
++	updateMargins();
++}
++
++
++
++void RibbonPage::addButton(QWidget* button, const QString& group)
++{
++	button->setProperty(groupProperty(), group);
++	m_layout->addWidget(button, 0, Qt::AlignTop);
++}
++
++
++
++bool RibbonPage::event(QEvent* event)
++{
++	if (event->type() == QEvent::FontChange)
++	{
++		updateMargins();
++	}
++	else if (event->type() == QEvent::LayoutRequest)
++	{
++		// a button has been moved
++		update();
++	}
++	return QWidget::event(event);
++}
++
++
++
++QFont RibbonPage::titleFont() const
++{
++	auto titleFont = font();
++	if (titleFont.pointSizeF() > 0)
++	{
++		titleFont.setPointSizeF(titleFont.pointSizeF() * 0.9);
++	}
++	return titleFont;
++}
++
++
++
++void RibbonPage::updateMargins()
++{
++	m_layout->setContentsMargins(0, 0, 0, QFontMetrics(titleFont()).height() + 3);
++}
++
++
++
++void RibbonPage::paintEvent(QPaintEvent* event)
++{
++	Q_UNUSED(event)
++
++	struct Section
++	{
++		QString title;
++		QRect rect;
++	};
++	QList<Section> sections;
++	for (int i = 0; i < m_layout->count(); ++i)
++	{
++		const auto button = m_layout->itemAt(i)->widget();
++		if (button == nullptr || button->isHidden())
++		{
++			continue;
++		}
++		const auto title = button->property(groupProperty()).toString();
++		if (sections.isEmpty() || sections.constLast().title != title)
++		{
++			sections.append({title, button->geometry()});
++		}
++		else
++		{
++			sections.last().rect |= button->geometry();
++		}
++	}
++
++	QPainter painter(this);
++	painter.setFont(titleFont());
++
++	auto textColor = palette().color(QPalette::WindowText);
++	textColor.setAlphaF(0.65F);
++	auto lineColor = palette().color(QPalette::WindowText);
++	lineColor.setAlphaF(0.25F);
++
++	// Lines have to match the pixels of the screen, otherwise some of them are wider if Windows enlarges everything.
++	const auto scale = devicePixelRatioF();
++	const auto offset = mapTo(window(), QPoint(0, 0)).x();
++	const auto lineWidth = qMax(1, qFloor(scale)) / scale;
++
++	const auto titleTop = height() - m_layout->contentsMargins().bottom();
++	for (int i = 0; i < sections.size(); ++i)
++	{
++		const auto& section = sections[i];
++		// names may use the space up to the lines
++		const QRect titleRect(section.rect.left() - Spacing / 2, titleTop, section.rect.width() + Spacing - 1, height() - titleTop);
++		painter.setPen(textColor);
++		painter.drawText(titleRect, Qt::AlignCenter, painter.fontMetrics().elidedText(section.title, Qt::ElideRight, titleRect.width()));
++
++		if (i > 0)
++		{
++			const auto x = (sections[i - 1].rect.right() + 1 + section.rect.left()) / 2.0;
++			painter.fillRect(QRectF(qRound((offset + x) * scale) / scale - offset, 4, lineWidth, height() - 8), lineColor);
++		}
++	}
++}
+diff --git a/master/src/RibbonPage.h b/master/src/RibbonPage.h
+new file mode 100644
+--- /dev/null
++++ b/master/src/RibbonPage.h
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QWidget>
++
++class QHBoxLayout;
++
++// Buttons side by side. Neighbors of the same group have a common name below, and a line separates them from others.
++class RibbonPage : public QWidget
++{
++	Q_OBJECT
++public:
++	explicit RibbonPage(QWidget* parent = nullptr);
++
++	QHBoxLayout* buttonLayout() const
++	{
++		return m_layout;
++	}
++
++	void addButton(QWidget* button, const QString& group);
++
++protected:
++	bool event(QEvent* event) override;
++	void paintEvent(QPaintEvent* event) override;
++
++private:
++	static constexpr int Spacing = 9;
++	static constexpr const char* groupProperty()
++	{
++		return "ribbonGroup";
++	}
++
++	void updateMargins();
++	QFont titleFont() const;
++
++	QHBoxLayout* m_layout;
++};
