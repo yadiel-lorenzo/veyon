@@ -1,0 +1,468 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -16,3 +16,4 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Exam page** in the student toolbar takes students back to the first page of the exam, they stay signed in. The **right mouse button** is turned off during an exam.
+-- The **taskbar** always comes back after an exam. Windows Explorer is restarted if it does not show the taskbar. The student toolbar disappears at once if it has only been shown because of the exam.
++- The **taskbar** always comes back after an exam: Windows Explorer is started again after every exam. The student toolbar does not wait for it anymore, and it disappears at once if it has only been shown because of the exam.
++- The page of an **exam does not jump** anymore when the student clicks.
+ - **Round arrows** at the left and the right of the remote window go to the previous or the next computer. They appear when the mouse is moved, for viewing and for controlling.
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -175,3 +175,6 @@ StudentToolbar::StudentToolbar() :
+ 	// give the space back
+-	connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &QWidget::hide);
++	connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this]() {
++		hide();
++		finishShellThread();
++	});
+ }
+@@ -182,3 +185,4 @@ StudentToolbar::~StudentToolbar()
+ {
+-	releaseSpace();
++	updateSpace(false);
++	finishShellThread();
+ }
+@@ -427,3 +431,3 @@ void StudentToolbar::showEvent(QShowEvent* event)
+ 	closeOtherToolbars();
+-	reserveSpace();
++	updatePosition();
+ 	updateStatus();
+@@ -435,3 +439,3 @@ void StudentToolbar::hideEvent(QHideEvent* event)
+ {
+-	releaseSpace();
++	updateSpace(false);
+ 	m_clockTimer.stop();
+@@ -491,2 +495,9 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 
++	// a browser in full screen mode moves its window when another one becomes active
++	if (msg->message == WM_MOUSEACTIVATE && m_exam)
++	{
++		*result = MA_NOACTIVATE;
++		return true;
++	}
++
+ 	// the charger has been plugged in or out
+@@ -499,4 +510,3 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 	{
+-		m_spaceReserved = false;
+-		reserveSpace();
++		updateSpace(m_exam == false, true);
+ 	}
+@@ -525,13 +535,59 @@ void StudentToolbar::closeOtherToolbars()
+ // Windows places maximized windows below the bar, like it does with the taskbar
+-void StudentToolbar::reserveSpace()
++void StudentToolbar::updateSpace(bool wanted, bool explorerStarted)
+ {
+-	if (m_spaceReserved == false)
++	if (m_shell == nullptr)
+ 	{
++		if (wanted == false)
++		{
++			return;
++		}
++		m_shellThread = new QThread;
++		m_shell = new QObject;
++		m_shell->moveToThread(m_shellThread);
++		m_shellThread->start();
++	}
++
++	MONITORINFO monitor{};
++	monitor.cbSize = sizeof(monitor);
++	GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor);
++
++	const auto window = HWND(winId());
++	const auto screen = QGuiApplication::primaryScreen();
++	const auto barHeight = LONG(qRound(BarHeight * (screen ? screen->devicePixelRatio() : 1.0)));
++
++	QMetaObject::invokeMethod(m_shell, [wanted, explorerStarted, window, barHeight, screenRect = monitor.rcMonitor, reserved = m_spaceReserved]() {
++		if (explorerStarted)
++		{
++			*reserved = false;
++		}
++
+ 		APPBARDATA data{};
+ 		data.cbSize = sizeof(data);
+-		data.hWnd = HWND(winId());
+-		data.uCallbackMessage = AppBarMessage;
+-		m_spaceReserved = SHAppBarMessage(ABM_NEW, &data);
+-	}
+-	updatePosition();
++		data.hWnd = window;
++		if (wanted == false)
++		{
++			if (reserved->exchange(false))
++			{
++				SHAppBarMessage(ABM_REMOVE, &data);
++			}
++			return;
++		}
++
++		if (*reserved == false)
++		{
++			data.uCallbackMessage = AppBarMessage;
++			*reserved = SHAppBarMessage(ABM_NEW, &data) != 0;
++		}
++		if (*reserved)
++		{
++			data.uEdge = ABE_TOP;
++			data.rc = screenRect;
++			data.rc.bottom = data.rc.top + barHeight;
++			SHAppBarMessage(ABM_QUERYPOS, &data);
++			data.rc.bottom = data.rc.top + barHeight;
++			SHAppBarMessage(ABM_SETPOS, &data);
++			SetWindowPos(window, nullptr, data.rc.left, data.rc.top, data.rc.right - data.rc.left, data.rc.bottom - data.rc.top,
++						 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
++		}
++	}, Qt::QueuedConnection);
+ }
+@@ -540,12 +596,19 @@ void StudentToolbar::reserveSpace()
+ 
+-void StudentToolbar::releaseSpace()
++void StudentToolbar::finishShellThread()
+ {
+-	if (m_spaceReserved)
++	if (m_shell == nullptr)
+ 	{
+-		m_spaceReserved = false;
+-		APPBARDATA data{};
+-		data.cbSize = sizeof(data);
+-		data.hWnd = HWND(winId());
+-		SHAppBarMessage(ABM_REMOVE, &data);
++		return;
+ 	}
++
++	// everything which has been started before is finished first
++	QMetaObject::invokeMethod(m_shell, [thread = m_shellThread]() { thread->quit(); }, Qt::QueuedConnection);
++	if (m_shellThread->wait(ShellTimeout))
++	{
++		delete m_shell;
++		delete m_shellThread;
++	}
++	// otherwise Windows Explorer does not answer, the thread ends with this program
++	m_shell = nullptr;
++	m_shellThread = nullptr;
+ }
+@@ -566,17 +629,13 @@ void StudentToolbar::updatePosition()
+ 	const auto barHeight = LONG(qRound(BarHeight * screen->devicePixelRatio()));
+-
+-	APPBARDATA data{};
+-	data.cbSize = sizeof(data);
+-	data.hWnd = HWND(winId());
+-	data.uEdge = ABE_TOP;
+-	data.rc = monitor.rcMonitor;
+-	data.rc.bottom = data.rc.top + barHeight;
+-	if (m_spaceReserved)
++	const auto& rect = monitor.rcMonitor;
++	// another bar can be above this one if Windows Explorer manages the space, see updateSpace()
++	const auto placed = *m_spaceReserved && m_exam == false;
++	SetWindowPos(HWND(winId()), HWND_TOPMOST, rect.left, rect.top, rect.right - rect.left, barHeight,
++				 (m_exam && m_covered == false ? 0 : SWP_NOZORDER) | (placed ? SWP_NOMOVE | SWP_NOSIZE : 0) | SWP_NOACTIVATE);
++
++	// there is no Windows Explorer during an exam
++	if (isVisible())
+ 	{
+-		SHAppBarMessage(ABM_QUERYPOS, &data);
+-		data.rc.bottom = data.rc.top + barHeight;
+-		SHAppBarMessage(ABM_SETPOS, &data);
++		updateSpace(m_exam == false);
+ 	}
+-	SetWindowPos(data.hWnd, HWND_TOPMOST, data.rc.left, data.rc.top, data.rc.right - data.rc.left, data.rc.bottom - data.rc.top,
+-				 (m_exam && m_covered == false ? 0 : SWP_NOZORDER) | SWP_NOACTIVATE);
+ }
+@@ -602,5 +661,6 @@ void StudentToolbar::closeOtherToolbars()
+ 
+-void StudentToolbar::reserveSpace()
++void StudentToolbar::updateSpace(bool wanted, bool explorerStarted)
+ {
+-	updatePosition();
++	Q_UNUSED(wanted)
++	Q_UNUSED(explorerStarted)
+ }
+@@ -609,3 +669,3 @@ void StudentToolbar::reserveSpace()
+ 
+-void StudentToolbar::releaseSpace()
++void StudentToolbar::finishShellThread()
+ {
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -4,3 +4,7 @@
+ 
++#include <atomic>
++#include <memory>
++
+ #include <QJsonObject>
++#include <QThread>
+ #include <QTimer>
+@@ -54,4 +58,4 @@ private:
+ 	void closeOtherToolbars();
+-	void reserveSpace();
+-	void releaseSpace();
++	void updateSpace(bool wanted, bool explorerStarted = false);
++	void finishShellThread();
+ 
+@@ -88,3 +92,8 @@ private:
+ 	bool m_covered{false};
+-	bool m_spaceReserved{false};
++	// Windows Explorer manages the space for the bar. It may not answer for a long time, especially while it is
++	// being started, and then it may wait for the bar as well. Nothing else waits for it with a thread of its own.
++	QThread* m_shellThread{nullptr};
++	QObject* m_shell{nullptr};
++	std::shared_ptr<std::atomic<bool>> m_spaceReserved{std::make_shared<std::atomic<bool>>(false)};
++	static constexpr int ShellTimeout = 1500;
+ };
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -2,2 +2,4 @@
+ 
++#include <thread>
++
+ #include <QCoreApplication>
+@@ -338,3 +340,4 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ 
+-// The taskbar is started by the worker of the exam, but this one may not have been able to do it.
++// There is no taskbar during an exam. Windows Explorer is always started again, even if it seems to be there: it may
++// just be about to quit, or it shows an empty taskbar.
+ void ExamFeaturePlugin::endLockdown()
+@@ -349,2 +352,3 @@ void ExamFeaturePlugin::endLockdown()
+ 	m_taskbarAttempts = 0;
++	m_explorerRestarted = false;
+ 	m_taskbarTimer.start(TaskbarCheckInterval);
+@@ -366,4 +370,22 @@ void ExamFeaturePlugin::checkTaskbar()
+ 
+-	const auto state = ExamLockdown::taskbarState();
+-	if (state == ExamLockdown::Taskbar::Running)
++	const auto restartExplorer = [this]() {
++		m_taskbarProblemTime = 0;
++		m_explorerRestartTime = m_taskbarTime;
++		ExamLockdown::closeExplorer();
++		ExamLockdown::startExplorer();
++	};
++
++	if (m_explorerRestarted == false)
++	{
++		const auto server = VeyonCore::instance()->findChild<VeyonServerInterface*>();
++		if (m_taskbarTime < MaximumExitTime && server && server->featureWorkerManager().isWorkerRunning(m_examFeature.uid()))
++		{
++			return;
++		}
++		m_explorerRestarted = true;
++		restartExplorer();
++		return;
++	}
++
++	if (ExamLockdown::taskbarState() == ExamLockdown::Taskbar::Running)
+ 	{
+@@ -371,3 +393,3 @@ void ExamFeaturePlugin::checkTaskbar()
+ 		// it may still disappear
+-		if (m_taskbarTime >= MinimumTaskbarTime)
++		if (m_taskbarTime - m_explorerRestartTime >= MinimumTaskbarTime)
+ 		{
+@@ -379,7 +401,3 @@ void ExamFeaturePlugin::checkTaskbar()
+ 	m_taskbarProblemTime += TaskbarCheckInterval;
+-	if (state == ExamLockdown::Taskbar::Hidden)
+-	{
+-		ExamLockdown::showTaskbar();
+-	}
+-	else if (m_taskbarProblemTime >= TaskbarStartTime * (m_taskbarAttempts + 1))
++	if (m_taskbarProblemTime >= TaskbarStartTime * (m_taskbarAttempts + 1))
+ 	{
+@@ -387,5 +405,3 @@ void ExamFeaturePlugin::checkTaskbar()
+ 		vWarning() << "starting Windows Explorer again, attempt" << m_taskbarAttempts;
+-		m_taskbarProblemTime = 0;
+-		ExamLockdown::closeExplorer();
+-		ExamLockdown::startExplorer();
++		restartExplorer();
+ 	}
+@@ -397,4 +413,5 @@ bool ExamFeaturePlugin::isFeatureActive(VeyonServerInterface& server, Feature::U
+ {
+-	return featureUid == m_examFeature.uid() &&
+-		(m_examStarted || server.featureWorkerManager().isWorkerRunning(featureUid));
++	Q_UNUSED(server)
++
++	return featureUid == m_examFeature.uid() && m_examStarted;
+ }
+@@ -419,2 +436,12 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 
++	if (message.command<Command>() == Command::EndExam)
++	{
++#ifdef Q_OS_WIN
++		std::thread([]() {
++			Sleep(WorkerExitTimeout);
++			TerminateProcess(GetCurrentProcess(), 0);
++		}).detach();
++#endif
++	}
++
+ 	if (m_session)
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -93,2 +93,8 @@ public:
+ 
++	// the program which has shown the exam needs a moment to delete the data of the browser
++	bool isWorkerIgnored(Feature::Uid featureUid) const override
++	{
++		return featureUid == m_examFeature.uid();
++	}
++
+ 	bool handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message) override;
+@@ -138,2 +144,8 @@ private:
+ 	int m_taskbarAttempts{0};
++	bool m_explorerRestarted{false};
++	int m_explorerRestartTime{0};
++	// time to close the exam before Windows Explorer is started again
++	static constexpr int MaximumExitTime = 5000;
++	// the program which shows the exam is ended after this time if it does not answer anymore
++	static constexpr int WorkerExitTimeout = 15000;
+ 	static constexpr int LeaveMessageTime = 15000;
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -8,3 +8,2 @@
+ #include <QHash>
+-#include <QProcess>
+ #include <QSettings>
+@@ -26,2 +25,3 @@ HHOOK s_keyboardHook = nullptr;
+ HHOOK s_mouseHook = nullptr;
++HWND s_browserOwner = nullptr;
+ 
+@@ -233,3 +233,2 @@ void ExamLockdown::start()
+ 	m_closeShellDelay = 0;
+-	m_shellClosed = false;
+ 
+@@ -240,2 +239,5 @@ void ExamLockdown::start()
+ 
++	s_browserOwner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"Static", nullptr, WS_POPUP, 0, 0, 1, 1,
++									 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
++
+ 	s_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, handleKey, GetModuleHandleW(nullptr), 0);
+@@ -280,19 +282,9 @@ void ExamLockdown::stop()
+ 
+-	// an exam which is ended right after its start: the taskbar is still there, but it is about to disappear
+-	for (int time = 0; m_shellClosed && time < MaximumCloseShellTime && FindWindowW(L"Shell_TrayWnd", nullptr); time += CloseShellCheckInterval)
+-	{
+-		Sleep(CloseShellCheckInterval);
+-	}
+-
+-	// Veyon Server checks later whether this has worked
+-	if (FindWindowW(L"Shell_TrayWnd", nullptr))
+-	{
+-		showTaskbar();
+-	}
+-	else
++	if (s_browserOwner)
+ 	{
+-		closeExplorer();
+-		QProcess::startDetached(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe"), {});
++		DestroyWindow(s_browserOwner);
++		s_browserOwner = nullptr;
+ 	}
+ 
++	// Veyon Server starts Windows Explorer with the taskbar again, see ExamFeaturePlugin::checkTaskbar()
+ 	for (const auto handle : std::as_const(m_minimizedWindows))
+@@ -363,3 +355,11 @@ void ExamLockdown::placeBelowToolbar(quintptr browserWindow)
+ 
+-	if (rect.top != top)
++	// A browser in full screen mode covers the whole screen again with every click, so its page would jump each time.
++	// It does not do this if its window belongs to another one.
++	if (s_browserOwner && GetWindow(window, GW_OWNER) != s_browserOwner)
++	{
++		SetWindowLongPtrW(window, GWL_STYLE, GetWindowLongPtrW(window, GWL_STYLE) | LONG_PTR(WS_POPUP));
++		SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(s_browserOwner));
++	}
++
++	if (rect.top != top || rect.bottom != monitor.rcMonitor.bottom)
+ 	{
+@@ -401,3 +401,3 @@ void ExamLockdown::check()
+ 
+-		if (browserWindow == nullptr && isExam(processId) && GetWindow(window, GW_OWNER) == nullptr &&
++		if (browserWindow == nullptr && isExam(processId) && (GetWindow(window, GW_OWNER) == nullptr || GetWindow(window, GW_OWNER) == s_browserOwner) &&
+ 			className(window) == QStringLiteral("Chrome_WidgetWin_1"))
+@@ -423,3 +423,3 @@ void ExamLockdown::check()
+ 		{
+-			ShowWindow(window, SW_HIDE);
++			ShowWindowAsync(window, SW_HIDE);
+ 			continue;
+@@ -481,3 +481,2 @@ void ExamLockdown::closeShell()
+ 		m_closeShellDelay = CloseShellInterval;
+-		m_shellClosed = true;
+ 		PostMessageW(taskbar, QuitMessage, 0, 0);
+@@ -573,16 +572,2 @@ ExamLockdown::Taskbar ExamLockdown::taskbarState()
+ 
+-void ExamLockdown::showTaskbar()
+-{
+-#ifdef Q_OS_WIN
+-	ShowWindowAsync(FindWindowW(L"Shell_TrayWnd", nullptr), SW_SHOW);
+-	for (auto window = FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr); window;
+-		 window = FindWindowExW(nullptr, window, L"Shell_SecondaryTrayWnd", nullptr))
+-	{
+-		ShowWindowAsync(window, SW_SHOW);
+-	}
+-#endif
+-}
+-
+-
+-
+ void ExamLockdown::closeExplorer()
+diff --git a/plugins/exam/ExamLockdown.h b/plugins/exam/ExamLockdown.h
+--- a/plugins/exam/ExamLockdown.h
++++ b/plugins/exam/ExamLockdown.h
+@@ -34,3 +34,2 @@ public:
+ 	static Taskbar taskbarState();
+-	static void showTaskbar();
+ 	// Windows Explorer may still be running without the taskbar, a new one would not show it either
+@@ -55,5 +54,2 @@ private:
+ 	static constexpr int CloseShellInterval = 5000;
+-	// closing the taskbar takes some seconds on slow computers
+-	static constexpr int MaximumCloseShellTime = 3000;
+-	static constexpr int CloseShellCheckInterval = 100;
+ 
+@@ -63,3 +59,2 @@ private:
+ 	int m_closeShellDelay{0};
+-	bool m_shellClosed{false};
+ 	QList<quintptr> m_minimizedWindows;
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -109,2 +109,12 @@ void ExamSession::startTakeATest()
+ 
++void ExamSession::endProcesses(const QStringList& arguments)
++{
++	// it does not answer in rare cases
++	QProcess process;
++	process.start(QStringLiteral("taskkill"), arguments);
++	process.waitForFinished(ExitTimeout);
++}
++
++
++
+ void ExamSession::end()
+@@ -125,4 +135,3 @@ void ExamSession::end()
+ 		// also ends the other processes of the browser which use the profile
+-		QProcess::execute(QStringLiteral("taskkill"),
+-						  {QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(m_edge.processId())});
++		endProcesses({QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/PID"), QString::number(m_edge.processId())});
+ #endif
+@@ -146,4 +155,3 @@ void ExamSession::end()
+ #ifdef Q_OS_WIN
+-		QProcess::execute(QStringLiteral("taskkill"),
+-						  {QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/IM"), QStringLiteral("SecureAssessmentBrowser.exe")});
++		endProcesses({QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/IM"), QStringLiteral("SecureAssessmentBrowser.exe")});
+ #endif
+@@ -211,4 +219,3 @@ void ExamSession::showFirstPage()
+ #ifdef Q_OS_WIN
+-		QProcess::execute(QStringLiteral("taskkill"),
+-						  {QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/IM"), QStringLiteral("SecureAssessmentBrowser.exe")});
++		endProcesses({QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/IM"), QStringLiteral("SecureAssessmentBrowser.exe")});
+ #endif
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -53,2 +53,3 @@ private:
+ 	static QString edgePath();
++	static void endProcesses(const QStringList& arguments);
+ 
