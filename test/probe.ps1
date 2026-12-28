@@ -1,4 +1,4 @@
-# the taskbar after an exam, and the picture when Windows shows its secure screen
+# the content of the picture when Windows shows its secure screen
 $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot/windows-test.ps1", [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
@@ -30,14 +30,7 @@ public class E {
 }
 "@
 function WaitStep($name) { for ($i = 0; $i -lt 400 -and -not (Select-String -Path results\app.log -Pattern "STEP \d+ $name" -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 } }
-function Watch($name) { $r = foreach ($t in 1, 3, 4, 6, 8) { Start-Sleep $t; "$([E]::Taskbar())/$([E]::Bar())" }; Say "$name taskbar/student bar after 1, 4, 8, 14 and 22 s: $($r -join ', ')" }
 $p = Start-Process java -ArgumentList '-cp', 'classes', 'io.github.yadiellorenzo.veyonteacher.P', 'profe', $password, $port -PassThru -NoNewWindow -RedirectStandardOutput results\app.log -RedirectStandardError results\err.log
-WaitStep 'FOLDER'; Say "in the exam: taskbar $([E]::Taskbar()), explorer $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
-Start-Process explorer.exe -ArgumentList '/separate,C:\Windows'; Start-Sleep 4; Say "with a folder: taskbar $([E]::Taskbar()), explorer $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
-New-Item results\folder | Out-Null; WaitStep 'END1'; Watch 'folder open'
-WaitStep 'END2'; Watch 'short exam'
-WaitStep 'KILL'; Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; New-Item results\killed | Out-Null; WaitStep 'END3'; Watch 'no explorer'
-Say "explorer processes $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
 $form = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $f = New-Object Windows.Forms.Form; $f.TopMost = $true; $t = New-Object Windows.Forms.Timer; $t.Interval = 40; $script:n = 0; $t.Add_Tick({ $script:n++; $f.BackColor = [Drawing.Color]::FromArgb(($script:n * 37) % 255, ($script:n * 71) % 255, 90) }); $t.Start(); $f.ShowDialog()'
 WaitStep 'LOCK'; Start-Sleep 5; $time = [E]::Lock(); [string]$time | Set-Content results\locked; Say "secure screen at $time"
 $p.WaitForExit(60000) | Out-Null
