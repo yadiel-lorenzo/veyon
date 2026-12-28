@@ -1,0 +1,97 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1 +1 @@
+-- "Student toolbar, your name and room" is in the settings now (the gear at the top).
++- The three dots open a menu now: Settings and Exit. Exit disconnects from the PCs, so students do not see a teacher anymore.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -57,7 +57,7 @@
+     static final int BLOCK = 0, ALLOW = 1;
+     static final int LOCK_START = 0, LOCK_STOP = 1;
+     static final int HELP_STATE = 0, HELP_FINISH = 1;
+-    static final int TEACHER_REFRESH_SCREEN = 2;
++    static final int TEACHER_LEAVES = 1, TEACHER_REFRESH_SCREEN = 2;
+     static final int UPDATE_QUERY = 0, UPDATE_START = 1, UPDATE_STATE = 2, WINDOWS_UPDATE_CHECK = 5;
+     static final int DEMO_SERVER_START = 0, DEMO_SERVER_STOP = 1, DEMO_START = 2, DEMO_STOP = 3;
+     static final int DEMO_PORT = 11400;
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -593,10 +593,27 @@
+             }
+         });
+         header.addView(gridButton);
+-        menuButton = icon(R.drawable.ic_settings, "Room settings", new View.OnClickListener() {
++        menuButton = icon(R.drawable.ic_settings, "Menu", new View.OnClickListener() {
+             @Override
+             public void onClick(View view) {
+-                showSetup();
++                final android.widget.ListPopupWindow menu = new android.widget.ListPopupWindow(MainActivity.this);
++                menu.setAdapter(new android.widget.ArrayAdapter<String>(MainActivity.this, android.R.layout.simple_list_item_1, new String[]{"Settings", "Exit"}));
++                menu.setAnchorView(view);
++                menu.setWidth(dp(180));
++                menu.setDropDownGravity(Gravity.END);
++                menu.setModal(true);
++                menu.setOnItemClickListener(new AdapterView.OnItemClickListener() {
++                    @Override
++                    public void onItemClick(AdapterView<?> parent, View item, int position, long id) {
++                        menu.dismiss();
++                        if (position == 0) {
++                            showSetup();
++                        } else {
++                            exit();
++                        }
++                    }
++                });
++                menu.show();
+             }
+         });
+         header.addView(menuButton);
+@@ -898,6 +915,43 @@
+         }
+     }
+ 
++    /** Closes all connections, like closing Veyon Master. The PCs lift the restrictions if no other teacher is there. */
++    private void exit() {
++        final List<Room.Computer> connected = new ArrayList<Room.Computer>();
++        boolean restricted = false;
++        for (Room.Computer computer : room.computers()) {
++            if (computer.isConnected()) {
++                connected.add(computer);
++                for (UUID feature : new UUID[]{Features.LOCK, Features.DEMO, Features.INTERNET_BLOCKED, Features.WEB_APPROVED, Features.WEB_RESTRICTED, Features.CAMERA_BLOCKED, Features.PRINTING_BLOCKED, Features.SOUND_MUTED, Features.EXAM}) {
++                    restricted |= computer.active.contains(feature);
++                }
++            }
++        }
++        final Runnable leave = new Runnable() {
++            @Override
++            public void run() {
++                if (ShareService.isRunning()) {
++                    stopService(new Intent(MainActivity.this, ShareService.class));
++                }
++                Room.send(connected, Features.TEACHER, Features.TEACHER_LEAVES, Features.NO_ARGUMENTS);
++                // the message has to be sent before the connections are closed
++                handler.postDelayed(new Runnable() {
++                    @Override
++                    public void run() {
++                        room.stop();
++                        stopService(new Intent(MainActivity.this, StayService.class));
++                        finishAndRemoveTask();
++                    }
++                }, 400);
++            }
++        };
++        if (restricted) {
++            confirm("Exit Veyon Teacher?", "If Veyon Master is not open either, the PCs are unlocked, all limits end and an exam is closed.", "Exit", leave);
++        } else {
++            leave.run();
++        }
++    }
++
+     /** A student has clicked on "Ask for help" next to the clock of the PC. */
+     @Override
+     public void onHelpNeeded(final Room.Computer computer) {
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-19
++20
