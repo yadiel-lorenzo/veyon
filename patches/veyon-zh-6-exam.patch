@@ -1,0 +1,594 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -13,2 +13,6 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Lock and demo together**: the one which has been started last is in front, and the other one comes back afterwards. Computers which have been locked before a demo are locked again when it ends.
++- If the selected computer is **not connected**, Veyon Master says so and does not open the function. You can use it for everyone instead.
++- **Exam mode**: demos, limits, websites, programs, files, updates and shutting down do not interrupt an exam. Starting the exam for students who are late does not open it again for the others. Veyon Master asks whether to leave out the students in exam mode or to include them, and the list of a demo leaves them out at first. Locking is always possible.
++- **Starting an exam** allows the Internet and all websites on these computers, otherwise the exam could not be opened.
++- An **exam stays open** if Veyon Master or the app is closed or disconnected. It ends with **End exam**, or when the student leaves it with Ctrl+Alt+Del.
+ - A **new demo** replaces the current one, also if another teacher or the app has started it.
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -11,2 +11,3 @@
+ #include "ComputerControlInterface.h"
++#include "ExamRules.h"
+ #include "FeatureManager.h"
+@@ -485,2 +486,14 @@ void ComputerControlInterface::sendFeatureMessage(const FeatureMessage& featureM
+ {
++	if (ExamRules::interruptsExam(featureMessage) && ExamRules::isAllowedByTeacher(featureMessage) == false &&
++		m_activeFeatures.contains(ExamRules::examUid()))
++	{
++		if (s_interruptExams)
++		{
++			FeatureMessage message{featureMessage};
++			ExamRules::allow(message);
++			sendFeatureMessage(message);
++		}
++		return;
++	}
++
+ 	AppliedCommands::remember(m_computer.hostName(), featureMessage);
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -178,2 +178,8 @@ public:
+ 	void sendFeatureMessage(const FeatureMessage& featureMessage);
++
++	// whether the current function of the teacher is also for computers in exam mode
++	static void setInterruptExams(bool enabled)
++	{
++		s_interruptExams = enabled;
++	}
+ 	bool isMessageQueueEmpty();
+@@ -211,2 +217,3 @@ public:
+ private:
++	static inline bool s_interruptExams{false};
+ 	void ping();
+diff --git a/core/src/FeatureManager.cpp b/core/src/FeatureManager.cpp
+--- a/core/src/FeatureManager.cpp
++++ b/core/src/FeatureManager.cpp
+@@ -3,2 +3,3 @@
+ 
++#include "ExamRules.h"
+ #include "FeatureManager.h"
+@@ -233,2 +234,31 @@ void FeatureManager::handleFeatureMessage(VeyonServerInterface& server,
+ 
++	if (ExamRules::interruptsExam(message) && ExamRules::isAllowedByTeacher(message) == false &&
++		activeFeatures(server).contains(ExamRules::examUid()))
++	{
++		vInfo() << "ignoring" << message.featureUid() << "during an exam";
++		return;
++	}
++
++	if (ExamRules::isStartOfExam(message))
++	{
++		// the page of the exam could not be opened
++		const auto active = activeFeatures(server);
++		if (active.contains(Feature::Uid("1c2c8857-7973-416f-b874-7eff785a0b8e")))
++		{
++			static constexpr auto AllowInternet = 1;
++			handleFeatureMessage(server, messageContext, FeatureMessage{Feature::Uid("3c44749d-abb3-4f46-b5c7-314ab847d7fa"), FeatureMessage::Command(AllowInternet)});
++		}
++		if (active.contains(Feature::Uid("6e1b8f3a-4c72-4d95-a8e6-9f0d2b5c7a13")) || active.contains(Feature::Uid("b3f5a7c9-1d28-4e60-8b4f-7a2c6e9d0f51")))
++		{
++			// the first argument is the mode, 0 allows all websites
++			handleFeatureMessage(server, messageContext, FeatureMessage{Feature::Uid("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84"), FeatureMessage::Command(0)}.addArgument(0, 0));
++		}
++
++		// it would be in front of the exam
++		for (const auto& demo : ExamRules::demos())
++		{
++			handleFeatureMessage(server, messageContext, FeatureMessage{demo, FeatureMessage::Command(ExamRules::StopDemo)});
++		}
++	}
++
+ 	for (const auto& featureInterface : std::as_const(m_featurePluginInterfaces))
+diff --git a/master/src/ComputerMonitoringView.cpp b/master/src/ComputerMonitoringView.cpp
+--- a/master/src/ComputerMonitoringView.cpp
++++ b/master/src/ComputerMonitoringView.cpp
+@@ -165,2 +165,7 @@ void ComputerMonitoringView::runFeature(const Feature& feature)
+ 
++	if (m_master->checkSelection(feature.name()) == false)
++	{
++		return;
++	}
++
+ 	auto computerControlInterfaces = selectedComputerControlInterfaces();
+@@ -170,2 +175,3 @@ void ComputerMonitoringView::runFeature(const Feature& feature)
+ 	}
++	m_master->leaveOutExams(computerControlInterfaces);
+ 
+diff --git a/master/src/DemoAudienceDialog.cpp b/master/src/DemoAudienceDialog.cpp
+--- a/master/src/DemoAudienceDialog.cpp
++++ b/master/src/DemoAudienceDialog.cpp
+@@ -14,2 +14,3 @@
+ #include "DemoAudienceDialog.h"
++#include "ExamRules.h"
+ #include "StudentName.h"
+@@ -32,2 +33,7 @@ DemoAudienceDialog::DemoAudienceDialog(const ComputerControlInterfaceList& compu
+ 
++	// students who are doing an exam have to be chosen one by one
++	const auto isInExam = [](const ComputerControlInterface::Pointer& computer) {
++		return computer->state() == ComputerControlInterface::State::Connected && computer->activeFeatures().contains(ExamRules::examUid());
++	};
++
+ 	auto list = new QWidget;
+@@ -49,5 +55,14 @@ DemoAudienceDialog::DemoAudienceDialog(const ComputerControlInterfaceList& compu
+ 		}
++		if (isInExam(computer))
++		{
++			text = tr("%1 (exam)").arg(text);
++		}
+ 
+ 		auto box = new QCheckBox(text.replace(QLatin1Char('&'), QStringLiteral("&&")), list);
+-		box->setChecked(true);
++		box->setChecked(isInExam(computer) == false);
++		if (isInExam(computer))
++		{
++			box->setStyleSheet(QStringLiteral("color: #b45309;"));
++			box->setToolTip(tr("This student is doing an exam. The demo would interrupt it."));
++		}
+ 		if (isConnected == false)
+@@ -83,3 +98,3 @@ DemoAudienceDialog::DemoAudienceDialog(const ComputerControlInterfaceList& compu
+ 	};
+-	connect(addButton(tr("Select all")), &QPushButton::clicked, this, [choose]() { choose([](const auto&) { return true; }); });
++	connect(addButton(tr("Select all")), &QPushButton::clicked, this, [choose, isInExam]() { choose([isInExam](const auto& computer) { return isInExam(computer) == false; }); });
+ 	connect(addButton(tr("Select none")), &QPushButton::clicked, this, [choose]() { choose([](const auto&) { return false; }); });
+@@ -99,2 +114,8 @@ DemoAudienceDialog::DemoAudienceDialog(const ComputerControlInterfaceList& compu
+ 
++	const auto examCount = std::count_if(m_computers.begin(), m_computers.end(), isInExam);
++	auto examNote = new QLabel(examCount == 1 ? tr("One student is in exam mode and is left out. Check the computer to include it.") :
++												tr("%1 students are in exam mode and are left out. Check the computers to include them.").arg(examCount), this);
++	examNote->setStyleSheet(QStringLiteral("color: #b45309;"));
++	examNote->setVisible(examCount > 0);
++
+ 	auto footer = new QHBoxLayout;
+@@ -108,2 +129,3 @@ DemoAudienceDialog::DemoAudienceDialog(const ComputerControlInterfaceList& compu
+ 	layout->addWidget(scrollArea, 1);
++	layout->addWidget(examNote);
+ 	layout->addLayout(footer);
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -479,17 +479,2 @@ void MainWindow::closeEvent(QCloseEvent* event)
+ 
+-	// the computers lift all restrictions as soon as Veyon Master is closed
+-	const auto computers = m_master.allComputerControlInterfaces();
+-	const auto examCount = std::count_if(computers.begin(), computers.end(), [](const ComputerControlInterface::Pointer& computer) {
+-		return computer->state() == ComputerControlInterface::State::Connected &&
+-			computer->activeFeatures().contains(Feature::Uid(QStringLiteral("7ee33445-4ccb-4bde-86b8-f1ef70f86de0")));
+-	});
+-	if (examCount > 0 &&
+-		QMessageBox::question(this, tr("Exam active"),
+-							  tr("There is an exam on %1 computers. If you close Veyon, the exam is closed there and answers which have not been submitted may be lost. Close anyway?").arg(examCount),
+-							  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+-	{
+-		event->ignore();
+-		return;
+-	}
+-
+ 	QJsonObject splitterStates;
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -24,2 +24,3 @@
+ #include "ComputerControlInterface.h"
++#include "ExamRules.h"
+ #include "FeatureManager.h"
+@@ -61,2 +62,8 @@ QString toolbarMenuCommand()
+ 
++// computers in exam mode are not restricted together with the others
++bool isLeftOut(const ComputerControlInterface::Pointer& computer, const Feature& feature)
++{
++	return computer->activeFeatures().contains(ExamRules::examUid()) && computer->activeFeatures().contains(feature.uid()) == false;
++}
++
+ QString whiteboardCommand()
+@@ -952,5 +959,6 @@ void Ribbon::run(const QString& command)
+ 			const auto feature = findFeature(name);
+-			if (feature.isValid())
++			if (feature.isValid() && m_master.runFeature(feature) == false)
+ 			{
+-				m_master.runFeature(feature);
++				updateStates();
++				return;
+ 			}
+@@ -979,3 +987,3 @@ void Ribbon::run(const QString& command)
+ 		{
+-			if (computer->state() == ComputerControlInterface::State::Connected)
++			if (computer->state() == ComputerControlInterface::State::Connected && isLeftOut(computer, feature) == false)
+ 			{
+@@ -987,5 +995,5 @@ void Ribbon::run(const QString& command)
+ 		const auto isOn = expected != m_expectedStates.constEnd() ? expected->on : connectedCount > 0 && activeCount == connectedCount;
+-		m_master.runFeature(isOn ? offFeature : feature);
++		const auto hasRun = m_master.runFeature(isOn ? offFeature : feature);
+ 
+-		if (connectedCount > 0)
++		if (hasRun && connectedCount > 0)
+ 		{
+@@ -1323,2 +1331,5 @@ void Ribbon::updateStates()
+ 			});
++			const auto totalCount = std::count_if(computers.begin(), computers.end(), [&entry](const ComputerControlInterface::Pointer& computer) {
++				return isLeftOut(computer, entry.feature) == false;
++			});
+ 			const auto expected = m_expectedStates.constFind(entry.feature.uid());
+@@ -1326,3 +1337,3 @@ void Ribbon::updateStates()
+ 			{
+-				const auto expectedCount = expected->on ? computers.size() : 0;
++				const auto expectedCount = expected->on ? totalCount : 0;
+ 				if (count == expectedCount || expected->age.elapsed() > MaximumConfirmationTime)
+@@ -1336,3 +1347,3 @@ void Ribbon::updateStates()
+ 			}
+-			entry.button->setChecked(count > 0 && count == computers.size());
++			entry.button->setChecked(count > 0 && count == totalCount);
+ 
+@@ -1340,3 +1351,3 @@ void Ribbon::updateStates()
+ 			entry.button->setBadge(count == 0 ? QString{} :
+-								   count == computers.size() ? QStringLiteral("\u2713") : QStringLiteral("%1/%2").arg(count).arg(computers.size()));
++								   count == totalCount ? QStringLiteral("\u2713") : QStringLiteral("%1/%2").arg(count).arg(totalCount));
+ 		}
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -5,2 +5,3 @@
+ #include <QMessageBox>
++#include <QPushButton>
+ 
+@@ -11,2 +12,3 @@
+ #include "ComputerMonitoringModel.h"
++#include "ExamRules.h"
+ #include "FeatureManager.h"
+@@ -15,2 +17,3 @@
+ #include "PluginManager.h"
++#include "Ribbon.h"
+ #include "UserConfig.h"
+@@ -266,5 +269,145 @@ void VeyonMaster::updateCurrentMode()
+ 
+-void VeyonMaster::runFeature(const Feature& feature)
++bool VeyonMaster::checkSelection(const QString& featureName)
+ {
++	// functions for computers which are off, for the whole class or only for this computer
++	static const QStringList otherFunctions{QStringLiteral("PowerOn"), QStringLiteral("MonitoringMode"), QStringLiteral("SaveAttendance"),
++											QStringLiteral("EditWebsiteLists"), QStringLiteral("OpenHandInFolder")};
++
++	const auto isStoppingDemo = isDemo(m_currentMode) && (featureName == QLatin1String("Whiteboard") || featureName.startsWith(QLatin1String("Share")) ||
++														   featureName.startsWith(QLatin1String("Demo")));
++	const auto selected = selectedComputerControlInterfaces();
++	if (selected.isEmpty() || otherFunctions.contains(featureName) || Ribbon::isSetting(featureName) || isStoppingDemo ||
++		std::any_of(selected.begin(), selected.end(), [](const ComputerControlInterface::Pointer& computer) {
++			return computer->state() == ComputerControlInterface::State::Connected; }))
++	{
++		return checkExams(featureName);
++	}
++
++	QMessageBox message(QMessageBox::Information, tr("Not connected"),
++						selected.size() == 1 ? tr("%1 is not connected.").arg(selected.constFirst()->computer().displayName()) :
++											   tr("The %1 selected computers are not connected.").arg(selected.size()),
++						QMessageBox::Ok, m_mainWindow);
++	message.setInformativeText(tr("Nothing has been opened or sent. Select another computer first."));
++	message.setDefaultButton(QMessageBox::Ok);
++
++	QPushButton* everyoneButton = nullptr;
++	if (featureName.startsWith(QLatin1String("ShareUserScreen")) == false)
++	{
++		message.setInformativeText(tr("Nothing has been opened or sent. Select another computer, or use this function for everyone."));
++		everyoneButton = message.addButton(tr("Use for everyone"), QMessageBox::ActionRole);
++	}
++	message.exec();
++
++	if (everyoneButton && message.clickedButton() == everyoneButton)
++	{
++		clearComputerSelection();
++		return checkExams(featureName);
++	}
++
++	return false;
++}
++
++
++
++bool VeyonMaster::checkExams(const QString& featureName)
++{
++	static const QStringList interruptingFunctions{
++		QStringLiteral("BlockInternet"), QStringLiteral("ApprovedWebsitesOnly"), QStringLiteral("BlockRestrictedWebsites"), QStringLiteral("BlockCamera"),
++		QStringLiteral("BlockPrinting"), QStringLiteral("MuteSound"), QStringLiteral("OpenWebsite"), QStringLiteral("StartApp"), QStringLiteral("AppsAndWebsites"),
++		QStringLiteral("ClosePrograms"), QStringLiteral("UpdateComputers"), QStringLiteral("CheckWindowsUpdates"), QStringLiteral("DistributeFiles"),
++		QStringLiteral("StudentRegister"), QStringLiteral("RequestStudentNames")};
++	// the exam is closed or opened again
++	static const QStringList endingFunctions{
++		QStringLiteral("ExamMode"), QStringLiteral("StartExam"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"), QStringLiteral("PowerDownNow"),
++		QStringLiteral("PowerDownConfirmed"), QStringLiteral("PowerDownDelayed"), QStringLiteral("InstallUpdatesAndPowerDown"), QStringLiteral("UserLogoff")};
++
++	m_leaveOutExams = false;
++
++	// the dialog of a demo has its own way to include them
++	const auto isEnding = endingFunctions.contains(featureName);
++	if (isEnding == false && interruptingFunctions.contains(featureName) == false)
++	{
++		return true;
++	}
++
++	ComputerControlInterface::setInterruptExams(false);
++
++	auto computers = commandComputerControlInterfaces();
++	computers.removeLocalHostInterfaces();
++
++	QStringList exams;
++	auto others = 0;
++	for (const auto& computer : std::as_const(computers))
++	{
++		if (computer->state() == ComputerControlInterface::State::Connected)
++		{
++			if (computer->activeFeatures().contains(ExamRules::examUid()))
++			{
++				exams.append(computer->computer().displayName());
++			}
++			else
++			{
++				++others;
++			}
++		}
++	}
++
++	if (exams.isEmpty())
++	{
++		return true;
++	}
++
++	QMessageBox message(QMessageBox::Question, tr("Exam mode"),
++						exams.size() == 1 ? tr("%1 is in exam mode.").arg(exams.constFirst()) : tr("%1 computers are in exam mode.").arg(exams.size()),
++						QMessageBox::Cancel, m_mainWindow);
++	const auto warning = isEnding ? tr("This function closes the exam or opens it again. Answers which have not been submitted may be lost.") :
++									tr("This function can interrupt the exam.");
++	message.setInformativeText(warning + QLatin1Char(' ') + tr("Would you like to leave out the computers in exam mode?"));
++	if (exams.size() > 1)
++	{
++		message.setDetailedText(exams.join(QStringLiteral(", ")));
++	}
++
++	QPushButton* othersButton = nullptr;
++	if (others > 0)
++	{
++		othersButton = message.addButton(tr("Leave them out"), QMessageBox::AcceptRole);
++	}
++	else
++	{
++		message.setInformativeText(warning + QLatin1Char(' ') + tr("Would you like to use it anyway?"));
++	}
++	const auto everyoneButton = message.addButton(others > 0 ? tr("Include them") : tr("Use it anyway"), QMessageBox::DestructiveRole);
++	message.setDefaultButton(othersButton ? othersButton : qobject_cast<QPushButton*>(message.button(QMessageBox::Cancel)));
++	message.exec();
++
++	ComputerControlInterface::setInterruptExams(message.clickedButton() == everyoneButton);
++	m_leaveOutExams = othersButton && message.clickedButton() == othersButton;
++
++	return message.clickedButton() == everyoneButton || m_leaveOutExams;
++}
++
++
++
++void VeyonMaster::leaveOutExams(ComputerControlInterfaceList& computers) const
++{
++	if (m_leaveOutExams)
++	{
++		computers.erase(std::remove_if(computers.begin(), computers.end(), [](const ComputerControlInterface::Pointer& computer) {
++							return computer->activeFeatures().contains(ExamRules::examUid()); }),
++						computers.end());
++	}
++}
++
++
++
++bool VeyonMaster::runFeature(const Feature& feature)
++{
++	if (checkSelection(feature.name()) == false)
++	{
++		return false;
++	}
++
+ 	auto computerControlInterfaces = commandComputerControlInterfaces();
++	leaveOutExams(computerControlInterfaces);
+ 
+@@ -281,3 +424,3 @@ void VeyonMaster::runFeature(const Feature& feature)
+ 	{
+-		return;
++		return false;
+ 	}
+@@ -326,2 +469,4 @@ void VeyonMaster::runFeature(const Feature& feature)
+ 	}
++
++	return true;
+ }
+@@ -359,2 +504,6 @@ bool VeyonMaster::chooseDemoAudience(const Feature& feature, ComputerControlInte
+ 	computerControlInterfaces = dialog.audience();
++	ComputerControlInterface::setInterruptExams(
++		std::any_of(computerControlInterfaces.begin(), computerControlInterfaces.end(), [](const ComputerControlInterface::Pointer& computer) {
++			return computer->activeFeatures().contains(ExamRules::examUid());
++		}));
+ 	if (isUserDemo)
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -76,2 +76,10 @@ public:
+ 
++	// Tells the teacher if only computers which are off are selected, nothing is opened or sent then. Returns whether
++	// the function can be used, e.g. because the teacher wants to use it for all computers instead.
++	bool checkSelection(const QString& featureName);
++	// asks what to do with computers in exam mode if the function would interrupt the exam
++	bool checkExams(const QString& featureName);
++	// what the teacher has answered
++	void leaveOutExams(ComputerControlInterfaceList& computers) const;
++
+ 	ComputerControlInterfaceList filteredComputerControlInterfaces() const override;
+@@ -95,3 +103,4 @@ public Q_SLOTS:
+ 
+-	void runFeature(const Feature& feature);
++	// returns false if the teacher has cancelled it, or if it is not possible
++	bool runFeature(const Feature& feature);
+ 	bool isDemo(Feature::Uid mode) const;
+@@ -116,2 +125,3 @@ private:
+ 	Feature::Uid m_currentMode;
++	bool m_leaveOutExams{false};
+ };
+diff --git a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+--- a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
++++ b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+@@ -276,2 +276,6 @@ QJsonObject StudentToolbarFeaturePlugin::state()
+ 	}
++	else if (exam)
++	{
++		// it goes on without a teacher
++	}
+ 	else if (m_absence.isValid() == false || m_absence.elapsed() > MaximumAbsence)
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -6,2 +6,3 @@
+ #include "BuiltinFeatures.h"
++#include "ExamRules.h"
+ #include "FeatureManager.h"
+@@ -60,3 +61,2 @@ QList<TeacherWatchPlugin::Restriction> TeacherWatchPlugin::restrictions()
+ 		{uid("868744e0-be3f-45de-a74c-c08f09e1280d"), uid("868744e0-be3f-45de-a74c-c08f09e1280d"), 5},
+-		{uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0"), uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0"), 1, true},
+ 	};
+@@ -216,3 +216,3 @@ void TeacherWatchPlugin::check()
+ 			m_teacherHasLeft = false;
+-			liftRestrictions(true);
++			liftRestrictions();
+ 		}
+@@ -225,3 +225,3 @@ void TeacherWatchPlugin::check()
+ 	{
+-		liftRestrictions(m_lastTeacherMessage.elapsed() > ExamTimeout);
++		liftRestrictions();
+ 	}
+@@ -306,3 +306,3 @@ void TeacherWatchPlugin::wakeScreen()
+ 
+-void TeacherWatchPlugin::liftRestrictions(bool includeExam)
++void TeacherWatchPlugin::liftRestrictions()
+ {
+@@ -324,3 +324,6 @@ void TeacherWatchPlugin::liftRestrictions(bool includeExam)
+ 	{
+-		if (activeFeatures.contains(restriction.activeFeature) && (restriction.isExam == false || includeExam))
++		// changing the list of websites reloads the browser, it is done as soon as the exam has been finished
++		static const Feature::Uid websiteLists("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84");
++		if (activeFeatures.contains(restriction.activeFeature) &&
++			(restriction.feature != websiteLists || activeFeatures.contains(ExamRules::examUid()) == false))
+ 		{
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.h b/plugins/teacherwatch/TeacherWatchPlugin.h
+--- a/plugins/teacherwatch/TeacherWatchPlugin.h
++++ b/plugins/teacherwatch/TeacherWatchPlugin.h
+@@ -99,3 +99,2 @@ private:
+ 		int command;
+-		bool isExam{false};
+ 	};
+@@ -114,3 +113,4 @@ private:
+ 	static void wakeScreen();
+-	void liftRestrictions(bool includeExam);
++	// an exam goes on without a teacher, students would lose their answers
++	void liftRestrictions();
+ 
+@@ -125,4 +125,2 @@ private:
+ 	static constexpr qint64 Timeout = 3 * 60 * 1000;
+-	// ending an exam closes it
+-	static constexpr qint64 ExamTimeout = 10 * 60 * 1000;
+ 	// Veyon Master sends messages more often than this
+diff --git a/core/src/ExamRules.h b/core/src/ExamRules.h
+new file mode 100644
+--- /dev/null
++++ b/core/src/ExamRules.h
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include "FeatureMessage.h"
++
++// Decides what would interrupt a student who is doing an exam. Computers in exam mode do not accept it unless the
++// teacher has said so. Locking, chatting, ending restrictions and stopping a demo are always possible.
++class ExamRules
++{
++public:
++	static const Feature::Uid& examUid()
++	{
++		static const Feature::Uid uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0");
++		return uid;
++	}
++
++	static bool isStartOfExam(const FeatureMessage& message)
++	{
++		return message.featureUid() == examUid() && message.command<int>() == 0;
++	}
++
++	static bool isAllowedByTeacher(const FeatureMessage& message)
++	{
++		return message.argument(AllowedByTeacher).toBool();
++	}
++
++	static void allow(FeatureMessage& message)
++	{
++		message.addArgument(AllowedByTeacher, true);
++	}
++
++	static bool interruptsExam(const FeatureMessage& message)
++	{
++		static const FeatureUidList restrictions{
++			Feature::Uid("3c44749d-abb3-4f46-b5c7-314ab847d7fa"), // Internet
++			Feature::Uid("b25bef40-e9f5-4fda-b6cb-7a226bee4a67"), // camera
++			Feature::Uid("0afa0b1b-40dd-4d1f-a3dd-5716effcb7aa"), // printing
++			Feature::Uid("7be4c1f8-03da-4e67-95b2-d8a60f4e2c71")  // sound
++		};
++		static const Feature::Uid websiteLists("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84");
++		static const FeatureUidList programs{
++			Feature::Uid("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c"), // open website
++			Feature::Uid("da9ca56a-b2ad-4fff-8f8a-929b2927b442"), // start program
++			Feature::Uid("c27f4e90-1d8b-4a36-9f52-e06b8d73a1c4")  // close programs
++		};
++		static const FeatureUidList updates{
++			Feature::Uid("7c1f0a52-6d3e-4b8a-9e47-2b5d8c0f1a63"), // Veyon
++			Feature::Uid("5d9a3e17-c284-4b6f-91d0-8e7f2a4c6b35")  // Windows
++		};
++
++		static const FeatureUidList power{
++			Feature::Uid("4f7d98f0-395a-4fff-b968-e49b8d0f748c"), // restart
++			Feature::Uid("6f5a27a0-0e2f-496e-afcc-7aae62eede10"), // all ways to shut down
++			Feature::Uid("a88039f2-6716-40d8-b4e1-9f5cd48e91ed"),
++			Feature::Uid("09bcb3a1-fc11-4d03-8cf1-efd26be8655b"),
++			Feature::Uid("ea2406be-d5c7-42b8-9f04-53469d3cc34c"),
++			Feature::Uid("352de795-7fc4-4850-bc57-525bcb7033f5"),
++			Feature::Uid("7311d43d-ab53-439e-a03a-8cb25f7ed526")  // sign out of Windows
++		};
++		static const Feature::Uid studentRegister("9d3f7f0b-5a7e-4f3b-9d53-0b8f6a1c2e47");
++		static const Feature::Uid distributeFiles("4a70bd5a-fab2-4a4b-a92a-a1e81d2b75ed");
++		static constexpr auto OpenFolder = 4;
++
++		const auto uid = message.featureUid();
++		const auto command = message.command<int>();
++		return (restrictions.contains(uid) && command == 0) ||
++			   (uid == websiteLists && message.argument(0).toInt() != 0) ||
++			   (demos().contains(uid) && command == StartDemo) ||
++			   programs.contains(uid) || power.contains(uid) ||
++			   (uid == studentRegister && command == 0) ||
++			   (uid == distributeFiles && command == OpenFolder) ||
++			   // it would be opened again, and the answers would be lost
++			   isStartOfExam(message) ||
++			   (updates.contains(uid) && command == 1);
++	}
++
++	static const FeatureUidList& demos()
++	{
++		static const FeatureUidList uids{
++			Feature::Uid("7b6231bd-eb89-45d3-af32-f70663b2f878"), // full screen
++			Feature::Uid("ae45c3db-dc2e-4204-ae8b-374cdab8c62c")  // window
++		};
++		return uids;
++	}
++
++	static constexpr auto StopDemo = 3;
++
++private:
++	static constexpr auto StartDemo = 2;
++	// far away from the arguments of the functions
++	static constexpr auto AllowedByTeacher = 99;
++};

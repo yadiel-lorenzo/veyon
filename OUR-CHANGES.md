@@ -49,9 +49,13 @@ They are the result of problems in real classes. Check them after every update.
 
 - **The last command counts**, no matter if it comes from Veyon Master or the app. Blocking the Internet replaces the website lists and the other way round.
 - **Lock and full screen demo** can be active together. The newest one is in front (`LockWidget::bringToFront`, window property `VeyonFrontWindowStartTime`), the other one comes back. Starting or stopping a demo does not unlock. Unlocking does not stop a demo of the app.
+- A demo in a window takes part in this as well (`LockWidget::addWindowDemo`).
+- **Exams are not interrupted.** `core/src/ExamRules.h` has the list of what a computer refuses during an exam; the app has the same list in `Features.interruptsExam`. The teacher can include these computers on purpose (argument 99 of the message). Lock is always accepted.
+- An exam goes on when all teachers are disconnected. Only the teacher (End exam) or the student (Ctrl+Alt+Del) ends it.
+- Nothing is opened if only computers which are off are selected (`VeyonMaster::checkSelection`).
 - A new demo replaces the current one. A computer can show its screen to two teachers (`DemoServer::addAccessToken`).
 - There is only one student toolbar. Programs open below it, and it never covers a lock or a demo.
-- Without a teacher there is no toolbar, and help, chat and turn in are disabled. All restrictions end.
+- Without a teacher there is no toolbar, and help, chat and turn in are disabled. All restrictions end, except an exam.
 - No programs which run all the time. Timers only run while they are needed.
 - Never lock or control the computer of the teacher.
 - Private keys, passwords and the signing key of the app never go into this repository or to computers of students.
