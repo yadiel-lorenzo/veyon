@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.74",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.74/veyon-4.11.7.74-win64-setup.exe",
-  "sha256": "ddfc4b3907e4d455c071effd83e79b489387ab5d5975e86bead1813d6257f574",
-  "notes": "Exam: Windows Explorer is restarted if the taskbar does not come back, and the student toolbar disappears at once\nRound arrows at the left and the right go to the previous or the next computer when you view or control a computer\nCtrl+Alt+Del and the lock screen: the first new picture arrives sooner\n"
+  "version": "4.11.7.77",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.77/veyon-4.11.7.77-win64-setup.exe",
+  "sha256": "7ed4452c108c8e67d5a038e02b86863b483bd77c6c075aeda43915db6005d61e",
+  "notes": "Exam: the page does not jump when students click, and the taskbar always comes back\nRight-click a computer: Free computer (unlock, stop demo, close chat, allow everything) and Restart Veyon\nA message if a computer is disconnected during an exam\nA demo closes by itself after 30 seconds if the teacher's computer disappears, and opens again when it is back\nThe picture follows Ctrl+Alt+Del and the lock screen faster\nThe chat and exam pictures disappear when they are closed\nFewer tabs: Home, Share, Restrict, Class, Computers\n"
 }
