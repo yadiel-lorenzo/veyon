@@ -1,0 +1,108 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -16,2 +16,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Exam page** in the student toolbar takes students back to the first page of the exam, they stay signed in. The **right mouse button** is turned off during an exam.
++- The **taskbar** comes back if an exam is closed right after it has been started.
+ - **Full screen demo**: the mouse and the keyboard of the students stay off, also if the computer is unlocked while the demo is shown.
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -345,9 +345,22 @@ void ExamFeaturePlugin::endLockdown()
+ 
+-	QTimer::singleShot(EndLockdownDelay, this, [this]() {
++	checkTaskbar(TaskbarAttempts);
++}
++
++
++
++void ExamFeaturePlugin::checkTaskbar(int attempts)
++{
++	QTimer::singleShot(EndLockdownDelay, this, [this, attempts]() {
+ 		const auto user = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
+-		if (m_examStarted == false && user.isEmpty() == false && ExamLockdown::isShellRunning() == false)
++		if (m_examStarted || user.isEmpty() || ExamLockdown::isTaskbarRunning())
++		{
++			return;
++		}
++
++		vWarning() << "starting the taskbar again";
++		VeyonCore::platform().coreFunctions().runProgramAsUser(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe"), {},
++															   user, VeyonCore::platform().coreFunctions().activeDesktopName());
++		if (attempts > 1)
+ 		{
+-			vWarning() << "starting the taskbar again";
+-			VeyonCore::platform().coreFunctions().runProgramAsUser(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe"), {},
+-																   user, VeyonCore::platform().coreFunctions().activeDesktopName());
++			checkTaskbar(attempts - 1);
+ 		}
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -127,3 +127,5 @@ private:
+ 	void endLockdown();
++	void checkTaskbar(int attempts);
+ 	static constexpr int EndLockdownDelay = 10000;
++	static constexpr int TaskbarAttempts = 3;
+ 	static constexpr int LeaveMessageTime = 15000;
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -231,2 +231,3 @@ void ExamLockdown::start()
+ 	m_closeShellDelay = 0;
++	m_shellClosed = false;
+ 
+@@ -277,2 +278,8 @@ void ExamLockdown::stop()
+ 
++	// an exam which is ended right after its start: the taskbar is still there, but it is about to disappear
++	for (int time = 0; m_shellClosed && time < MaximumCloseShellTime && FindWindowW(L"Shell_TrayWnd", nullptr); time += CloseShellCheckInterval)
++	{
++		Sleep(CloseShellCheckInterval);
++	}
++
+ 	if (FindWindowW(L"Shell_TrayWnd", nullptr))
+@@ -475,2 +482,3 @@ void ExamLockdown::closeShell()
+ 		m_closeShellDelay = CloseShellInterval;
++		m_shellClosed = true;
+ 		PostMessageW(taskbar, QuitMessage, 0, 0);
+@@ -543,18 +551,8 @@ bool ExamLockdown::restoreTaskManager()
+ 
+-bool ExamLockdown::isShellRunning()
++// The program of the taskbar may still be running without it, e.g. because of open folders.
++bool ExamLockdown::isTaskbarRunning()
+ {
+ #ifdef Q_OS_WIN
+-	DWORD ownSession = 0;
+-	ProcessIdToSessionId(GetCurrentProcessId(), &ownSession);
+-
+-	const auto allProcesses = processes();
+-	for (auto it = allProcesses.constBegin(); it != allProcesses.constEnd(); ++it)
+-	{
+-		DWORD session = 0;
+-		if (it.value() == QStringLiteral("explorer.exe") && ProcessIdToSessionId(it.key(), &session) && session == ownSession)
+-		{
+-			return true;
+-		}
+-	}
+-	return false;
++	const auto taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
++	return taskbar && IsWindowVisible(taskbar);
+ #else
+diff --git a/plugins/exam/ExamLockdown.h b/plugins/exam/ExamLockdown.h
+--- a/plugins/exam/ExamLockdown.h
++++ b/plugins/exam/ExamLockdown.h
+@@ -26,3 +26,3 @@ public:
+ 	static bool restoreTaskManager();
+-	static bool isShellRunning();
++	static bool isTaskbarRunning();
+ 	// closes the screen of Ctrl+Alt+Del, only Veyon Server is able to do this
+@@ -43,2 +43,5 @@ private:
+ 	static constexpr int CloseShellInterval = 5000;
++	// closing the taskbar takes some seconds on slow computers
++	static constexpr int MaximumCloseShellTime = 8000;
++	static constexpr int CloseShellCheckInterval = 100;
+ 
+@@ -48,2 +51,3 @@ private:
+ 	int m_closeShellDelay{0};
++	bool m_shellClosed{false};
+ 	QList<quintptr> m_minimizedWindows;
