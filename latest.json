@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.70",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.70/veyon-4.11.7.70-win64-setup.exe",
-  "sha256": "a8fb911ee8b3fbcaae3a2dbef627346d52c67057325c231a4a2b95f4d8322585",
-  "notes": "Exam mode: demos, limits, websites, programs and shutting down do not interrupt an exam. You are asked whether to leave out these students or to include them\nAn exam stays open if Veyon Master or the app is closed or disconnected\nStarting an exam allows the Internet, and late students can start without opening the exam again for the others\nIf the selected computer is not connected, nothing is opened and you are told so\nA demo in a window is shown on locked computers too\n"
+  "version": "4.11.7.71",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.71/veyon-4.11.7.71-win64-setup.exe",
+  "sha256": "a4a36f25eed04dcd1365eef3b63f48b9e318022bb09a4297c9a09b29425998d9",
+  "notes": "Close chat in Messages closes the chat of the students, also if the app has opened it. It closes by itself when the teacher leaves\nExam: a button in the student toolbar goes back to the first page, and the right mouse button is off\nFull screen demo: mouse and keyboard stay off, also if the computer is unlocked during the demo\nLog in remembers the last user name, never the password\n"
 }
