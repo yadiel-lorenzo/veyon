@@ -1,7 +1,7 @@
 {
-  "code": 18,
-  "version": "0.18",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.18/Veyon-Teacher.apk",
-  "sha256": "d8666ba7d1f0d27fce02c68aca50e1ece31798508dba79bd53255a84aee33783",
-  "notes": "- Student toolbar: tap Register > \"Student toolbar, your name and room\" to write your name and room number and to show the bar when only the app is connected.\n- You get an alert when a student leaves an exam with Ctrl+Alt+Del (needs the newest Veyon on the PCs).\n- The buttons are in a better order. If you have moved buttons, your own order stays.\n"
+  "code": 19,
+  "version": "0.19",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.19/Veyon-Teacher.apk",
+  "sha256": "a1baf3bc88d9fcee3729b9381bc68567f205d11025cb55162f8b73fde3383210",
+  "notes": "- \"Student toolbar, your name and room\" is in the settings now (the gear at the top).\n"
 }
