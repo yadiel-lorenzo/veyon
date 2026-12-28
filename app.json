@@ -1,7 +1,7 @@
 {
-  "code": 19,
-  "version": "0.19",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.19/Veyon-Teacher.apk",
-  "sha256": "a1baf3bc88d9fcee3729b9381bc68567f205d11025cb55162f8b73fde3383210",
-  "notes": "- \"Student toolbar, your name and room\" is in the settings now (the gear at the top).\n"
+  "code": 20,
+  "version": "0.20",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.20/Veyon-Teacher.apk",
+  "sha256": "fe7555af4d5d53db66074728aba76d23c9f4b7daac64281e6c44334723bff1de",
+  "notes": "- The three dots open a menu now: Settings and Exit. Exit disconnects from the PCs, so students do not see a teacher anymore.\n"
 }
