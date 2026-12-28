@@ -1,0 +1,251 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1 +1,3 @@
+-- New buttons when you view or control a PC: "Get clipboard" copies the text from the PC to your phone, "Send clipboard" sends the text you have copied to the PC.
++- Student toolbar: tap Register > "Student toolbar, your name and room" to write your name and room number and to show the bar when only the app is connected.
++- You get an alert when a student leaves an exam with Ctrl+Alt+Del (needs the newest Veyon on the PCs).
++- The buttons are in a better order. If you have moved buttons, your own order stays.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -44,6 +44,7 @@
+     static final UUID CLOSE_PROGRAMS = id("c27f4e90-1d8b-4a36-9f52-e06b8d73a1c4");
+     static final UUID WINDOWS_UPDATE = id("5d9a3e17-c284-4b6f-91d0-8e7f2a4c6b35");
+ 
++    static final UUID TOOLBAR = id("92c5d7e1-3f60-4b8d-a1e9-7c04b6f2d835");
+     static final UUID CHAT = id("868744e0-be3f-45de-a74c-c08f09e1280d");
+ 
+     static final UUID CLIPBOARD = id("8fa73e19-3d66-4d59-9783-c2a1bb07e20e");
+@@ -60,7 +61,8 @@
+     static final int UPDATE_QUERY = 0, UPDATE_START = 1, UPDATE_STATE = 2, WINDOWS_UPDATE_CHECK = 5;
+     static final int DEMO_SERVER_START = 0, DEMO_SERVER_STOP = 1, DEMO_START = 2, DEMO_STOP = 3;
+     static final int DEMO_PORT = 11400;
+-    static final int EXAM_START = 0, EXAM_END = 1;
++    static final int EXAM_START = 0, EXAM_END = 1, EXAM_STUDENT_LEFT = 4;
++    static final int TOOLBAR_HELLO = 0, TOOLBAR_SET_INFO = 1;
+     static final int REGISTER_OPEN = 0, REGISTER_SIGN_OUT = 2, REGISTER_NAME = 3, REGISTER_CLOSE = 4;
+ 
+     /** In front of a website which is opened in a private window. */
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -30,6 +30,7 @@
+ import android.widget.AdapterView;
+ import android.widget.BaseAdapter;
+ import android.widget.Button;
++import android.widget.CheckBox;
+ import android.widget.EditText;
+ import android.widget.FrameLayout;
+ import android.widget.GridView;
+@@ -286,6 +287,7 @@
+         }
+         try {
+             room.setStudentsCanWrite(!store.text("studentChat", "1").equals("0"), false);
++            applyToolbar();
+             room.configure(store.loadLogin(), store.prefix(), store.computers());
+         } catch (Exception e) {
+             store.removeLogin();
+@@ -830,6 +832,10 @@
+                 }
+             }
+         }
++        // screens, limits, messages, class, computers: the same groups as in Veyon Master
++        if (order.isEmpty()) {
++            Collections.addAll(order, 0, 1, 6, 2, 4, 12, 3, 11, 7, 8, 5, 9, 10);
++        }
+         for (int i = 0; i < count; i++) {
+             if (!order.contains(i)) {
+                 order.add(i);
+@@ -899,6 +905,16 @@
+         }
+     }
+ 
++    @Override
++    public void onExamLeft(final Room.Computer computer) {
++        alertTeacher();
++        if (!visible) {
++            StayService.notifyExam(this, computer.title());
++        } else {
++            info("A student has left the exam", computer.student.isEmpty() ? computer.name : computer.student + " (" + computer.name + ")");
++        }
++    }
++
+     /** Sound and vibration for help requests and messages. */
+     private void alertTeacher() {
+         if (store.helpSound()) {
+@@ -1136,8 +1152,8 @@
+                         form("Your name in the chat", "Students see it in front of your messages.", input, "Save", new Runnable() {
+                             @Override
+                             public void run() {
+-                                String name = Chat.sanitize(input.getText().toString());
+-                                store.saveText("chatName", name.length() > 60 ? name.substring(0, 60) : name);
++                                store.saveText("chatName", shortText(input));
++                                applyToolbar();
+                             }
+                         });
+                         break;
+@@ -2349,9 +2365,13 @@
+     }
+ 
+     private void register(final List<Room.Computer> list) {
+-        choose("Student register", new String[]{"Open register (ask for names)", "Close register (keep names)", "Sign out students"}, new Choice() {
++        choose("Student register", new String[]{"Open register (ask for names)", "Close register (keep names)", "Sign out students", "Student toolbar, your name and room"}, new Choice() {
+             @Override
+             public void onChosen(int index) {
++                if (index == 3) {
++                    toolbar();
++                    return;
++                }
+                 if (index == 0) {
+                     send(list, Features.REGISTER, Features.REGISTER_OPEN, Features.NO_ARGUMENTS, "Asking for names on ");
+                 } else if (index == 1) {
+@@ -2368,6 +2388,42 @@
+         });
+     }
+ 
++    private void applyToolbar() {
++        room.setToolbar(store.text("toolbar", "0").equals("1"), store.text("chatName", ""), store.text("roomNumber", ""));
++    }
++
++    /** The bar at the top of the screens of the students. Veyon Master turns it on, too. */
++    private void toolbar() {
++        final EditText name = input(store.text("chatName", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
++        name.setHint("Teacher name");
++        final EditText number = input(store.text("roomNumber", ""), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        number.setHint("Room number");
++        final CheckBox show = new CheckBox(this);
++        show.setText("Show the toolbar when only this app is connected");
++        show.setTextColor(Tile.TEXT);
++        show.setMinHeight(dp(48));
++        show.setChecked(store.text("toolbar", "0").equals("1"));
++        LinearLayout content = column();
++        content.addView(name);
++        content.addView(number);
++        content.addView(show);
++        form("Student toolbar", "The bar at the top of the students' screens shows your name and the room. Veyon Master has its own switch for the bar.", content, "Save", new Runnable() {
++            @Override
++            public void run() {
++                store.saveText("chatName", shortText(name));
++                store.saveText("roomNumber", shortText(number));
++                store.saveText("toolbar", show.isChecked() ? "1" : "0");
++                applyToolbar();
++                snack("Saved", null);
++            }
++        });
++    }
++
++    private static String shortText(EditText view) {
++        String text = Chat.sanitize(view.getText().toString());
++        return text.length() > 60 ? text.substring(0, 60) : text;
++    }
++
+     private void closePrograms(final List<Room.Computer> list) {
+         confirm("Close all programs on " + describe(list) + "?", "Programs with work that is not saved ask the student first.", "Close programs", new Runnable() {
+             @Override
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -25,6 +25,8 @@
+         void onScreen(Computer computer);
+         void onComputersFound();
+         void onHelpNeeded(Computer computer);
++        /** The student has left the exam with Ctrl+Alt+Del. */
++        void onExamLeft(Computer computer);
+         /** @param text the message, or null if the student has only opened the chat */
+         void onChat(Computer computer, String text, boolean wholeClass);
+     }
+@@ -46,6 +48,8 @@
+         boolean clipboardPicture;
+         /** The computer is ready for the chat and knows that this teacher takes part. */
+         boolean chatReady, chatJoined;
++        /** The computer has a toolbar for students. */
++        boolean toolbarReady, toolbarSent;
+         boolean updating;
+         Set<UUID> active = new HashSet<UUID>();
+         boolean denied;
+@@ -115,6 +119,8 @@
+     /** Messages for everyone. */
+     final Chat classChat = new Chat();
+     private boolean studentsCanWrite = true;
++    private boolean toolbar;
++    private String teacherName = "", roomNumber = "";
+     private Login login;
+     private String prefix = "";
+     private boolean active, scanning, slow;
+@@ -335,6 +341,7 @@
+     private void connect(final Computer computer) {
+         disconnect(computer);
+         computer.chatReady = computer.chatJoined = false;
++        computer.toolbarReady = computer.toolbarSent = false;
+         computer.client = new Client(computer.address, Client.PORT, login, computer.viewer != null ? VIEWER_WIDTH : THUMBNAIL_WIDTH,
+                 computer.viewer != null ? VIEWER_INTERVAL : slow ? SLOW_INTERVAL : THUMBNAIL_INTERVAL, new Client.Listener() {
+             @Override
+@@ -429,6 +436,23 @@
+         }
+     }
+ 
++    /** What the toolbar at the top of the screens of the students shows. */
++    void setToolbar(boolean on, String teacher, String number) {
++        toolbar = on;
++        teacherName = teacher;
++        roomNumber = number;
++        for (Computer computer : computers) {
++            computer.toolbarSent = false;
++            sendToolbar(computer);
++        }
++    }
++
++    private void sendToolbar(Computer computer) {
++        if (computer.toolbarReady && !computer.toolbarSent && computers.contains(computer) && computer.isConnected()) {
++            computer.toolbarSent = computer.client.send(Features.TOOLBAR, Features.TOOLBAR_SET_INFO, Features.arguments(toolbar, teacherName, roomNumber, computer.name));
++        }
++    }
++
+     /** @param tell true to change it on the computers as well */
+     void setStudentsCanWrite(boolean on, boolean tell) {
+         studentsCanWrite = on;
+@@ -480,6 +504,15 @@
+             if (command == Features.CLIPBOARD_ANSWER) {
+                 observer.onClipboard(computer);
+             }
++        } else if (feature.equals(Features.TOOLBAR) && command == Features.TOOLBAR_HELLO) {
++            computer.toolbarReady = true;
++            sendToolbar(computer);
++            return;
++        } else if (feature.equals(Features.EXAM) && command == Features.EXAM_STUDENT_LEFT) {
++            if (computers.contains(computer)) {
++                observer.onExamLeft(computer);
++            }
++            return;
+         } else if (feature.equals(Features.HELP) && command == Features.HELP_STATE) {
+             boolean help = Boolean.TRUE.equals(arguments.get("0"));
+             boolean asked = help && !computer.help;
+@@ -535,6 +568,7 @@
+         }
+         sort();
+         joinChat(computer);
++        sendToolbar(computer);
+         if (!scanning) {
+             observer.onComputersFound();
+         }
+--- a/src/io/github/yadiellorenzo/veyonteacher/StayService.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/StayService.java
+@@ -64,6 +64,16 @@
+         }
+     }
+ 
++    static void notifyExam(Context context, String student) {
++        try {
++            ((NotificationManager) context.getSystemService(NOTIFICATION_SERVICE)).notify(student.hashCode() | 0x400,
++                    builder(context, HELP, "Help requests", 4).setSmallIcon(R.drawable.ic_exam).setContentTitle(student + " has left the exam")
++                            .setContentText("Tap to open Veyon Teacher.").setAutoCancel(true).setPriority(Notification.PRIORITY_HIGH).build());
++        } catch (Exception ignored) {
++            // notifications are not allowed
++        }
++    }
++
+     /** Shows a message of a student while another app is open. */
+     static void notifyChat(Context context, String student, String text) {
+         try {
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-17
++18
