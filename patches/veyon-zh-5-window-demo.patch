@@ -1,0 +1,82 @@
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -20,2 +20,3 @@ namespace {
+ constexpr auto StartTimeProperty = L"VeyonFrontWindowStartTime";
++constexpr auto WindowDemoProperty = L"VeyonWindowDemo";
+ 
+@@ -42,3 +43,4 @@ FrontWindows findFrontWindows(HWND own)
+ 		{
+-			result.other = true;
++			// a demo in a window does not turn off any input devices
++			result.other = result.other || GetPropW(window, WindowDemoProperty) == nullptr;
+ 			// the time starts again at 0 after some weeks
+@@ -55,2 +57,15 @@ FrontWindows findFrontWindows(HWND own)
+ 
++void setStartTime(HWND window)
++{
++	SetPropW(window, StartTimeProperty, reinterpret_cast<HANDLE>(quintptr(GetTickCount() | 1)));
++}
++
++void setAlwaysOnTop(HWND window, bool onTop)
++{
++	if (((GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != onTop)
++	{
++		SetWindowPos(window, onTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++	}
++}
++
+ }
+@@ -96,3 +111,3 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 	{
+-		SetPropW(HWND(winId()), StartTimeProperty, reinterpret_cast<HANDLE>(quintptr(GetTickCount() | 1)));
++		setStartTime(HWND(winId()));
+ 	}
+@@ -141,2 +156,11 @@ LockWidget::~LockWidget()
+ #ifdef Q_OS_WIN
++	if (m_mode != SignInScreen)
++	{
++		// students can use other programs next to the demo again
++		const auto demo = findFrontWindows(HWND(winId())).newer;
++		if (demo && GetPropW(demo, WindowDemoProperty))
++		{
++			setAlwaysOnTop(demo, false);
++		}
++	}
+ 	RemovePropW(HWND(winId()), StartTimeProperty);
+@@ -157,2 +181,15 @@ LockWidget::~LockWidget()
+ 
++void LockWidget::addWindowDemo(QWidget* window)
++{
++#ifdef Q_OS_WIN
++	const auto handle = HWND(window->winId());
++	SetPropW(handle, WindowDemoProperty, reinterpret_cast<HANDLE>(quintptr(1)));
++	setStartTime(handle);
++#else
++	Q_UNUSED(window)
++#endif
++}
++
++
++
+ void LockWidget::bringToFront()
+@@ -172,2 +209,4 @@ void LockWidget::bringToFront()
+ 		{
++			// a window can only be directly behind another one of the same kind
++			setAlwaysOnTop(windows.newer, true);
+ 			SetWindowPos(HWND(winId()), windows.newer, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+diff --git a/core/src/LockWidget.h b/core/src/LockWidget.h
+--- a/core/src/LockWidget.h
++++ b/core/src/LockWidget.h
+@@ -26,2 +26,4 @@ public:
+ 
++	// a demo in a window is shown in front of a lock which has been there before
++	static void addWindowDemo(QWidget* window);
+ 
+diff --git a/plugins/demo/DemoClient.cpp b/plugins/demo/DemoClient.cpp
+--- a/plugins/demo/DemoClient.cpp
++++ b/plugins/demo/DemoClient.cpp
+@@ -40,2 +40,3 @@ DemoClient::DemoClient(const QString& host, int port, bool fullscreen, QRect vie
+ 		m_toplevel->show();
++		LockWidget::addWindowDemo(m_toplevel);
+ 	}
