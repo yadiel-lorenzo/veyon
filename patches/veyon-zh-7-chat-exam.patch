@@ -1,0 +1,521 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -15,2 +15,6 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Exam mode**: demos, limits, websites, programs, files, updates and shutting down do not interrupt an exam. Starting the exam for students who are late does not open it again for the others. Veyon Master asks whether to leave out the students in exam mode or to include them, and the list of a demo leaves them out at first. Locking is always possible.
++- **Exam page** in the student toolbar takes students back to the first page of the exam, they stay signed in. The **right mouse button** is turned off during an exam.
++- **Full screen demo**: the mouse and the keyboard of the students stay off, also if the computer is unlocked while the demo is shown.
++- **Log in** remembers the last user name. The password is not saved.
++- **Close chat** (in Messages) closes the chat on the computers of the students, also if it has been opened with the app. The chat also closes when the teacher who has written leaves.
+ - **Starting an exam** allows the Internet and all websites on these computers, otherwise the exam could not be opened.
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -201,3 +201,4 @@ void LockWidget::bringToFront()
+ 
+-		if (m_otherVisible && windows.other == false && m_mode != NoBackground)
++		// the lock or the demo which has ended has turned them on
++		if (m_otherVisible && windows.other == false)
+ 		{
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -47,2 +47,3 @@ StudentToolbar::StudentToolbar() :
+ 	m_handIn(createButton(QStringLiteral("handIn"), ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Turn in"), tr("Send files to your teacher"))),
++	m_examPage(createButton(QStringLiteral("examPage"), ThemeIcons::picture(ThemeIcons::Picture::Refresh), tr("Exam page"), tr("Go back to the first page of the exam"))),
+ 	m_help(createButton(QStringLiteral("help"), ThemeIcons::picture(ThemeIcons::Picture::LifeRing), tr("Ask for help"), {})),
+@@ -121,3 +122,3 @@ StudentToolbar::StudentToolbar() :
+ 	}
+-	for (auto button : {m_internet, m_handIn, m_help, m_chat})
++	for (auto button : {m_internet, m_handIn, m_examPage, m_help, m_chat})
+ 	{
+@@ -148,2 +149,4 @@ StudentToolbar::StudentToolbar() :
+ 	connect(m_chat, &QToolButton::clicked, this, &StudentToolbar::chatRequested);
++	connect(m_examPage, &QToolButton::clicked, this, &StudentToolbar::examPageRequested);
++	m_examPage->hide();
+ 
+@@ -242,2 +245,3 @@ void StudentToolbar::setState(const QJsonObject& state)
+ 	}
++	m_examPage->setVisible(m_exam);
+ 
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -31,2 +31,3 @@ Q_SIGNALS:
+ 	void helpRequested();
++	void examPageRequested();
+ 
+@@ -71,2 +72,3 @@ private:
+ 	QToolButton* m_handIn;
++	QToolButton* m_examPage;
+ 	QToolButton* m_help;
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -326,2 +326,5 @@ void SystemTrayIcon::updateToolbar(const QJsonObject& state, VeyonWorkerInterfac
+ 		connect(m_toolbar, &StudentToolbar::helpRequested, m_helpAction, &QAction::trigger);
++		connect(m_toolbar, &StudentToolbar::examPageRequested, this, [this, &worker]() {
++			worker.sendFeatureMessageReply(FeatureMessage{m_systemTrayIconFeature.uid(), Notification::ExamPageRequested});
++		});
+ 	}
+diff --git a/core/src/SystemTrayIcon.h b/core/src/SystemTrayIcon.h
+--- a/core/src/SystemTrayIcon.h
++++ b/core/src/SystemTrayIcon.h
+@@ -39,3 +39,5 @@ public:
+ 		// files chosen in Windows Explorer
+-		FilesShared
++		FilesShared,
++		// the student wants to go back to the first page
++		ExamPageRequested
+ 	};
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -90,2 +90,3 @@ const QHash<QString, FeaturePicture>& featurePictures()
+ 		{QStringLiteral("StudentChat"), {Picture::Callout, Badge::Check}},
++		{QStringLiteral("CloseChat"), {Picture::Callout, Badge::Cross}},
+ 		{QStringLiteral("StudentToolbar"), {Picture::Monitor}},
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -197,3 +197,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		{tr("Send/Receive"),
+-		 {{tr("Messages"), {q("ClassChat"), q("TextMessage"), studentChatCommand()}},
++		 {{tr("Messages"), {q("ClassChat"), q("CloseChat"), q("TextMessage"), studentChatCommand()}},
+ 		  {tr("Files"), {q("DistributeFiles"), q("FileCollect")}},
+@@ -287,3 +287,3 @@ QList<Ribbon::CommandMenu> Ribbon::commandMenus()
+ 		{QStringLiteral("MenuChat"), tr("Messages"), ThemeIcons::picture(Picture::Callout),
+-		 {QStringLiteral("ClassChat"), QStringLiteral("TextMessage"), {}, studentChatCommand()}},
++		 {QStringLiteral("ClassChat"), QStringLiteral("CloseChat"), QStringLiteral("TextMessage"), {}, studentChatCommand()}},
+ 		{QStringLiteral("MenuFiles"), tr("Files"), ThemeIcons::picture(Picture::FolderFiles),
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -83,2 +83,6 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	auto clearButton = new QPushButton(tr("Clear history"), this);
++	auto closeButton = new QPushButton(tr("Close chat"), this);
++	closeButton->setToolTip(tr("Close this window and the chat on the computers of the students"));
++	closeButton->setAutoDefault(false);
++	connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
+ 	clearButton->setToolTip(tr("Delete all messages here and on the computers of the students"));
+@@ -101,2 +105,3 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	optionsLayout->addWidget(clearButton);
++	optionsLayout->addWidget(closeButton);
+ 
+@@ -416,5 +421,9 @@ void ChatMasterWindow::sendCommand(Command command)
+ {
+-	for (const auto& controlInterface : controlInterfaces(allComputers()))
++	// also the ones which another teacher has written to, e.g. with the app
++	for (const auto& controlInterface : m_master.allComputerControlInterfaces())
+ 	{
+-		controlInterface->sendFeatureMessage(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), command});
++		if (controlInterface->state() == ComputerControlInterface::State::Connected)
++		{
++			controlInterface->sendFeatureMessage(FeatureMessage{ClassChatFeaturePlugin::chatFeatureUid(), command});
++		}
+ 	}
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.cpp b/plugins/classchat/ClassChatFeaturePlugin.cpp
+--- a/plugins/classchat/ClassChatFeaturePlugin.cpp
++++ b/plugins/classchat/ClassChatFeaturePlugin.cpp
+@@ -3,2 +3,4 @@
+ #include <QApplication>
++#include <QIODevice>
++#include <QTimer>
+ 
+@@ -29,3 +31,8 @@ ClassChatFeaturePlugin::ClassChatFeaturePlugin(QObject* parent) :
+ 						 tr("Let students write to you in the chat. Click to turn it on or off.")),
+-	m_features({m_chatFeature, m_studentChatFeature})
++	m_closeChatFeature(QStringLiteral("CloseChat"),
++					   Feature::Flag::Action | Feature::Flag::Master,
++					   Feature::Uid("d6b1f0a4-83c9-4e57-92ad-5f7c0e3b1864"), Feature::Uid(),
++					   tr("Close chat"), {},
++					   tr("Close the chat window on the computers of the students. The messages are kept.")),
++	m_features({m_chatFeature, m_studentChatFeature, m_closeChatFeature})
+ {
+@@ -92,2 +99,8 @@ bool ClassChatFeaturePlugin::startFeature(VeyonMasterInterface& master, const Fe
+ 
++	if (feature.uid() == m_closeChatFeature.uid())
++	{
++		sendFeatureMessage(FeatureMessage{m_chatFeature.uid(), Command::CloseWindow}, computerControlInterfaces);
++		return true;
++	}
++
+ 	if (feature.uid() != m_chatFeature.uid())
+@@ -160,2 +173,12 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ {
++	// see TeacherWatchPlugin
++	static const Feature::Uid teacherWatchUid("5ac0f7e2-1b9d-4836-a4e5-c20d8f63b719");
++	static constexpr auto TeacherLeaves = 1;
++	if (message.featureUid() == teacherWatchUid && message.command<int>() == TeacherLeaves &&
++		m_chatTeacher && m_chatTeacher == messageContext.ioDevice())
++	{
++		closeStudentWindow(server);
++		return false;
++	}
++
+ 	if (message.featureUid() != m_chatFeature.uid())
+@@ -170,2 +193,8 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 	case Command::Join:
++		if (m_chatTeacherChanges > 0 && m_chatTeacher.isNull() &&
++			std::none_of(m_contexts.constBegin(), m_contexts.constEnd(), [&messageContext](const MessageContext& context) { return context.ioDevice() == messageContext.ioDevice(); }))
++		{
++			// the teacher is back
++			setChatTeacher(server, messageContext);
++		}
+ 		addContext(messageContext);
+@@ -201,2 +230,3 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 		addContext(messageContext);
++		setChatTeacher(server, messageContext);
+ 		workerManager.sendMessageToUnmanagedSessionWorker(message);
+@@ -237,2 +267,36 @@ bool ClassChatFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++void ClassChatFeaturePlugin::setChatTeacher(VeyonServerInterface& server, const MessageContext& messageContext)
++{
++	if (messageContext.ioDevice() == nullptr || m_chatTeacher == messageContext.ioDevice())
++	{
++		return;
++	}
++
++	m_chatTeacher = messageContext.ioDevice();
++	const auto change = ++m_chatTeacherChanges;
++	connect(m_chatTeacher, &QObject::destroyed, this, [this, change, &server]() {
++		QTimer::singleShot(ReconnectTime, this, [this, change, &server]() {
++			if (change == m_chatTeacherChanges)
++			{
++				closeStudentWindow(server);
++			}
++		});
++	});
++}
++
++
++
++void ClassChatFeaturePlugin::closeStudentWindow(VeyonServerInterface& server)
++{
++	m_chatTeacher.clear();
++	m_chatTeacherChanges = 0;
++
++	if (server.featureWorkerManager().isWorkerRunning(m_chatFeature.uid()))
++	{
++		server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(FeatureMessage{m_chatFeature.uid(), Command::CloseWindow});
++	}
++}
++
++
++
+ void ClassChatFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext)
+diff --git a/plugins/classchat/ClassChatFeaturePlugin.h b/plugins/classchat/ClassChatFeaturePlugin.h
+--- a/plugins/classchat/ClassChatFeaturePlugin.h
++++ b/plugins/classchat/ClassChatFeaturePlugin.h
+@@ -145,2 +145,4 @@ private:
+ 	void addContext(const MessageContext& messageContext);
++	void setChatTeacher(VeyonServerInterface& server, const MessageContext& messageContext);
++	void closeStudentWindow(VeyonServerInterface& server);
+ 
+@@ -155,2 +157,3 @@ private:
+ 	const Feature m_studentChatFeature;
++	const Feature m_closeChatFeature;
+ 	const FeatureList m_features;
+@@ -165,2 +168,7 @@ private:
+ 	bool m_openedByStudent{false};
++	// The teacher who has written last. The window is closed when this one leaves, even if others are connected.
++	QPointer<QIODevice> m_chatTeacher;
++	int m_chatTeacherChanges{0};
++	// the connection may be interrupted for a moment
++	static constexpr int ReconnectTime = 60 * 1000;
+ };
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -8,2 +8,3 @@
+ 
++#include "BuiltinFeatures.h"
+ #include "ExamFeaturePlugin.h"
+@@ -16,2 +17,3 @@
+ #include "StudentName.h"
++#include "SystemTrayIcon.h"
+ #include "Toast.h"
+@@ -219,2 +221,21 @@ bool ExamFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& ser
+ {
++	if (message.featureUid() == VeyonCore::builtinFeatures().systemTrayIcon().featureList().constFirst().uid() &&
++		message.command<SystemTrayIcon::Notification>() == SystemTrayIcon::Notification::ExamPageRequested)
++	{
++		if (m_examStarted && server.featureWorkerManager().isWorkerRunning(m_examFeature.uid()))
++		{
++			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(FeatureMessage{m_examFeature.uid(), Command::ShowFirstPage});
++		}
++		else if (m_examStarted)
++		{
++			// the program which shows the exam has been ended
++			const ExamStore store;
++			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(
++				FeatureMessage{m_examFeature.uid(), Command::StartExam}
++					.addArgument(Argument::Url, store.value(ExamStore::urlKey()).toString())
++					.addArgument(Argument::Browser, store.value(ExamStore::browserKey()).toInt()));
++		}
++		return true;
++	}
++
+ 	if (message.featureUid() != m_examFeature.uid())
+@@ -352,2 +373,11 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 
++	if (message.command<Command>() == Command::ShowFirstPage)
++	{
++		if (m_session)
++		{
++			m_session->askForFirstPage();
++		}
++		return true;
++	}
++
+ 	if (m_session)
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -102,3 +102,5 @@ private:
+ 		// server to master
+-		StudentLeft
++		StudentLeft,
++		// server to worker: the student wants to go back to the first page
++		ShowFirstPage
+ 	};
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -23,2 +23,3 @@ namespace {
+ HHOOK s_keyboardHook = nullptr;
++HHOOK s_mouseHook = nullptr;
+ 
+@@ -61,2 +62,8 @@ bool isBlockedKey(DWORD key, bool alt)
+ 
++	// the same as a right click
++	if (key == VK_F10 && isKeyDown(VK_SHIFT))
++	{
++		return true;
++	}
++
+ 	if (key == VK_ESCAPE && (isKeyDown(VK_CONTROL) || isKeyDown(VK_SHIFT)))
+@@ -90,2 +97,13 @@ LRESULT CALLBACK handleKey(int code, WPARAM wParam, LPARAM lParam)
+ 
++// The menu of the right mouse button searches the web, translates and opens links in other windows. The middle
++// button opens them in other windows as well.
++LRESULT CALLBACK handleMouse(int code, WPARAM wParam, LPARAM lParam)
++{
++	if (code == HC_ACTION && (wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP || wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP))
++	{
++		return 1;
++	}
++	return CallNextHookEx(nullptr, code, wParam, lParam);
++}
++
+ // names of all programs
+@@ -224,2 +242,7 @@ void ExamLockdown::start()
+ 	}
++	s_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, handleMouse, GetModuleHandleW(nullptr), 0);
++	if (s_mouseHook == nullptr)
++	{
++		vWarning() << "could not block the right mouse button" << GetLastError();
++	}
+ #endif
+@@ -248,2 +271,7 @@ void ExamLockdown::stop()
+ 	}
++	if (s_mouseHook)
++	{
++		UnhookWindowsHookEx(s_mouseHook);
++		s_mouseHook = nullptr;
++	}
+ 
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -119,2 +119,3 @@ void ExamSession::end()
+ 	delete m_leaveQuestion;
++	delete m_firstPageQuestion;
+ 
+@@ -179,2 +180,49 @@ void ExamSession::askToLeave()
+ 
++void ExamSession::askForFirstPage()
++{
++	if (m_active == false || m_firstPageQuestion)
++	{
++		return;
++	}
++
++	m_firstPageQuestion = new QMessageBox(QMessageBox::Question, tr("Exam"), tr("Do you want to go back to the first page of the exam?"));
++	m_firstPageQuestion->setInformativeText(tr("Answers on this page which you have not submitted may be lost."));
++	m_firstPageQuestion->setAttribute(Qt::WA_DeleteOnClose);
++	m_firstPageQuestion->setAttribute(Qt::WA_QuitOnClose, false);
++	m_firstPageQuestion->setWindowFlag(Qt::WindowStaysOnTopHint);
++	const auto backButton = m_firstPageQuestion->addButton(tr("Go to the first page"), QMessageBox::AcceptRole);
++	const auto stayButton = m_firstPageQuestion->addButton(tr("Stay here"), QMessageBox::RejectRole);
++	m_firstPageQuestion->setDefaultButton(stayButton);
++	m_firstPageQuestion->setEscapeButton(stayButton);
++	connect(backButton, &QAbstractButton::clicked, this, &ExamSession::showFirstPage);
++	QTimer::singleShot(LeaveQuestionTimeout, m_firstPageQuestion, &QWidget::close);
++
++	m_firstPageQuestion->show();
++	VeyonCore::platform().coreFunctions().raiseWindow(m_firstPageQuestion, true);
++}
++
++
++
++// The browser which is running already opens the page in its window, so the student stays signed in.
++void ExamSession::showFirstPage()
++{
++	if (m_browser == TakeATest)
++	{
++#ifdef Q_OS_WIN
++		QProcess::execute(QStringLiteral("taskkill"),
++						  {QStringLiteral("/F"), QStringLiteral("/T"), QStringLiteral("/IM"), QStringLiteral("SecureAssessmentBrowser.exe")});
++#endif
++		startTakeATest();
++		return;
++	}
++
++	// otherwise it is being started again, see restartEdge()
++	if (m_edge.state() != QProcess::NotRunning)
++	{
++		QProcess::startDetached(edgePath(), edgeArguments());
++	}
++}
++
++
++
+ // the student may close the app without waiting for the teacher
+@@ -341,7 +389,14 @@ void ExamSession::startEdge()
+ 	m_edgeRunTime.start();
+-	m_edge.start(program, {QStringLiteral("--kiosk"), m_url.toString(QUrl::FullyEncoded),
+-						   QStringLiteral("--edge-kiosk-type=fullscreen"),
+-						   QStringLiteral("--no-first-run"),
+-						   QStringLiteral("--disable-features=Translate"),
+-						   QStringLiteral("--user-data-dir=%1").arg(QDir::toNativeSeparators(m_profile.path()))});
++	m_edge.start(program, edgeArguments());
++}
++
++
++
++QStringList ExamSession::edgeArguments() const
++{
++	return {QStringLiteral("--kiosk"), m_url.toString(QUrl::FullyEncoded),
++			QStringLiteral("--edge-kiosk-type=fullscreen"),
++			QStringLiteral("--no-first-run"),
++			QStringLiteral("--disable-features=Translate"),
++			QStringLiteral("--user-data-dir=%1").arg(QDir::toNativeSeparators(m_profile.path()))};
+ }
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -36,2 +36,4 @@ public:
+ 	void end();
++	// asks the student first
++	void askForFirstPage();
+ 
+@@ -47,2 +49,4 @@ private:
+ 	void restartEdge();
++	void showFirstPage();
++	QStringList edgeArguments() const;
+ 
+@@ -80,2 +84,3 @@ private:
+ 	QPointer<QMessageBox> m_leaveQuestion;
++	QPointer<QMessageBox> m_firstPageQuestion;
+ 
+diff --git a/plugins/platform/windows/WindowsInputDeviceFunctions.cpp b/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
+--- a/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
++++ b/plugins/platform/windows/WindowsInputDeviceFunctions.cpp
+@@ -179,2 +179,20 @@ static LRESULT CALLBACK swallowPhysicalKeyboardInput(int code, WPARAM wParam, LP
+ 
++static LRESULT CALLBACK swallowPhysicalMouseInput(int code, WPARAM wParam, LPARAM lParam)
++{
++	if (code == HC_ACTION)
++	{
++		const auto* event = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
++		// see above, a button which is held while locking must not stay pressed
++		const auto isRelease = wParam == WM_LBUTTONUP || wParam == WM_RBUTTONUP || wParam == WM_MBUTTONUP || wParam == WM_XBUTTONUP;
++		if (isRelease == false && (event->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) == 0)
++		{
++			return 1;
++		}
++	}
++
++	return CallNextHookEx(nullptr, code, wParam, lParam);
++}
++
++
++
+ void WindowsInputDeviceFunctions::enableInterception()
+@@ -205,2 +223,7 @@ void WindowsInputDeviceFunctions::enableInterception()
+ 		}
++		m_mouseHook = SetWindowsHookEx(WH_MOUSE_LL, swallowPhysicalMouseInput, GetModuleHandle(nullptr), 0);
++		if (m_mouseHook == nullptr)
++		{
++			vWarning() << "failed to install low-level mouse hook:" << GetLastError();
++		}
+ 	}
+@@ -224,2 +247,8 @@ void WindowsInputDeviceFunctions::disableInterception()
+ 	}
++
++	if (m_mouseHook)
++	{
++		UnhookWindowsHookEx(m_mouseHook);
++		m_mouseHook = nullptr;
++	}
+ }
+diff --git a/plugins/platform/windows/WindowsInputDeviceFunctions.h b/plugins/platform/windows/WindowsInputDeviceFunctions.h
+--- a/plugins/platform/windows/WindowsInputDeviceFunctions.h
++++ b/plugins/platform/windows/WindowsInputDeviceFunctions.h
+@@ -56,2 +56,3 @@ private:
+ 	HHOOK m_keyboardHook{nullptr};
++	HHOOK m_mouseHook{nullptr};
+ 	QString m_hidServiceName{QStringLiteral("hidserv")};
+diff --git a/plugins/usersessioncontrol/UserLoginDialog.cpp b/plugins/usersessioncontrol/UserLoginDialog.cpp
+--- a/plugins/usersessioncontrol/UserLoginDialog.cpp
++++ b/plugins/usersessioncontrol/UserLoginDialog.cpp
+@@ -4,2 +4,3 @@
+ #include <QPushButton>
++#include <QSettings>
+ 
+@@ -10,2 +11,19 @@
+ 
++namespace {
++
++// the password is never saved
++class LastUser : public QSettings
++{
++public:
++	LastUser() :
++		QSettings(QSettings::UserScope, QStringLiteral("Veyon Solutions"), QStringLiteral("Veyon Log In"))
++	{
++	}
++
++	static QString key() { return QStringLiteral("LastUser"); }
++};
++
++}
++
++
+ UserLoginDialog::UserLoginDialog(QWidget* parent) :
+@@ -16,2 +34,4 @@ UserLoginDialog::UserLoginDialog(QWidget* parent) :
+ 
++	ui->username->setText(LastUser().value(LastUser::key()).toString());
++
+ 	if (ui->username->text().isEmpty() == false)
+@@ -33,2 +53,11 @@ UserLoginDialog::~UserLoginDialog()
+ 
++void UserLoginDialog::accept()
++{
++	LastUser().setValue(LastUser::key(), username());
++
++	QDialog::accept();
++}
++
++
++
+ QString UserLoginDialog::username() const
+diff --git a/plugins/usersessioncontrol/UserLoginDialog.h b/plugins/usersessioncontrol/UserLoginDialog.h
+--- a/plugins/usersessioncontrol/UserLoginDialog.h
++++ b/plugins/usersessioncontrol/UserLoginDialog.h
+@@ -23,2 +23,4 @@ public:
+ 
++	void accept() override;
++
+ private Q_SLOTS:
