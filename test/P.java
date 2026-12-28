@@ -21,11 +21,12 @@ public class P {
     
     Client p = teacher("App", a, 100); Thread.sleep(6000);
     p.setViewer(new Client.Listener() { public void onConnected(Client c) { } public void onScreen(Client c) { long t = System.currentTimeMillis(); frames.add(t); look.put(t, look(c)); } public void onClosed(Client c, boolean d, String x) { } public void onMessage(Client c, UUID f, int m, Map<String, Object> x) { } });
-    p.setInterval(40); step("LOCK"); waitFor("locked"); Thread.sleep(9000);
-    long lock = Long.parseLong(new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("results/locked"))).trim());
-    StringBuilder o = new StringBuilder(); String old = ""; int all = 0, shown = 0;
-    for (Map.Entry<Long, String> e : look.entrySet()) { long t = e.getKey() - lock; if (t < -300 || t > 9000) continue; all++; if (t >= -100 && shown++ < 25) o.append(t).append(' ').append(e.getValue()).append(", "); }
-    log("RESULT pictures " + all + ": " + o);
+    p.setInterval(40); Thread.sleep(3000);
+    long cad = System.currentTimeMillis(); step("CAD"); p.keys(0xffe3, 0xffe9, 0xffff); Thread.sleep(7000);
+    long esc = System.currentTimeMillis(); step("ESC"); p.keys(0xff1b); Thread.sleep(7000);
+    for (long start : new long[]{cad, esc}) { StringBuilder o = new StringBuilder(); int shown = 0; long last = start;
+      for (Map.Entry<Long, String> e : look.entrySet()) { long t = e.getKey() - start; if (t < 0 || t > 6900) continue; if (e.getKey() - last > 150 || shown < 3) { if (shown++ < 20) o.append(last - start).append("->").append(t).append(' ').append(e.getValue()).append(", "); } last = e.getKey(); }
+      log("RESULT " + (start == cad ? "CAD " : "ESC ") + start + ": " + o); }
     log("DONE"); System.exit(0);
   }
 }
