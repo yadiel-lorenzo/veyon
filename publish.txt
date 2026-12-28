@@ -1,5 +1,6 @@
-52198153862
-Student toolbar: the teacher and the room are always exactly in the middle, the names of the buttons do not change anymore
-Websites which students choose in the toolbar open at once
-The page of an exam starts below the toolbar
-Groups on Home stay together, right-click the buttons to customize Home
+52202866001
+Slideshow with several computers at the same time: choose how many and after how many seconds the next ones are shown
+Student toolbar with pictures only, the names are shown when the mouse is over them
+The student toolbar is never shown twice
+Student bar has its own button on Home
+Smaller right-click menu, More functions only has what is not shown already
