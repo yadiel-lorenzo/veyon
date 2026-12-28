@@ -24,11 +24,23 @@ public class P {
     l.add(new F("exam", Features.EXAM, 0, Features.arguments("https://example.com", 1), 1, N, Features.EXAM));
     l.add(new F("cam", Features.CAMERA, 0, N, 1, N, Features.CAMERA_BLOCKED)); l.add(new F("print", Features.PRINTING, 0, N, 1, N, Features.PRINTING_BLOCKED)); l.add(new F("mute", Features.SOUND, 0, N, 1, N, Features.SOUND_MUTED));
     T m = teacher("Master", a), p = teacher("App", a); Thread.sleep(6000); int w = Integer.parseInt(a[3]); log("RESULT start " + names(m.active));
-    for (F x : l) { step(x.n + " on"); m.c.send(x.f, x.on, x.a); Thread.sleep(w + 1500); String s = names(p.active); step(x.n + " off"); p.c.send(x.f, x.off, x.b); Thread.sleep(w + 1500); log("RESULT " + x.n + ": on " + s + " off by the other " + names(m.active)); }
-    for (F x : l.subList(0, 7)) for (F y : l.subList(0, 7)) if (x != y) {
+    int k = a.length > 4 ? Integer.parseInt(a[4]) : 7;
+    if (k > 3) for (F x : l) { step(x.n + " on"); m.c.send(x.f, x.on, x.a); Thread.sleep(w + 1500); String s = names(p.active); step(x.n + " off"); p.c.send(x.f, x.off, x.b); Thread.sleep(w + 1500); log("RESULT " + x.n + ": on " + s + " off by the other " + names(m.active)); }
+    for (F x : l.subList(0, k)) for (F y : l.subList(0, k)) if (x != y) {
       m.c.send(x.f, x.on, x.a); Thread.sleep(w); step(x.n + "," + y.n); p.c.send(y.f, y.on, y.a); Thread.sleep(w + 1500); String s = names(m.active), s2 = names(p.active);
       step("- " + y.n); m.c.send(y.f, y.off, y.b); Thread.sleep(w); String r = names(p.active); step("- " + x.n); p.c.send(x.f, x.off, x.b); Thread.sleep(w); String e = names(m.active);
       log("RESULT " + x.n + "," + y.n + " " + s + (s.equals(s2) ? "" : "DIFFERENT" + s2) + " -" + y.n + " " + r + " -" + x.n + " " + e); }
-    log("DONE"); m.c.close(); p.c.close(); Thread.sleep(500); System.exit(0);
+    // the lock ends before the demo
+    F x = l.get(0), y = l.get(2);
+    m.c.send(x.f, x.on, x.a); Thread.sleep(w); step("lock,demoW"); p.c.send(y.f, y.on, y.a); Thread.sleep(6000); step("- lock"); m.c.send(x.f, x.off, x.b); Thread.sleep(3000); step("lock again"); m.c.send(x.f, x.on, x.a); Thread.sleep(3000);
+    step("- lock again"); m.c.send(x.f, x.off, x.b); Thread.sleep(3000); step("- demoW"); p.c.send(y.f, y.off, y.b); Thread.sleep(3000); log("RESULT end " + names(m.active));
+    // an exam goes on without a teacher, and it does not accept anything that interrupts it
+    F net = l.get(3), sites = l.get(4), exam = l.get(6);
+    m.c.send(sites.f, sites.on, sites.a); Thread.sleep(w + 1000); m.c.send(exam.f, exam.on, exam.a); Thread.sleep(w + 5000); log("RESULT exam after approved websites " + names(p.active));
+    p.c.send(Features.CLOSE_PROGRAMS, 0, N); p.c.send(Features.SIGN_OUT, 0, N); p.c.send(net.f, net.on, net.a); Thread.sleep(w + 1000); log("RESULT refused: close programs, sign out, Internet " + names(m.active));
+    Map<String, Object> forced = demo("t3"); forced.put("99", true); p.c.send(y.f, y.on, forced); Thread.sleep(w + 1500); log("RESULT demo which the teacher wants " + names(m.active)); p.c.send(y.f, y.off, y.b); Thread.sleep(w);
+    m.c.send(Features.TEACHER, Features.TEACHER_LEAVES, N); p.c.send(Features.TEACHER, Features.TEACHER_LEAVES, N); Thread.sleep(500); step("no teacher"); m.c.close(); p.c.close(); Thread.sleep(200000);
+    m = teacher("Master", a); Thread.sleep(6000); step("teacher again"); log("RESULT exam after 200 s without a teacher " + names(m.active)); m.c.send(exam.f, exam.off, exam.b); Thread.sleep(w + 3000); log("RESULT end exam " + names(m.active));
+    log("DONE"); m.c.close(); Thread.sleep(500); System.exit(0);
   }
 }
