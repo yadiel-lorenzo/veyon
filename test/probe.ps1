@@ -1,4 +1,4 @@
-# the first page of an exam, and the taskbar after it
+# the taskbar after an exam, and the picture when Windows shows its secure screen
 $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot/windows-test.ps1", [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
@@ -21,30 +21,26 @@ $port = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -ge 1
 Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices;
 public class E {
-  delegate bool Cb(IntPtr h, IntPtr l); [StructLayout(LayoutKind.Sequential)] struct R { public int L, T, Ri, B; }
-  [DllImport("user32.dll")] static extern bool EnumWindows(Cb c, IntPtr l); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string c, IntPtr t);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
-  public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(300); mouse_event(2u, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(80); mouse_event(4u, 0, 0, 0, IntPtr.Zero); }
-  public static int[] Rect(string title) { int[] o = null; EnumWindows((h, l) => { var t = new StringBuilder(200); GetWindowTextW(h, t, 200); if (IsWindowVisible(h) && t.ToString() == title) { R r; GetWindowRect(h, out r); o = new[] { r.L, r.T, r.Ri, r.B }; } return true; }, IntPtr.Zero); return o; }
-  public static string Show() { string o = ""; EnumWindows((h, l) => { var c = new StringBuilder(99); GetClassNameW(h, c, 99); if (c.ToString().StartsWith("Chrome_WidgetWin") && IsWindowVisible(h)) { var t = new StringBuilder(200); GetWindowTextW(h, t, 200); o += t + " | "; } return true; }, IntPtr.Zero); return o; }
-  public static string Taskbar() { var h = FindWindowW("Shell_TrayWnd", IntPtr.Zero); return h == IntPtr.Zero ? "MISSING" : IsWindowVisible(h) ? "there" : "hidden"; }
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] public static extern bool LockWorkStation(); [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenInputDesktop(uint f, bool i, uint a); [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr d);
+  static string State(string c, string t) { var h = FindWindowW(c, t); return h == IntPtr.Zero ? "MISSING" : IsWindowVisible(h) ? "there" : "hidden"; }
+  public static string Taskbar() { return State("Shell_TrayWnd", null); }
+  public static string Bar() { return State(null, "Veyon Student Toolbar"); }
+  public static long Lock() { if (!LockWorkStation()) return -1; for (int i = 0; i < 1500; i++) { var d = OpenInputDesktop(0, false, 0x100); if (d == IntPtr.Zero) return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); CloseDesktop(d); System.Threading.Thread.Sleep(10); } return -2; }
 }
 "@
-function WaitStep($name) { for ($i = 0; $i -lt 240 -and -not (Select-String -Path results\app.log -Pattern "STEP \d+ $name" -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 } }
-Say "taskbar at first $([E]::Taskbar())"
-$p = Start-Process java -ArgumentList '-cp', 'classes', 'io.github.yadiellorenzo.veyonteacher.P', 'profe', $password, $port, 2000 -PassThru -NoNewWindow -RedirectStandardOutput results\app.log -RedirectStandardError results\err.log
-WaitStep 'READY'
-$line = (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -match '--kiosk' } | Select-Object -First 1).CommandLine
-$dir = if ($line -match '--user-data-dir="?([^"]+?)"?( --|$)') { $Matches[1] }
-Start-Process "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" -ArgumentList '--kiosk', 'https://www.wikipedia.org', '--edge-kiosk-type=fullscreen', "--user-data-dir=`"$dir`""; Start-Sleep 6
-Say "another page: $([E]::Show())"
-[E]::Click(840, 17); Start-Sleep 3; $q = [E]::Rect('Exam'); Say "question: $q"
-if ($q) { [E]::Click([int]($q[0] + ($q[2] - $q[0]) * 0.46), [int]($q[1] + ($q[3] - $q[1]) * 0.82)); Start-Sleep 6; Say "first page: $([E]::Show()) question: $([E]::Rect('Exam'))" }
-New-Item results\next | Out-Null
-foreach ($s in 'LONG', 'QUICK700', 'QUICK1500', 'QUICK3000', 'QUICK6000') { WaitStep $s; $r = foreach ($t in 1, 5, 12, 16) { Start-Sleep $(if ($t -eq 1) { 1 } elseif ($t -eq 5) { 4 } elseif ($t -eq 12) { 7 } else { 15 }); [E]::Taskbar() }; Say "$s taskbar after 1, 5, 12 and 27 s: $($r -join ', ')" }
-Publish 'Exam page and taskbar'
+function WaitStep($name) { for ($i = 0; $i -lt 400 -and -not (Select-String -Path results\app.log -Pattern "STEP \d+ $name" -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 } }
+function Watch($name) { $r = foreach ($t in 1, 3, 4, 6, 8) { Start-Sleep $t; "$([E]::Taskbar())/$([E]::Bar())" }; Say "$name taskbar/student bar after 1, 4, 8, 14 and 22 s: $($r -join ', ')" }
+$p = Start-Process java -ArgumentList '-cp', 'classes', 'io.github.yadiellorenzo.veyonteacher.P', 'profe', $password, $port -PassThru -NoNewWindow -RedirectStandardOutput results\app.log -RedirectStandardError results\err.log
+WaitStep 'FOLDER'; Say "in the exam: taskbar $([E]::Taskbar()), explorer $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+Start-Process explorer.exe -ArgumentList '/separate,C:\Windows'; Start-Sleep 4; Say "with a folder: taskbar $([E]::Taskbar()), explorer $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+New-Item results\folder | Out-Null; WaitStep 'END1'; Watch 'folder open'
+WaitStep 'END2'; Watch 'short exam'
+WaitStep 'KILL'; Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1; New-Item results\killed | Out-Null; WaitStep 'END3'; Watch 'no explorer'
+Say "explorer processes $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+$form = Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-Command', 'Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $f = New-Object Windows.Forms.Form; $f.TopMost = $true; $t = New-Object Windows.Forms.Timer; $t.Interval = 40; $script:n = 0; $t.Add_Tick({ $script:n++; $f.BackColor = [Drawing.Color]::FromArgb(($script:n * 37) % 255, ($script:n * 71) % 255, 90) }); $t.Start(); $f.ShowDialog()'
+WaitStep 'LOCK'; Start-Sleep 5; $time = [E]::Lock(); [string]$time | Set-Content results\locked; Say "secure screen at $time"
+$p.WaitForExit(60000) | Out-Null
+Get-Content results\app.log | Where-Object { $_ -match 'RESULT|CLOSED' } | ForEach-Object { Say $_ }
+Publish 'Taskbar and picture'
 Get-Content results\err.log | Select-Object -First 5 | ForEach-Object { Say $_ }; Publish 'Log'

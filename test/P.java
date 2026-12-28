@@ -1,27 +1,28 @@
 package io.github.yadiellorenzo.veyonteacher;
 import java.util.*;
-/** Two teachers use every function one after another. Both have to see the same afterwards: user, password, port, waiting time */
+/** Exams which are ended soon, and how long the picture stops when Windows shows its secure screen: user, password, port */
 public class P {
-  static class T { Client c; volatile Set<UUID> active = new HashSet<UUID>(); }
-  static T teacher(final String n, String[] a) throws Exception { final T t = new T();
-    t.c = new Client("127.0.0.1", Integer.parseInt(a[2]), Login.withPassword(a[0], a[1]), 500, 1500, new Client.Listener() {
-      public void onConnected(Client c) { } public void onScreen(Client c) { } public void onClosed(Client c, boolean d, String x) { log(n + " CLOSED " + d + " " + x); }
-      public void onMessage(Client c, UUID f, int m, Map<String, Object> x) {
-        if (f.equals(Features.ACTIVE_FEATURES)) { Set<UUID> s = new HashSet<UUID>(); for (String i : Features.list(x, "0")) try { s.add(UUID.fromString(i.replaceAll("[{}]", ""))); } catch (Exception e) { } t.active = s; }
-        if (f.equals(Features.TOOLBAR)) c.send(Features.TOOLBAR, Features.TOOLBAR_SET_INFO, Features.arguments(true, n, "237", "237-01")); } });
-    t.c.start(); return t; }
+  static final List<Long> frames = Collections.synchronizedList(new ArrayList<Long>());
+  static Client teacher(final String n, String[] a, int interval) throws Exception {
+    Client c = new Client("127.0.0.1", Integer.parseInt(a[2]), Login.withPassword(a[0], a[1]), 500, interval, new Client.Listener() {
+      public void onConnected(Client c) { } public void onScreen(Client c) { frames.add(System.currentTimeMillis()); } public void onClosed(Client c, boolean d, String x) { log(n + " CLOSED " + d + " " + x); }
+      public void onMessage(Client c, UUID f, int m, Map<String, Object> x) { if (f.equals(Features.TOOLBAR)) c.send(Features.TOOLBAR, Features.TOOLBAR_SET_INFO, Features.arguments(false, n, "237", "237-01")); } });
+    c.start(); return c; }
   static void log(String s) { System.out.println(s); System.out.flush(); }
-  static class F { String n; UUID f, state; int on, off; Map<String, Object> a, b; F(String n, UUID f, int on, Map<String, Object> a, int off, Map<String, Object> b, UUID s) { this.n = n; this.f = f; this.on = on; this.a = a; this.off = off; this.b = b; state = s; } }
-  static final Map<String, Object> N = Features.NO_ARGUMENTS;
   static void step(String s) { log("STEP " + System.currentTimeMillis() + " " + s); }
+  static void waitFor(String name) throws Exception { while (!new java.io.File("results/" + name).exists()) Thread.sleep(100); }
   public static void main(String[] a) throws Exception {
-    F exam = new F("exam", Features.EXAM, 0, Features.arguments("https://example.com", 1), 1, N, Features.EXAM);
-    T m = teacher("Master", a), p = teacher("App", a); Thread.sleep(6000);
-    m.c.send(exam.f, exam.on, exam.a); Thread.sleep(15000); step("READY");
-    while (!new java.io.File("results/next").exists()) Thread.sleep(300);
-    m.c.send(exam.f, exam.off, exam.b); step("LONG"); Thread.sleep(36000);
-    // the taskbar has to be back, no matter when the exam is ended
-    for (int time : new int[]{700, 1500, 3000, 6000}) { p.c.send(exam.f, exam.on, exam.a); Thread.sleep(time); p.c.send(exam.f, exam.off, exam.b); step("QUICK" + time); Thread.sleep(36000); }
-    log("DONE"); m.c.close(); Thread.sleep(500); System.exit(0);
+    Map<String, Object> N = Features.NO_ARGUMENTS, url = Features.arguments("https://example.com", 1);
+    Client p = teacher("App", a, 100); Thread.sleep(6000);
+    p.send(Features.EXAM, 0, url); Thread.sleep(9000); step("FOLDER"); waitFor("folder"); p.send(Features.EXAM, 1, N); step("END1"); Thread.sleep(30000);
+    p.send(Features.EXAM, 0, url); Thread.sleep(1200); p.send(Features.EXAM, 1, N); step("END2"); Thread.sleep(24000);
+    p.send(Features.EXAM, 0, url); Thread.sleep(9000); step("KILL"); waitFor("killed"); p.send(Features.EXAM, 1, N); step("END3"); Thread.sleep(30000);
+    p.setViewer(new Client.Listener() { public void onConnected(Client c) { } public void onScreen(Client c) { frames.add(System.currentTimeMillis()); } public void onClosed(Client c, boolean d, String x) { } public void onMessage(Client c, UUID f, int m, Map<String, Object> x) { } });
+    p.setInterval(40); step("LOCK"); waitFor("locked"); Thread.sleep(9000);
+    long lock = Long.parseLong(new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("results/locked"))).trim());
+    StringBuilder o = new StringBuilder(); long last = 0, longest = 0; int before = 0, after = 0;
+    for (long t : new ArrayList<Long>(frames)) { if (t > lock - 3000 && t < lock) before++; if (t >= lock && t < lock + 8000) { after++; if (t - last > longest) longest = t - last; if (o.length() < 400) o.append(t - lock).append(' '); } last = t; }
+    log("RESULT frames in 3 s before " + before + ", in 8 s after the switch " + after + ", longest stop " + longest + " ms, times " + o);
+    log("DONE"); System.exit(0);
   }
 }
