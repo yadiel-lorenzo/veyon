@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.62",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.62/veyon-4.11.7.62-win64-setup.exe",
-  "sha256": "0bb67e74812dd78553d8f1cdece14de84cf84be0c1c7f7e5a99a28db46045526",
-  "notes": "Student toolbar with teacher, room, battery, network, clock, approved websites, turn in, help and chat\nVeyon Master asks for your name and room number when you sign in and remembers them\nThe menus are in a better order and every group has a name\nDemo asks who should see your screen, everybody is selected at first\nComputers that connect again get the restrictions, the lock or the demo again\nFull screen view of all computers (F11) and a new right-click menu\nShare with Veyon in the right-click menu of the desktop and of folders\nGet and send the clipboard when you view or control a computer\nCtrl+Alt+Del during an exam asks the student whether to leave\nThe small pictures do not keep black parts after somebody has signed in\n"
+  "version": "4.11.7.64",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.64/veyon-4.11.7.64-win64-setup.exe",
+  "sha256": "d2fd4f271fafc377e6634898bb990386b343931de5c553e4e95797ac5abe6e25",
+  "notes": "Student toolbar: the teacher and the room are always exactly in the middle, the names of the buttons do not change anymore\nWebsites which students choose in the toolbar open at once\nThe page of an exam starts below the toolbar\nGroups on Home stay together, right-click the buttons to customize Home\n"
 }
