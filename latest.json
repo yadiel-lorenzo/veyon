@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.66",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.66/veyon-4.11.7.66-win64-setup.exe",
-  "sha256": "42a5d875300d209b63057b13fc672e26ca663db93494538b37957faf1361214b",
-  "notes": "Slideshow with several computers at the same time: choose how many and after how many seconds the next ones are shown\nStudent toolbar with pictures only, the names are shown when the mouse is over them\nThe student toolbar is never shown twice\nStudent bar has its own button on Home\nSmaller right-click menu, More functions only has what is not shown already\n"
+  "version": "4.11.7.68",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.68/veyon-4.11.7.68-win64-setup.exe",
+  "sha256": "ec4b4cefdb1ade9648ca60b9e7d6dd73cb18992587d6541695e7f7b10979730b",
+  "notes": "Lock and demo together: the newest one is in front, and locked computers are locked again when the demo ends\nA new demo replaces the current one, also between Veyon Master and the app\nStudents can only ask for help, chat and turn in files while a teacher is connected\nUnlocking does not stop a demo of the app\nThe message \"You can turn in your work now\" disappears after 10 seconds\n"
 }
