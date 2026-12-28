@@ -1,0 +1,100 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -13,2 +13,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Student bar** has its own button on Home.
++- The **right-click menu** of the computers is smaller, and "More functions" only has what is not shown already.
+ - The functions of Veyon Master are in a **better order** and every group has a **name**. Right-click the buttons to customize Home or to use the original order. If you drag a button on Home, its group moves with it.
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -281,3 +281,3 @@ QToolButton* ComputerMonitoringWidget::createPanelButton(const QString& command,
+ 
+-void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList& computerControlInterfaces)
++QStringList ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList& computerControlInterfaces)
+ {
+@@ -292,5 +292,5 @@ void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList
+ 		{Qt::ToolButtonTextBesideIcon, {},
+-		 {QStringLiteral("ScreenLock"), QStringLiteral("FinishHelpRequest"), QStringLiteral("SignOutStudents"), QStringLiteral("EndExam")}},
++		 {QStringLiteral("FinishHelpRequest"), QStringLiteral("EndExam")}},
+ 		{Qt::ToolButtonTextUnderIcon, {},
+-		 {QStringLiteral("RemoteControl"), QStringLiteral("RemoteView"), QStringLiteral("ClassChat"), QStringLiteral("TextMessage"),
++		 {QStringLiteral("ScreenLock"), QStringLiteral("RemoteControl"), QStringLiteral("RemoteView"), QStringLiteral("ClassChat"),
+ 		  QStringLiteral("DistributeFiles"), QStringLiteral("AppsAndWebsites"), QStringLiteral("ShareUserScreenFullScreen")}},
+@@ -300,3 +300,3 @@ void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList
+ 		{Qt::ToolButtonIconOnly, tr("Manage"),
+-		 {QStringLiteral("Screenshot"), QStringLiteral("ClosePrograms"), QStringLiteral("FileCollect"),
++		 {QStringLiteral("TextMessage"), QStringLiteral("FileCollect"), QStringLiteral("Screenshot"), QStringLiteral("ClosePrograms"),
+ 		  QStringLiteral("UserLogoff"), QStringLiteral("Reboot"), QStringLiteral("PowerDown")}},
+@@ -304,2 +304,4 @@ void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList
+ 
++	QStringList shownCommands;
++
+ 	auto panel = new QWidget;
+@@ -319,2 +321,3 @@ void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList
+ 				buttons.append(button);
++				shownCommands.append(command);
+ 			}
+@@ -347,2 +350,4 @@ void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList
+ 	m_featureMenu->addSeparator();
++
++	return shownCommands;
+ }
+@@ -351,3 +356,3 @@ void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList
+ 
+-// the most important functions are always visible, all others are sorted like in the ribbon
++// the most important functions are always visible, the menu only has the others
+ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfaceList& computerControlInterfaces)
+@@ -368,3 +373,3 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
+-	addButtonPanel(computerControlInterfaces);
++	const auto shownCommands = addButtonPanel(computerControlInterfaces);
+ 
+@@ -373,20 +378,17 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 	{
+-		auto menu = new QMenu(page.title, moreMenu);
+ 		for (const auto& group : page.groups)
+ 		{
+-			menu->addSeparator();
++			moreMenu->addSeparator();
+ 			for (const auto& command : group.commands)
+ 			{
+-				addFeatureToMenu(menu, Ribbon::findFeature(*master(), command), computerControlInterfaces);
++				if (shownCommands.contains(command) == false)
++				{
++					addFeatureToMenu(moreMenu, Ribbon::findFeature(*master(), command), computerControlInterfaces);
++				}
+ 			}
+ 		}
+-
+-		if (menu->isEmpty())
+-		{
+-			delete menu;
+-		}
+-		else
+-		{
+-			moreMenu->addMenu(menu);
+-		}
++	}
++	if (moreMenu->isEmpty())
++	{
++		delete moreMenu;
+ 	}
+@@ -523,3 +525,7 @@ void ComputerMonitoringWidget::addFeatureToMenu(QMenu* menu, const Feature& feat
+ 	{
+-		addAction(subMenu, subFeature, subFeature.displayName());
++		// "Show to class" is always visible
++		if (subFeature.name() != QLatin1String("ShareUserScreenFullScreen"))
++		{
++			addAction(subMenu, subFeature, subFeature.displayName());
++		}
+ 	}
+diff --git a/master/src/ComputerMonitoringWidget.h b/master/src/ComputerMonitoringWidget.h
+--- a/master/src/ComputerMonitoringWidget.h
++++ b/master/src/ComputerMonitoringWidget.h
+@@ -57,3 +57,4 @@ private:
+ 	// rows of buttons for the most important functions at the top of the menu
+-	void addButtonPanel(const ComputerControlInterfaceList& computerControlInterfaces);
++	// returns the functions which are shown
++	QStringList addButtonPanel(const ComputerControlInterfaceList& computerControlInterfaces);
+ 	QToolButton* createPanelButton(const QString& command, const ComputerControlInterfaceList& computerControlInterfaces);
