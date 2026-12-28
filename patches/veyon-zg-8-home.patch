@@ -1,0 +1,153 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,3 +11,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Student toolbar**: a narrow bar at the top of the screens of the students shows the name of the computer and the student, the teacher and the room, and what is blocked at the moment. Students can open the approved websites, turn in files, ask for help (the bar turns red) and chat. Turn it on or off with **Class > Student toolbar**.
+-- The functions of Veyon Master are in a **better order** and every group has a **name**. To use the original order on Home, right-click one of its buttons.
++- The functions of Veyon Master are in a **better order** and every group has a **name**. Right-click the buttons to customize Home or to use the original order. If you drag a button on Home, its group moves with it.
+ - The toolbar also shows the **battery, the network and the clock**. During an **exam** it stays at the top with these and "Ask for help" only.
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -5,2 +5,3 @@
+ #include <QApplication>
++#include <QContextMenuEvent>
+ #include <QCursor>
+@@ -403,4 +404,4 @@ QString Ribbon::commandTitle(const QString& command) const
+ 
+-// the buttons of Home can be moved, neighbors with the same group get a common name
+-QList<Ribbon::Group> Ribbon::homeGroups() const
++// names of the groups on Home
++QHash<QString, QString> Ribbon::homeGroupTitles() const
+ {
+@@ -424,2 +425,12 @@ QList<Ribbon::Group> Ribbon::homeGroups() const
+ 
++	return titles;
++}
++
++
++
++// the functions of a group stay together, so every name is only there once
++QList<Ribbon::Group> Ribbon::homeGroups() const
++{
++	const auto titles = homeGroupTitles();
++
+ 	QList<Group> groups;
+@@ -428,3 +439,12 @@ QList<Ribbon::Group> Ribbon::homeGroups() const
+ 	{
+-		groups.append({titles.value(command), {command}});
++		const auto title = titles.value(command);
++		const auto group = std::find_if(groups.begin(), groups.end(), [&title](const Group& group) { return group.title == title; });
++		if (group == groups.end())
++		{
++			groups.append({title, {command}});
++		}
++		else
++		{
++			group->commands.append(command);
++		}
+ 	}
+@@ -451,9 +471,6 @@ QWidget* Ribbon::createPage(const QList<Group>& groups, bool home)
+ 
+-	if (home)
++	if (home && layout->isEmpty())
+ 	{
+-		auto button = new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Customize), tr("Customize"), {},
+-									 tr("Choose the functions of this tab"));
+-		button->setIconSize(QSize(32, 32));
+-		connect(button, &QToolButton::clicked, this, &Ribbon::customizeHome);
+-		page->addButton(button, tr("View"));
++		auto hint = new QLabel(tr("Right-click here to choose the functions of this tab."));
++		layout->addWidget(hint);
+ 	}
+@@ -724,3 +741,3 @@ bool Ribbon::eventFilter(QObject* object, QEvent* event)
+ 		{
+-			saveHomeOrder();
++			saveHomeOrder(button);
+ 		}
+@@ -787,3 +804,3 @@ void Ribbon::moveHomeButton(QToolButton* button, QPoint position)
+ 
+-void Ribbon::saveHomeOrder()
++void Ribbon::saveHomeOrder(QToolButton* movedButton)
+ {
+@@ -795,2 +812,3 @@ void Ribbon::saveHomeOrder()
+ 
++	QString movedCommand;
+ 	QStringList commands;
+@@ -805,2 +823,6 @@ void Ribbon::saveHomeOrder()
+ 				commands.append(entry.command);
++				if (widget == movedButton)
++				{
++					movedCommand = entry.command;
++				}
+ 			}
+@@ -819,3 +841,28 @@ void Ribbon::saveHomeOrder()
+ 
+-	storeHomeCommands(commands);
++	// a button which has been moved away from its group takes the others with it
++	const auto titles = homeGroupTitles();
++	const auto title = titles.value(movedCommand);
++	const auto position = commands.indexOf(movedCommand);
++	const auto isSameGroup = [&](qsizetype index) { return index >= 0 && index < commands.size() && titles.value(commands[index]) == title; };
++	if (position >= 0 && isSameGroup(position - 1) == false && isSameGroup(position + 1) == false)
++	{
++		QStringList before;
++		QStringList group{movedCommand};
++		QStringList after;
++		for (int i = 0; i < commands.size(); ++i)
++		{
++			if (i != position)
++			{
++				(isSameGroup(i) ? group : i < position ? before : after).append(commands[i]);
++			}
++		}
++		// do not put the group into the middle of another one
++		while (before.isEmpty() == false && after.isEmpty() == false && titles.value(before.constLast()) == titles.value(after.constFirst()))
++		{
++			before.append(after.takeFirst());
++		}
++		commands = before + group + after;
++	}
++
++	setHomeCommands(commands);
+ }
+@@ -1332,2 +1379,13 @@ void Ribbon::showButtonMenu(ToolButton* button, const QString& command, bool hom
+ 
++// next to the buttons and on the tabs
++void Ribbon::contextMenuEvent(QContextMenuEvent* event)
++{
++	QMenu menu(this);
++	menu.addAction(tr("Customize Home..."), this, &Ribbon::customizeHome);
++	menu.addAction(tr("Restore the original Home"), this, [this]() { setHomeCommands(defaultHomeCommands()); });
++	menu.exec(event->globalPos());
++}
++
++
++
+ void Ribbon::customizeHome()
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -74,2 +74,3 @@ protected:
+ 	void resizeEvent(QResizeEvent* event) override;
++	void contextMenuEvent(QContextMenuEvent* event) override;
+ 
+@@ -102,3 +103,3 @@ private:
+ 	void moveHomeButton(QToolButton* button, QPoint position);
+-	void saveHomeOrder();
++	void saveHomeOrder(QToolButton* movedButton);
+ 
+@@ -117,2 +118,3 @@ private:
+ 	QList<Group> homeGroups() const;
++	QHash<QString, QString> homeGroupTitles() const;
+ 	void rebuildHome();
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -331,4 +331,5 @@ void ExamLockdown::placeBelowToolbar(quintptr browserWindow)
+ 	{
++		// the browser refuses to be moved in full screen mode if it is asked before
+ 		SetWindowPos(window, nullptr, monitor.rcMonitor.left, top, monitor.rcMonitor.right - monitor.rcMonitor.left,
+-					 monitor.rcMonitor.bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
++					 monitor.rcMonitor.bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING);
+ 	}
