@@ -1,0 +1,654 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -12,2 +12,5 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The **slideshow** shows several computers at the same time. Choose how many, and after how many seconds the next ones are shown. It is in **Manage > Slideshow**.
++- **Lock and demo together**: the one which has been started last is in front, and the other one comes back afterwards. Computers which have been locked before a demo are locked again when it ends.
++- A **new demo** replaces the current one, also if another teacher or the app has started it.
++- Students can only ask for help, chat and turn in files **while a teacher is connected**.
+ - The message "You can turn in your work now" disappears after 10 seconds.
+diff --git a/core/src/AppliedCommands.cpp b/core/src/AppliedCommands.cpp
+--- a/core/src/AppliedCommands.cpp
++++ b/core/src/AppliedCommands.cpp
+@@ -159,3 +159,16 @@ QList<FeatureMessage> AppliedCommands::update(const QString& host, const Feature
+ 
+-	return messages;
++	// a demo is shown in front of a lock which has been there before
++	QList<FeatureMessage> sortedMessages;
++	for (const auto isLock : {true, false})
++	{
++		for (const auto& message : std::as_const(messages))
++		{
++			if ((message.featureUid() == switches().constFirst().feature) == isLock)
++			{
++				sortedMessages.append(message);
++			}
++		}
++	}
++
++	return sortedMessages;
+ }
+diff --git a/core/src/LockWidget.cpp b/core/src/LockWidget.cpp
+--- a/core/src/LockWidget.cpp
++++ b/core/src/LockWidget.cpp
+@@ -14,2 +14,46 @@
+ 
++#ifdef Q_OS_WIN
++#include <windows.h>
++
++namespace {
++
++constexpr auto StartTimeProperty = L"VeyonFrontWindowStartTime";
++
++struct FrontWindows
++{
++	HWND own;
++	DWORD ownStartTime;
++	HWND newer{nullptr};
++	bool other{false};
++};
++
++DWORD startTimeOfWindow(HWND window)
++{
++	return DWORD(reinterpret_cast<quintptr>(GetPropW(window, StartTimeProperty)));
++}
++
++FrontWindows findFrontWindows(HWND own)
++{
++	FrontWindows windows{own, startTimeOfWindow(own)};
++	EnumWindows([](HWND window, LPARAM param) -> BOOL {
++		auto& result = *reinterpret_cast<FrontWindows*>(param);
++		const auto startTime = startTimeOfWindow(window);
++		if (window != result.own && startTime != 0 && IsWindowVisible(window))
++		{
++			result.other = true;
++			// the time starts again at 0 after some weeks
++			const auto difference = LONG(startTime - result.ownStartTime);
++			if (difference > 0 || (difference == 0 && window > result.own))
++			{
++				result.newer = window;
++			}
++		}
++		return TRUE;
++	}, reinterpret_cast<LPARAM>(&windows));
++	return windows;
++}
++
++}
++#endif
++
+ 
+@@ -49,3 +93,10 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 
+-	VeyonCore::platform().coreFunctions().raiseWindow(this, true);
++#ifdef Q_OS_WIN
++	if (mode != SignInScreen)
++	{
++		SetPropW(HWND(winId()), StartTimeProperty, reinterpret_cast<HANDLE>(quintptr(GetTickCount() | 1)));
++	}
++#endif
++
++	bringToFront();
+ #ifdef Q_OS_LINUX
+@@ -56,3 +107,3 @@ LockWidget::LockWidget(Mode mode, const QPixmap& background, QWidget* parent) :
+ 	auto raiseTimer = new QTimer(this);
+-	connect(raiseTimer, &QTimer::timeout, this, [this]() { VeyonCore::platform().coreFunctions().raiseWindow(this, true); });
++	connect(raiseTimer, &QTimer::timeout, this, &LockWidget::bringToFront);
+ 	raiseTimer->start(RaiseInterval);
+@@ -89,2 +140,6 @@ LockWidget::~LockWidget()
+ 
++#ifdef Q_OS_WIN
++	RemovePropW(HWND(winId()), StartTimeProperty);
++#endif
++
+ 	if (m_mode == SignInScreen)
+@@ -102,2 +157,36 @@ LockWidget::~LockWidget()
+ 
++void LockWidget::bringToFront()
++{
++#ifdef Q_OS_WIN
++	if (m_mode != SignInScreen)
++	{
++		const auto windows = findFrontWindows(HWND(winId()));
++
++		if (m_otherVisible && windows.other == false && m_mode != NoBackground)
++		{
++			QTimer::singleShot(OtherProgramCloseTime, this, &LockWidget::turnOffInputDevicesAgain);
++		}
++		m_otherVisible = windows.other;
++
++		if (windows.newer)
++		{
++			SetWindowPos(HWND(winId()), windows.newer, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++			return;
++		}
++	}
++#endif
++
++	VeyonCore::platform().coreFunctions().raiseWindow(this, true);
++}
++
++
++
++void LockWidget::turnOffInputDevicesAgain()
++{
++	VeyonCore::platform().inputDeviceFunctions().enableInputDevices();
++	VeyonCore::platform().inputDeviceFunctions().disableInputDevices();
++}
++
++
++
+ void LockWidget::paintEvent(QPaintEvent* event)
+diff --git a/core/src/LockWidget.h b/core/src/LockWidget.h
+--- a/core/src/LockWidget.h
++++ b/core/src/LockWidget.h
+@@ -30,4 +30,11 @@ private:
+ 
++	// A lock and a demo can be shown at the same time. The newest one is in front, otherwise they would put
++	// themselves in front of each other again and again.
++	void bringToFront();
++	void turnOffInputDevicesAgain();
++
+ 	static constexpr auto DisableInputDevicesDelay = 50;
+ 	static constexpr auto RaiseInterval = 1000;
++	// the other program turns them on when it is closed
++	static constexpr auto OtherProgramCloseTime = 4000;
+ 
+@@ -35,2 +42,3 @@ private:
+ 	Mode m_mode;
++	bool m_otherVisible{false};
+ };
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -237,2 +237,3 @@ void StudentToolbar::setState(const QJsonObject& state)
+ 	m_exam = state[QStringLiteral("exam")].toBool();
++	m_covered = state[QStringLiteral("covered")].toBool();
+ 	for (auto button : {m_internet, m_handIn, m_chat})
+@@ -246,3 +247,3 @@ void StudentToolbar::setState(const QJsonObject& state)
+ 	// it must not appear in front of a locked screen
+-	if (isVisible() == false && state[QStringLiteral("covered")].toBool() == false)
++	if (isVisible() == false && m_covered == false)
+ 	{
+@@ -480,3 +481,3 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 			// videos and presentations use the whole screen
+-			SetWindowPos(msg->hwnd, msg->lParam && m_exam == false ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++			SetWindowPos(msg->hwnd, msg->lParam && (m_exam == false || m_covered) ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+ 		}
+@@ -575,3 +576,3 @@ void StudentToolbar::updatePosition()
+ 	SetWindowPos(data.hWnd, HWND_TOPMOST, data.rc.left, data.rc.top, data.rc.right - data.rc.left, data.rc.bottom - data.rc.top,
+-				 (m_exam ? 0 : SWP_NOZORDER) | SWP_NOACTIVATE);
++				 (m_exam && m_covered == false ? 0 : SWP_NOZORDER) | SWP_NOACTIVATE);
+ }
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -84,2 +84,4 @@ private:
+ 	bool m_exam{false};
++	// by a lock or a demo
++	bool m_covered{false};
+ 	bool m_spaceReserved{false};
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -79,2 +79,14 @@ void SystemTrayIcon::setChatEnabled(bool enabled, FeatureWorkerManager& featureW
+ 
++void SystemTrayIcon::setTeacherConnected(bool connected, FeatureWorkerManager& featureWorkerManager)
++{
++	m_teacherConnected = connected;
++	if (isHidden() == false)
++	{
++		featureWorkerManager.sendMessageToUnmanagedSessionWorker(
++			FeatureMessage{m_systemTrayIconFeature.uid(), FeatureCommand::SetTeacherConnected}.addArgument(Argument::TeacherConnected, connected));
++	}
++}
++
++
++
+ void SystemTrayIcon::setHelpRequested(bool requested, FeatureWorkerManager& featureWorkerManager)
+@@ -105,2 +117,3 @@ void SystemTrayIcon::setToolbar(const QJsonObject& state, FeatureWorkerManager&
+ 	completeState[QStringLiteral("help")] = m_helpRequested;
++	completeState[QStringLiteral("teacherConnected")] = m_teacherConnected;
+ 
+@@ -241,4 +254,8 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 		{
+-			const auto enabled = message.argument(Argument::HandInEnabled).toBool();
+-			if (enabled && m_handInAction->isEnabled() == false)
++			m_handInWanted = message.argument(Argument::HandInEnabled).toBool();
++			const auto wasEnabled = m_handInAction->isEnabled();
++			// only a teacher who is connected does this
++			m_teacherThere = m_teacherThere || m_handInWanted;
++			updateActions();
++			if (m_handInAction->isEnabled() && wasEnabled == false)
+ 			{
+@@ -246,11 +263,2 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 			}
+-			else if (enabled == false && m_handInNotice)
+-			{
+-				m_handInNotice->hide();
+-			}
+-			m_handInAction->setEnabled(enabled);
+-			if (m_toolbar)
+-			{
+-				m_toolbar->setHandInEnabled(enabled);
+-			}
+ 		}
+@@ -261,7 +269,4 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 		{
+-			m_chatAction->setEnabled(message.argument(Argument::ChatEnabled).toBool());
+-			if (m_toolbar)
+-			{
+-				m_toolbar->setChatEnabled(m_chatAction->isEnabled());
+-			}
++			m_chatWanted = message.argument(Argument::ChatEnabled).toBool();
++			updateActions();
+ 		}
+@@ -285,2 +290,7 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++	case FeatureCommand::SetTeacherConnected:
++		m_teacherThere = message.argument(Argument::TeacherConnected).toBool();
++		updateActions();
++		return true;
++
+ 	case FeatureCommand::SetToolbar:
+@@ -318,8 +328,8 @@ void SystemTrayIcon::updateToolbar(const QJsonObject& state, VeyonWorkerInterfac
+ 
+-	m_handInAction->setEnabled(state[QStringLiteral("handIn")].toBool());
+-	m_chatAction->setEnabled(state[QStringLiteral("chat")].toBool());
++	m_handInWanted = state[QStringLiteral("handIn")].toBool();
++	m_chatWanted = state[QStringLiteral("chat")].toBool();
++	m_teacherThere = state[QStringLiteral("teacherConnected")].toBool();
+ 	m_helpAction->setText(state[QStringLiteral("help")].toBool() ? tr("Cancel help request") : tr("Ask for help"));
+ 
+-	m_toolbar->setHandInEnabled(m_handInAction->isEnabled());
+-	m_toolbar->setChatEnabled(m_chatAction->isEnabled());
++	updateActions();
+ 	m_toolbar->setHelpRequested(state[QStringLiteral("help")].toBool());
+@@ -330,2 +340,28 @@ void SystemTrayIcon::updateToolbar(const QJsonObject& state, VeyonWorkerInterfac
+ 
++// nobody would see it without a teacher
++void SystemTrayIcon::updateActions()
++{
++	if (m_menu == nullptr)
++	{
++		return;
++	}
++
++	m_helpAction->setEnabled(m_teacherThere);
++	m_chatAction->setEnabled(m_teacherThere && m_chatWanted);
++	m_handInAction->setEnabled(m_teacherThere && m_handInWanted);
++
++	if (m_handInAction->isEnabled() == false && m_handInNotice)
++	{
++		m_handInNotice->hide();
++	}
++
++	if (m_toolbar)
++	{
++		m_toolbar->setHandInEnabled(m_handInAction->isEnabled());
++		m_toolbar->setChatEnabled(m_chatAction->isEnabled());
++	}
++}
++
++
++
+ void SystemTrayIcon::showHandInNotice()
+@@ -403,3 +439,3 @@ void SystemTrayIcon::createMenu(VeyonWorkerInterface& worker)
+ 	m_handInAction = m_menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Turn in files"), this, [notify]() { notify(Notification::HandInRequested); });
+-	m_handInAction->setEnabled(false);
++	updateActions();
+ }
+diff --git a/core/src/SystemTrayIcon.h b/core/src/SystemTrayIcon.h
+--- a/core/src/SystemTrayIcon.h
++++ b/core/src/SystemTrayIcon.h
+@@ -28,3 +28,4 @@ public:
+ 		ChatEnabled,
+-		Toolbar
++		Toolbar,
++		TeacherConnected
+ 	};
+@@ -52,2 +53,5 @@ public:
+ 
++	// students can only ask for help, chat and turn in files while a teacher is connected
++	void setTeacherConnected(bool connected, FeatureWorkerManager& featureWorkerManager);
++
+ 	// tells the user that the teacher sees the request for help
+@@ -134,2 +138,3 @@ private:
+ 	void showHandInNotice();
++	void updateActions();
+ 	void updateToolbar(const QJsonObject& state, VeyonWorkerInterface& worker);
+@@ -145,3 +150,4 @@ private:
+ 		SetChatEnabled,
+-		SetToolbar
++		SetToolbar,
++		SetTeacherConnected
+ 	};
+@@ -160,2 +166,7 @@ private:
+ 
++	// worker
++	bool m_handInWanted = false;
++	bool m_chatWanted = true;
++	bool m_teacherThere = false;
++
+ 	// server
+@@ -165,2 +176,3 @@ private:
+ 	bool m_helpRequested = false;
++	bool m_teacherConnected = false;
+ };
+diff --git a/master/src/ComputerMonitoringView.cpp b/master/src/ComputerMonitoringView.cpp
+--- a/master/src/ComputerMonitoringView.cpp
++++ b/master/src/ComputerMonitoringView.cpp
+@@ -158,4 +158,4 @@ void ComputerMonitoringView::runFeature(const Feature& feature)
+ {
+-	// the screen of one computer is shown on the others
+-	if (feature.name().startsWith(QLatin1String("ShareUserScreen")))
++	// asks who should see it, and locked computers are locked again afterwards
++	if (feature.name().startsWith(QLatin1String("Share")))
+ 	{
+@@ -178,4 +178,4 @@ void ComputerMonitoringView::runFeature(const Feature& feature)
+ 		{
+-			// stop already active or all other active mode features
+-			if (currentFeature.testFlag(Feature::Flag::Mode) && (alreadyActive || currentFeature != feature))
++			// stop this feature if it is active already, or all others
++			if (currentFeature.testFlag(Feature::Flag::Mode) && (currentFeature == feature) == alreadyActive)
+ 			{
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -1242,3 +1242,4 @@ void Ribbon::adoptMode(const ComputerControlInterfaceList& computers)
+ 			}
+-			else if (m_knownMode == monitoring)
++			// a demo is in front of a lock
++			else if (m_knownMode == monitoring || uid == demo)
+ 			{
+@@ -1249,3 +1250,4 @@ void Ribbon::adoptMode(const ComputerControlInterfaceList& computers)
+ 		{
+-			mode = monitoring;
++			const auto lock = findFeature(QStringLiteral("ScreenLock")).uid();
++			mode = uid == demo && isActiveSomewhere(lock) ? lock : monitoring;
+ 		}
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -255,3 +255,7 @@ void VeyonMaster::updateCurrentMode()
+ 			m_currentMode = feature.uid();
+-			break;
++			// it is in front of a lock
++			if (isDemo(feature.uid()))
++			{
++				break;
++			}
+ 		}
+@@ -282,3 +286,12 @@ void VeyonMaster::runFeature(const Feature& feature)
+ 	{
+-		stopAllFeatures(computerControlInterfaces);
++		if (m_currentMode == feature.uid() && feature.name() == QLatin1String("ScreenLock"))
++		{
++			// a demo which has been started with the app goes on
++			VeyonCore::featureManager().stopFeature(*this, feature, computerControlInterfaces);
++		}
++		else
++		{
++			// locked computers show the demo and are locked again afterwards
++			stopAllFeatures(computerControlInterfaces, isDemo(feature.uid()));
++		}
+ 
+@@ -291,2 +304,13 @@ void VeyonMaster::runFeature(const Feature& feature)
+ 			m_currentMode = monitoringModeFeature.uid();
++
++			for (const auto& lockFeature : allFeatures())
++			{
++				if (isDemo(feature.uid()) && lockFeature.name() == QLatin1String("ScreenLock") &&
++					std::any_of(computerControlInterfaces.begin(), computerControlInterfaces.end(), [&lockFeature](const ComputerControlInterface::Pointer& computer) {
++						return computer->activeFeatures().contains(lockFeature.uid());
++					}))
++				{
++					m_currentMode = lockFeature.uid();
++				}
++			}
+ 		}
+@@ -344,3 +368,3 @@ bool VeyonMaster::chooseDemoAudience(const Feature& feature, ComputerControlInte
+ 
+-void VeyonMaster::stopAllFeatures(const ComputerControlInterfaceList& computerControlInterfaces)
++void VeyonMaster::stopAllFeatures(const ComputerControlInterfaceList& computerControlInterfaces, bool keepLock)
+ {
+@@ -350,3 +374,6 @@ void VeyonMaster::stopAllFeatures(const ComputerControlInterfaceList& computerCo
+ 	{
+-		VeyonCore::featureManager().stopFeature(*this, feature, computerControlInterfaces);
++		if (keepLock == false || feature.name() != QLatin1String("ScreenLock"))
++		{
++			VeyonCore::featureManager().stopFeature(*this, feature, computerControlInterfaces);
++		}
+ 	}
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -97,3 +97,3 @@ public Q_SLOTS:
+ 	bool isDemo(Feature::Uid mode) const;
+-	void stopAllFeatures(const ComputerControlInterfaceList& computerControlInterfaces);
++	void stopAllFeatures(const ComputerControlInterfaceList& computerControlInterfaces, bool keepLock = false);
+ 
+diff --git a/plugins/demo/DemoFeaturePlugin.cpp b/plugins/demo/DemoFeaturePlugin.cpp
+--- a/plugins/demo/DemoFeaturePlugin.cpp
++++ b/plugins/demo/DemoFeaturePlugin.cpp
+@@ -358,2 +358,10 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
++		// the newest demo counts, no matter which teacher has started it
++		const auto otherClientUid = message.featureUid() == m_demoClientFullScreenFeature.uid() ? m_demoClientWindowFeature.uid() : m_demoClientFullScreenFeature.uid();
++		if (message.command<FeatureCommand>() == FeatureCommand::StartDemoClient &&
++			server.featureWorkerManager().isWorkerRunning(otherClientUid))
++		{
++			server.featureWorkerManager().sendMessageToManagedSystemWorker(FeatureMessage{otherClientUid, FeatureCommand::StopDemoClient});
++		}
++
+ 		if (VeyonCore::platform().sessionFunctions().currentSessionHasUser() == false)
+@@ -411,2 +419,7 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 			}
++			else
++			{
++				// another teacher shows this screen as well
++				m_demoServer->addAccessToken(message.argument(Argument::DemoAccessToken).toByteArray());
++			}
+ 			return true;
+@@ -434,2 +447,18 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 		case FeatureCommand::StartDemoClient:
++		{
++			const auto demoServerHost = message.argument(Argument::DemoServerHost).toString();
++			const auto demoServerPort = message.argument(Argument::DemoServerPort).toInt();
++			const auto isFullscreenDemo = message.featureUid() == m_demoClientFullScreenFeature.uid();
++			const auto viewport = message.argument(Argument::Viewport).toRect();
++
++			// the same command is sent again if a teacher has connected again
++			const QVariantList demo{demoServerHost, demoServerPort, message.argument(Argument::DemoAccessToken).toByteArray(), viewport};
++			if (m_demoClient && demo != m_currentDemo)
++			{
++				vDebug() << "replacing the current demo";
++				delete m_demoClient;
++				m_demoClient = nullptr;
++			}
++			m_currentDemo = demo;
++
+ 			VeyonCore::authenticationCredentials().setToken(message.argument(Argument::DemoAccessToken).toByteArray());
+@@ -438,6 +467,2 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 			{
+-				const auto demoServerHost = message.argument(Argument::DemoServerHost).toString();
+-				const auto demoServerPort = message.argument(Argument::DemoServerPort).toInt();
+-				const auto isFullscreenDemo = message.featureUid() == m_demoClientFullScreenFeature.uid();
+-				const auto viewport = message.argument(Argument::Viewport).toRect();
+ 
+@@ -447,2 +472,3 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 			return true;
++		}
+ 
+diff --git a/plugins/demo/DemoFeaturePlugin.h b/plugins/demo/DemoFeaturePlugin.h
+--- a/plugins/demo/DemoFeaturePlugin.h
++++ b/plugins/demo/DemoFeaturePlugin.h
+@@ -146,2 +146,4 @@ private:
+ 	DemoClient* m_demoClient;
++	// server, port, token and part of the screen
++	QVariantList m_currentDemo;
+ 
+diff --git a/plugins/demo/DemoServer.cpp b/plugins/demo/DemoServer.cpp
+--- a/plugins/demo/DemoServer.cpp
++++ b/plugins/demo/DemoServer.cpp
+@@ -21,3 +21,3 @@ DemoServer::DemoServer(int vncServerPort, const Password& vncServerPassword, con
+ 	m_vncServerPort(vncServerPort),
+-	m_demoAccessToken(demoAccessToken),
++	m_demoAccessTokens({demoAccessToken}),
+ 	m_vncServerSocket(new QTcpSocket(this)),
+@@ -79,2 +79,12 @@ DemoServer::~DemoServer()
+ 
++void DemoServer::addAccessToken(const Password& token)
++{
++	if (std::none_of(m_demoAccessTokens.constBegin(), m_demoAccessTokens.constEnd(), [&token](const Password& known) { return known == token; }))
++	{
++		m_demoAccessTokens.append(token);
++	}
++}
++
++
++
+ void DemoServer::terminate()
+@@ -147,3 +157,3 @@ void DemoServer::acceptPendingConnections()
+ 	{
+-		auto connection = new DemoServerConnection(this, m_demoAccessToken, m_pendingConnectionSockets.takeFirst());
++		auto connection = new DemoServerConnection(this, m_demoAccessTokens, m_pendingConnectionSockets.takeFirst());
+ 		connect(connection, &DemoServerConnection::synchronizationLost, this, [this](int epochId) {
+diff --git a/plugins/demo/DemoServer.h b/plugins/demo/DemoServer.h
+--- a/plugins/demo/DemoServer.h
++++ b/plugins/demo/DemoServer.h
+@@ -32,2 +32,4 @@ public:
+ 
++	void addAccessToken(const Password& token);
++
+ 	const DemoConfiguration& configuration() const
+@@ -98,3 +100,3 @@ private:
+ 	const int m_vncServerPort;
+-	const Password m_demoAccessToken;
++	QList<Password> m_demoAccessTokens;
+ 
+diff --git a/plugins/demo/DemoServerConnection.cpp b/plugins/demo/DemoServerConnection.cpp
+--- a/plugins/demo/DemoServerConnection.cpp
++++ b/plugins/demo/DemoServerConnection.cpp
+@@ -13,6 +13,6 @@
+ DemoServerConnection::DemoServerConnection(DemoServer* demoServer,
+-										   const Password& demoAccessToken,
++										   const QList<Password>& demoAccessTokens,
+ 										   quintptr socketDescriptor) :
+ 	QThread(demoServer),
+-	m_demoAccessToken(demoAccessToken),
++	m_demoAccessTokens(demoAccessTokens),
+ 	m_demoServer(demoServer),
+@@ -55,3 +55,3 @@ void DemoServerConnection::run()
+ 
+-	m_serverProtocol = new DemoServerProtocol(m_demoAccessToken, m_socket, &m_vncServerClient),
++	m_serverProtocol = new DemoServerProtocol(m_demoAccessTokens, m_socket, &m_vncServerClient),
+ 
+diff --git a/plugins/demo/DemoServerConnection.h b/plugins/demo/DemoServerConnection.h
+--- a/plugins/demo/DemoServerConnection.h
++++ b/plugins/demo/DemoServerConnection.h
+@@ -24,3 +24,3 @@ public:
+ 
+-	DemoServerConnection(DemoServer* demoServer, const Password& demoAccessToken, quintptr socketDescriptor);
++	DemoServerConnection(DemoServer* demoServer, const QList<Password>& demoAccessTokens, quintptr socketDescriptor);
+ 	~DemoServerConnection() = default;
+@@ -46,3 +46,3 @@ private:
+ 
+-	const Password m_demoAccessToken;
++	const QList<Password> m_demoAccessTokens;
+ 	DemoServer* m_demoServer;
+diff --git a/plugins/demo/DemoServerProtocol.cpp b/plugins/demo/DemoServerProtocol.cpp
+--- a/plugins/demo/DemoServerProtocol.cpp
++++ b/plugins/demo/DemoServerProtocol.cpp
+@@ -10,5 +10,5 @@
+ 
+-DemoServerProtocol::DemoServerProtocol(const Token& demoAccessToken, QTcpSocket* socket, VncServerClient* client) :
++DemoServerProtocol::DemoServerProtocol(const QList<Token>& demoAccessTokens, QTcpSocket* socket, VncServerClient* client) :
+ 	VncServerProtocol(socket, client),
+-	m_demoAccessToken(demoAccessToken)
++	m_demoAccessTokens(demoAccessTokens)
+ {
+@@ -63,3 +63,4 @@ VncServerClient::AuthState DemoServerProtocol::performTokenAuthentication(Varian
+ 
+-		if (Token(tokenData) == m_demoAccessToken)
++		const Token token(tokenData);
++		if (std::any_of(m_demoAccessTokens.constBegin(), m_demoAccessTokens.constEnd(), [&token](const Token& known) { return known == token; }))
+ 		{
+diff --git a/plugins/demo/DemoServerProtocol.h b/plugins/demo/DemoServerProtocol.h
+--- a/plugins/demo/DemoServerProtocol.h
++++ b/plugins/demo/DemoServerProtocol.h
+@@ -15,3 +15,3 @@ public:
+ 
+-	DemoServerProtocol(const Token& demoAccessToken, QTcpSocket* socket, VncServerClient* client);
++	DemoServerProtocol(const QList<Token>& demoAccessTokens, QTcpSocket* socket, VncServerClient* client);
+ 
+@@ -25,3 +25,3 @@ private:
+ 
+-	const Token m_demoAccessToken;
++	const QList<Token> m_demoAccessTokens;
+ };
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -5,3 +5,6 @@
+ 
++#include "BuiltinFeatures.h"
+ #include "FeatureManager.h"
++#include "FeatureWorkerManager.h"
++#include "SystemTrayIcon.h"
+ #include "TeacherWatchPlugin.h"
+@@ -182,2 +185,5 @@ void TeacherWatchPlugin::noteTeacher(QIODevice* device)
+ 	m_teachers.append(teacher);
++
++	m_absentChecks = 0;
++	updateTeacherConnected(true);
+ }
+@@ -194,2 +200,8 @@ void TeacherWatchPlugin::check()
+ 
++	m_absentChecks = m_teachers.isEmpty() ? m_absentChecks + 1 : 0;
++	if (m_absentChecks >= MaximumAbsentChecks)
++	{
++		updateTeacherConnected(false);
++	}
++
+ 	if (m_teacherHasLeft)
+@@ -219,2 +231,15 @@ void TeacherWatchPlugin::check()
+ 
++// students can't ask for help or turn in files if nobody is there
++void TeacherWatchPlugin::updateTeacherConnected(bool connected)
++{
++	const auto server = VeyonCore::instance()->findChild<VeyonServerInterface*>();
++	if (server && connected != m_teacherConnected)
++	{
++		m_teacherConnected = connected;
++		VeyonCore::builtinFeatures().systemTrayIcon().setTeacherConnected(connected, server->featureWorkerManager());
++	}
++}
++
++
++
+ // neither the computer nor its screen may go to sleep during a class
+@@ -289,2 +314,9 @@ void TeacherWatchPlugin::liftRestrictions(bool includeExam)
+ 
++	updateTeacherConnected(false);
++
++	// nobody is going to help
++	static const Feature::Uid helpRequestUid("b70c5e13-8f4d-4a26-9e7b-1c3d6a92f058");
++	static constexpr auto FinishHelpRequest = 1;
++	VeyonCore::featureManager().handleFeatureMessage(*server, MessageContext{}, FeatureMessage{helpRequestUid, FeatureMessage::Command(FinishHelpRequest)});
++
+ 	const auto activeFeatures = VeyonCore::featureManager().activeFeatures(*server);
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.h b/plugins/teacherwatch/TeacherWatchPlugin.h
+--- a/plugins/teacherwatch/TeacherWatchPlugin.h
++++ b/plugins/teacherwatch/TeacherWatchPlugin.h
+@@ -111,2 +111,3 @@ private:
+ 	void keepAwake(bool awake);
++	void updateTeacherConnected(bool connected);
+ 	static constexpr int RedrawWindowTime = 300;
+@@ -143,2 +144,6 @@ private:
+ 	bool m_awake{false};
++	bool m_teacherConnected{false};
++	// a connection may be interrupted for a moment
++	int m_absentChecks{0};
++	static constexpr int MaximumAbsentChecks = 3;
+ 	QElapsedTimer m_leaveTimer;
