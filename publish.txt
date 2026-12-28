@@ -1,4 +1,11 @@
-52183930156
-Commands are not delayed anymore while somebody signs in to a computer with Veyon Master or the app
-Signing in to a computer is faster
-Less traffic: computers do not send their running time every second
+52194314416
+Student toolbar with teacher, room, battery, network, clock, approved websites, turn in, help and chat
+Veyon Master asks for your name and room number when you sign in and remembers them
+The menus are in a better order and every group has a name
+Demo asks who should see your screen, everybody is selected at first
+Computers that connect again get the restrictions, the lock or the demo again
+Full screen view of all computers (F11) and a new right-click menu
+Share with Veyon in the right-click menu of the desktop and of folders
+Get and send the clipboard when you view or control a computer
+Ctrl+Alt+Del during an exam asks the student whether to leave
+The small pictures do not keep black parts after somebody has signed in
