@@ -21,11 +21,12 @@ public class P {
     
     Client p = teacher("App", a, 100); Thread.sleep(6000);
     p.setViewer(new Client.Listener() { public void onConnected(Client c) { } public void onScreen(Client c) { long t = System.currentTimeMillis(); frames.add(t); look.put(t, look(c)); } public void onClosed(Client c, boolean d, String x) { } public void onMessage(Client c, UUID f, int m, Map<String, Object> x) { } });
+    p.send(Features.EXAM, 0, Features.arguments("https://en.wikipedia.org/wiki/Moon", 1)); Thread.sleep(14000); step("CLICK"); waitFor("clicked"); p.send(Features.EXAM, 1, Features.NO_ARGUMENTS); Thread.sleep(12000);
     p.setInterval(40); Thread.sleep(3000);
     long cad = System.currentTimeMillis(); step("CAD"); p.keys(0xffe3, 0xffe9, 0xffff); Thread.sleep(7000);
     long esc = System.currentTimeMillis(); step("ESC"); p.keys(0xff1b); Thread.sleep(7000);
     for (long start : new long[]{cad, esc}) { StringBuilder o = new StringBuilder(); int shown = 0; long last = start;
-      for (Map.Entry<Long, String> e : look.entrySet()) { long t = e.getKey() - start; if (t < 0 || t > 6900) continue; if (e.getKey() - last > 150 || shown < 3) { if (shown++ < 20) o.append(last - start).append("->").append(t).append(' ').append(e.getValue()).append(", "); } last = e.getKey(); }
+      for (Map.Entry<Long, String> e : look.entrySet()) { long t = e.getKey() - start; if (t < 0 || t > 6900) continue; if (e.getKey() - last > 150 || shown < 12) { if (shown++ < 24) o.append(last - start).append("->").append(t).append(' ').append(e.getValue()).append(", "); } last = e.getKey(); }
       log("RESULT " + (start == cad ? "CAD " : "ESC ") + start + ": " + o); }
     log("DONE"); System.exit(0);
   }
