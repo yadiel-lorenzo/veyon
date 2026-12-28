@@ -1,0 +1,276 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -12,2 +12,4 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The functions of Veyon Master are in a **better order** and every group has a **name**. Right-click the buttons to customize Home or to use the original order. If you drag a button on Home, its group moves with it.
++- Websites which are chosen in the toolbar **open at once**, the page with the approved websites does not replace them anymore.
++- The texts of the toolbar stay the same, so the teacher is always exactly in the middle. The icon of **Internet** shows what is allowed.
+ - The toolbar also shows the **battery, the network and the clock**. During an **exam** it stays at the top with these and "Ask for help" only.
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -5,4 +5,4 @@
+ #include <QDesktopServices>
+-#include <QGridLayout>
+ #include <QGuiApplication>
++#include <QHBoxLayout>
+ #include <QJsonArray>
+@@ -42,3 +42,3 @@ StudentToolbar::StudentToolbar() :
+ 	m_teacher(new QLabel(this)),
+-	m_internet(createButton(QStringLiteral("internet"), {}, {}, {})),
++	m_internet(createButton(QStringLiteral("internet"), {}, tr("Internet"), {})),
+ 	m_printing(new QLabel(this)),
+@@ -47,3 +47,3 @@ StudentToolbar::StudentToolbar() :
+ 	m_handIn(createButton(QStringLiteral("handIn"), ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Turn in"), tr("Send files to your teacher"))),
+-	m_help(createButton(QStringLiteral("help"), ThemeIcons::picture(ThemeIcons::Picture::LifeRing), {}, {})),
++	m_help(createButton(QStringLiteral("help"), ThemeIcons::picture(ThemeIcons::Picture::LifeRing), tr("Ask for help"), {})),
+ 	m_chat(createButton(QStringLiteral("chat"), ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"), tr("Write to your teacher"))),
+@@ -65,2 +65,3 @@ StudentToolbar::StudentToolbar() :
+ 		"QLabel#student { color: white; background: rgba(255, 255, 255, 36); border-radius: 6px; padding: 3px 9px; }"
++		"QLabel#clock { color: white; font-weight: 600; }"
+ 		"QLabel#teacher { color: white; font-size: 14px; font-weight: 600; }"
+@@ -69,6 +70,5 @@ StudentToolbar::StudentToolbar() :
+ 		"QToolButton:pressed { background: rgba(255, 255, 255, 60); }"
+-		"QToolButton:disabled { color: #64748b; }"
++		"QToolButton:disabled { color: rgba(255, 255, 255, 105); }"
+ 		"QToolButton::menu-indicator { image: none; width: 0; }"
+-		"QToolButton#help[requested=\"true\"] { color: #b91c1c; background: white; font-weight: 600; }"
+-		"QToolButton#handIn[ready=\"true\"] { color: white; background: #2563eb; font-weight: 600; }"
++		"QToolButton#help[requested=\"true\"] { color: #b91c1c; background: white; }"
+ 		"QMenu { color: #1f2937; background: white; border: 1px solid #cbd5e1; padding: 6px; font-size: 13px; }"
+@@ -82,2 +82,3 @@ StudentToolbar::StudentToolbar() :
+ 	m_teacher->setObjectName(QStringLiteral("teacher"));
++	m_clock->setObjectName(QStringLiteral("clock"));
+ 	for (auto label : {m_computer, m_student, m_teacher})
+@@ -106,19 +107,37 @@ StudentToolbar::StudentToolbar() :
+ 
++	// what is turned off, what the student can do, and the state of the computer
++	auto line = new QWidget(this);
++	line->setFixedSize(1, 18);
++	line->setStyleSheet(QStringLiteral("background: rgba(255, 255, 255, 50);"));
++
+ 	auto right = new QHBoxLayout;
+-	right->setSpacing(6);
+-	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_handIn, m_help, m_chat, m_networkIcon, m_network, m_batteryIcon, m_battery, m_clock})
++	right->setSpacing(4);
++	for (auto label : {m_printing, m_camera, m_sound})
++	{
++		right->addWidget(label);
++		right->addSpacing(4);
++	}
++	for (auto button : {m_internet, m_handIn, m_help, m_chat})
+ 	{
+-		right->addWidget(widget);
++		right->addWidget(button);
++	}
++	right->addSpacing(6);
++	right->addWidget(line);
++	right->addSpacing(6);
++	for (auto label : {m_networkIcon, m_network, m_batteryIcon, m_battery, m_clock})
++	{
++		right->addWidget(label);
+ 	}
+ 
+-	// both sides have the same width, so the teacher is exactly in the middle
+-	auto layout = new QGridLayout(this);
++	// the teacher is always in the middle of the screen, see placeTeacher()
++	auto layout = new QHBoxLayout(this);
+ 	layout->setContentsMargins(12, 0, 8, 2);
+-	layout->setHorizontalSpacing(12);
+-	layout->addLayout(left, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
+-	layout->addWidget(m_teacher, 0, 1, Qt::AlignCenter);
+-	layout->addLayout(right, 0, 2, Qt::AlignRight | Qt::AlignVCenter);
+-	layout->setColumnStretch(0, 1);
+-	layout->setColumnStretch(2, 1);
+-
++	layout->addLayout(left);
++	layout->addStretch(1);
++	layout->addLayout(right);
++	m_teacher->setAlignment(Qt::AlignCenter);
++	m_teacher->setAttribute(Qt::WA_TransparentForMouseEvents);
++
++	// tells that there is a menu
++	m_internet->setText(m_internet->text() + QStringLiteral(" \u25be"));
+ 	m_internet->setPopupMode(QToolButton::InstantPopup);
+@@ -130,3 +149,2 @@ StudentToolbar::StudentToolbar() :
+ 
+-	m_networkIcon->setContentsMargins(6, 0, 0, 0);
+ 	m_batteryIcon->setContentsMargins(6, 0, 0, 0);
+@@ -172,3 +190,4 @@ QToolButton* StudentToolbar::createButton(const QString& name, const QIcon& icon
+ 	button->setIconSize({20, 20});
+-	button->setText(text);
++	// more space next to the icon
++	button->setText(QChar(0x2009) + text);
+ 	button->setToolTip(toolTip);
+@@ -240,3 +259,2 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 	auto badge = Badge::Check;
+-	auto text = tr("Internet");
+ 	auto explanation = tr("You can use the Internet.");
+@@ -245,3 +263,2 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 		badge = Badge::Blocked;
+-		text = tr("No Internet");
+ 		explanation = tr("Your teacher has turned off the Internet.");
+@@ -251,3 +268,2 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 		badge = Badge::Check;
+-		text = tr("Approved websites");
+ 		explanation = tr("You can open these websites:");
+@@ -257,3 +273,2 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 		badge = Badge::Cross;
+-		text = tr("Some websites blocked");
+ 		explanation = tr("Your teacher has blocked some websites.");
+@@ -262,3 +277,2 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 	m_internet->setIcon(ThemeIcons::picture(ThemeIcons::Picture::Globe, badge));
+-	m_internet->setProperty("fullText", text);
+ 	m_internet->setToolTip(explanation);
+@@ -274,3 +288,7 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 			auto label = website;
+-			menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Globe), label.replace(QLatin1Char('&'), QStringLiteral("&&")), this, [website]() {
++			menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Globe), label.replace(QLatin1Char('&'), QStringLiteral("&&")), this, [this, website]() {
++#ifdef Q_OS_WIN
++				// see WebsiteGuard
++				SetPropW(HWND(winId()), L"VeyonWebsiteOpened", reinterpret_cast<HANDLE>(quintptr(GetTickCount() | 1)));
++#endif
+ 				QDesktopServices::openUrl(QUrl(QStringLiteral("https://") + website));
+@@ -286,6 +304,3 @@ void StudentToolbar::setHandInEnabled(bool enabled)
+ 	m_handIn->setEnabled(enabled);
+-	m_handIn->setProperty("ready", enabled);
+ 	m_handIn->setToolTip(enabled ? tr("Send files to your teacher") : tr("Your teacher does not collect files at the moment."));
+-	m_handIn->style()->unpolish(m_handIn);
+-	m_handIn->style()->polish(m_handIn);
+ }
+@@ -304,3 +319,2 @@ void StudentToolbar::setHelpRequested(bool requested)
+ {
+-	m_help->setProperty("fullText", requested ? tr("Help requested") : tr("Ask for help"));
+ 	m_help->setToolTip(requested ? tr("Your teacher can see that you need help. Click again if you don't need help anymore.") :
+@@ -357,6 +371,2 @@ void StudentToolbar::updateTexts()
+ 	const auto compact = width() < CompactWidth;
+-	for (auto button : {m_internet, m_help})
+-	{
+-		button->setText(button->property("fullText").toString());
+-	}
+ 	for (auto button : {m_internet, m_handIn, m_help, m_chat})
+@@ -368,5 +378,43 @@ void StudentToolbar::updateTexts()
+ 
+-	const auto maximumWidth = qMax(100, width() / 3);
+-	m_teacher->setText(m_teacher->fontMetrics().elidedText(m_teacherText, Qt::ElideRight, maximumWidth));
+ 	m_student->setMaximumWidth(qMax(80, width() / 5));
++
++	placeTeacher();
++}
++
++
++
++// must not move if something else appears or changes in the bar
++void StudentToolbar::placeTeacher()
++{
++	static constexpr auto Distance = 12;
++
++	layout()->activate();
++
++	auto rightStart = width();
++	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_help})
++	{
++		if (widget->isHidden() == false)
++		{
++			rightStart = qMin(rightStart, widget->x());
++		}
++	}
++	const auto leftEnd = (m_student->isHidden() ? m_computer : m_student)->geometry().right();
++
++	const auto center = width() / 2;
++	const auto maximumWidth = 2 * (qMin(center - leftEnd, rightStart - center) - Distance);
++	m_teacher->setText(maximumWidth > 0 ? m_teacher->fontMetrics().elidedText(m_teacherText, Qt::ElideRight, maximumWidth) : QString{});
++	const auto teacherWidth = qMin(qMax(0, maximumWidth), m_teacher->sizeHint().width());
++	m_teacher->setGeometry(center - teacherWidth / 2, 0, teacherWidth, height() - 2);
++}
++
++
++
++bool StudentToolbar::event(QEvent* event)
++{
++	const auto result = QWidget::event(event);
++	if (event->type() == QEvent::LayoutRequest)
++	{
++		placeTeacher();
++	}
++	return result;
+ }
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -33,2 +33,3 @@ Q_SIGNALS:
+ protected:
++	bool event(QEvent* event) override;
+ 	void showEvent(QShowEvent* event) override;
+@@ -48,2 +49,3 @@ private:
+ 	void updateTexts();
++	void placeTeacher();
+ 	// clock, battery and network
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -173,3 +173,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		  {tr("Devices"), {q("BlockCamera"), q("BlockPrinting"), q("MuteSound")}},
+-		  {tr("End restrictions"), {allowEverythingCommand()}}}},
++		  {tr("Reset"), {allowEverythingCommand()}}}},
+ 		{tr("Class"),
+@@ -294,3 +294,3 @@ QStringList Ribbon::defaultHomeCommands()
+ 			QStringLiteral("MenuRestrict"), QStringLiteral("MenuPrograms"), QStringLiteral("MenuChat"), QStringLiteral("MenuFiles"),
+-			QStringLiteral("MenuRegister"), QStringLiteral("MenuHelp"), QStringLiteral("MenuExam"), refreshCommand()};
++			QStringLiteral("MenuRegister"), QStringLiteral("MenuHelp"), QStringLiteral("MenuExam"), fullScreenCommand(), refreshCommand()};
+ }
+@@ -412,3 +412,3 @@ QHash<QString, QString> Ribbon::homeGroupTitles() const
+ 		{QStringLiteral("MenuRegister"), tr("Class")}, {QStringLiteral("MenuHelp"), tr("Class")}, {QStringLiteral("MenuExam"), tr("Class")},
+-		{QStringLiteral("MenuPower"), tr("Power")},
++		{QStringLiteral("MenuPower"), tr("Computers")},
+ 	};
+diff --git a/plugins/webcontrol/WebsiteGuard.cpp b/plugins/webcontrol/WebsiteGuard.cpp
+--- a/plugins/webcontrol/WebsiteGuard.cpp
++++ b/plugins/webcontrol/WebsiteGuard.cpp
+@@ -77,2 +77,4 @@ struct BrowserWindow
+ 	bool newTab{false};
++	bool listPending{false};
++	qint64 newTabSince{0};
+ 	int reloads{0};
+@@ -200,2 +202,10 @@ bool isNewTab(const QString& address)
+ 
++// the student has chosen a website in the toolbar a moment ago
++bool isWebsiteOpening(DWORD maximumAge)
++{
++	const auto toolbar = FindWindowW(nullptr, L"Veyon Student Toolbar");
++	const auto time = toolbar ? DWORD(reinterpret_cast<quintptr>(GetPropW(toolbar, L"VeyonWebsiteOpened"))) : 0;
++	return time != 0 && GetTickCount() - time < maximumAge;
++}
++
+ // the fallback must not open a normal window next to a private one
+@@ -454,2 +464,12 @@ void WebsiteGuard::run()
+ 
++				if (newTab && browser.newTab == false)
++				{
++					browser.listPending = detectOpening || browser.opened;
++					browser.newTabSince = now;
++				}
++				else if (newTab == false)
++				{
++					browser.listPending = false;
++				}
++
+ 				if (mode != BrowserPolicy::ApprovedOnly || isList)
+@@ -458,3 +478,3 @@ void WebsiteGuard::run()
+ 				}
+-				else if (newTab ? (browser.newTab == false && (detectOpening || browser.opened)) :
++				else if (newTab ? (browser.listPending && now - browser.newTabSince >= NewTabDelay && isWebsiteOpening(WebsiteOpeningTime) == false) :
+ 								  // the home page of a browser which has just been opened
+@@ -462,2 +482,3 @@ void WebsiteGuard::run()
+ 				{
++					browser.listPending = false;
+ 					browser.showList = true;
+diff --git a/plugins/webcontrol/WebsiteGuard.h b/plugins/webcontrol/WebsiteGuard.h
+--- a/plugins/webcontrol/WebsiteGuard.h
++++ b/plugins/webcontrol/WebsiteGuard.h
+@@ -41,2 +41,5 @@ private:
+ 	static constexpr auto MaximumListAttempts = 10;
++	// the address is empty as well while a browser opens a website
++	static constexpr auto NewTabDelay = 2500;
++	static constexpr auto WebsiteOpeningTime = 20000;
+ 	static constexpr auto StopTimeout = 5000;
