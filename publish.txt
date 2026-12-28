@@ -1,6 +1,6 @@
-52202866001
-Slideshow with several computers at the same time: choose how many and after how many seconds the next ones are shown
-Student toolbar with pictures only, the names are shown when the mouse is over them
-The student toolbar is never shown twice
-Student bar has its own button on Home
-Smaller right-click menu, More functions only has what is not shown already
+52206620876
+Lock and demo together: the newest one is in front, and locked computers are locked again when the demo ends
+A new demo replaces the current one, also between Veyon Master and the app
+Students can only ask for help, chat and turn in files while a teacher is connected
+Unlocking does not stop a demo of the app
+The message "You can turn in your work now" disappears after 10 seconds
