@@ -1,0 +1,52 @@
+diff --git a/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp b/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp
+--- a/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp
++++ b/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp
+@@ -305,4 +305,32 @@ vncDesktopThread::PollWindow(rfb::Region2D &rgn, HWND hwnd)
+ }
+ static int old_inputDesktopSelected;
++
++// Veyon: milliseconds to wait before the desktop is initialized again
++static DWORD TimeUntilRestart(bool screenCaptureStopped)
++{
++	static const DWORD MinimumTime = 50;
++	static const DWORD ScreenCaptureTime = 1000;
++	static bool stoppedBefore = false;
++	static DWORD stopTime = 0;
++
++	if (screenCaptureStopped) {
++		stoppedBefore = true;
++		stopTime = GetTickCount();
++	}
++
++	char name[256] = "";
++	DWORD size = 0;
++	HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
++	if (desktop) {
++		GetUserObjectInformationA(desktop, UOI_NAME, name, sizeof(name) - 1, &size);
++		CloseDesktop(desktop);
++	}
++
++	const DWORD elapsed = GetTickCount() - stopTime;
++	if (strcmp(name, "Winlogon") == 0 || !stoppedBefore || elapsed + MinimumTime >= ScreenCaptureTime)
++		return MinimumTime;
++	return ScreenCaptureTime - elapsed;
++}
++
+ bool vncDesktopThread::handle_display_change(HANDLE& threadHandle, rfb::Region2D& rgncache, rfb::SimpleUpdateTracker& clipped_updates, rfb::ClippedUpdateTracker& updates)
+ {
+@@ -410,4 +438,5 @@ bool vncDesktopThread::handle_display_change(HANDLE& threadHandle, rfb::Region2D
+ 						vnclog.Print(LL_INTERR, VNCLOG("m_desktop->Shutdown"));
+ 						monitor_changed=false;
++						const bool hadScreenCapture = m_desktop->m_screenCapture != NULL;
+ 						if (!m_desktop->Shutdown()) {
+ 							vnclog.Print(LL_INTERR, VNCLOG("Shutdown KillAuthClients\n"));
+@@ -416,5 +445,8 @@ bool vncDesktopThread::handle_display_change(HANDLE& threadHandle, rfb::Region2D
+ 						}					
+ 						bool fHookDriverWanted = (FALSE != m_desktop->m_hookdriver);
+-                        Sleep(1000);
++						// Veyon: the picture must not stop for a second when the screen of Ctrl+Alt+Del or the
++						// sign-in screen appears. Only the capture engine needs time before it is started again,
++						// and it is not used there.
++						Sleep(TimeUntilRestart(hadScreenCapture));
+ 						vnclog.Print(LL_INTERR, VNCLOG("m_desktop->Startup"));
+ 						if (m_desktop->Startup() != 0) {

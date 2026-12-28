@@ -1,0 +1,283 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -16,3 +16,4 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Exam page** in the student toolbar takes students back to the first page of the exam, they stay signed in. The **right mouse button** is turned off during an exam.
+-- The **taskbar** comes back if an exam is closed right after it has been started.
++- The **taskbar** always comes back after an exam. Windows Explorer is restarted if it does not show the taskbar. The student toolbar disappears at once if it has only been shown because of the exam.
++- The picture of a computer **does not freeze** for a second anymore when Ctrl+Alt+Del is pressed.
+ - **Full screen demo**: the mouse and the keyboard of the students stay off, also if the computer is unlocked while the demo is shown.
+diff --git a/plugins/exam/CMakeLists.txt b/plugins/exam/CMakeLists.txt
+--- a/plugins/exam/CMakeLists.txt
++++ b/plugins/exam/CMakeLists.txt
+@@ -15,3 +15,3 @@ build_veyon_plugin(exam
+ if(WIN32)
+-	target_link_libraries(exam PRIVATE -lwtsapi32 -ladvapi32)
++	target_link_libraries(exam PRIVATE -lwtsapi32 -ladvapi32 -luserenv)
+ endif()
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -81,2 +81,3 @@ ExamFeaturePlugin::ExamFeaturePlugin(QObject* parent) :
+ {
++	connect(&m_taskbarTimer, &QTimer::timeout, this, &ExamFeaturePlugin::checkTaskbar);
+ }
+@@ -345,3 +346,6 @@ void ExamFeaturePlugin::endLockdown()
+ 
+-	checkTaskbar(TaskbarAttempts);
++	m_taskbarTime = 0;
++	m_taskbarProblemTime = 0;
++	m_taskbarAttempts = 0;
++	m_taskbarTimer.start(TaskbarCheckInterval);
+ }
+@@ -350,19 +354,39 @@ void ExamFeaturePlugin::endLockdown()
+ 
+-void ExamFeaturePlugin::checkTaskbar(int attempts)
++// only runs for some seconds after an exam
++void ExamFeaturePlugin::checkTaskbar()
+ {
+-	QTimer::singleShot(EndLockdownDelay, this, [this, attempts]() {
+-		const auto user = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
+-		if (m_examStarted || user.isEmpty() || ExamLockdown::isTaskbarRunning())
+-		{
+-			return;
+-		}
++	m_taskbarTime += TaskbarCheckInterval;
+ 
+-		vWarning() << "starting the taskbar again";
+-		VeyonCore::platform().coreFunctions().runProgramAsUser(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe"), {},
+-															   user, VeyonCore::platform().coreFunctions().activeDesktopName());
+-		if (attempts > 1)
++	const auto user = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName);
++	if (m_examStarted || user.isEmpty() || m_taskbarTime > MaximumTaskbarTime)
++	{
++		m_taskbarTimer.stop();
++		return;
++	}
++
++	const auto state = ExamLockdown::taskbarState();
++	if (state == ExamLockdown::Taskbar::Running)
++	{
++		m_taskbarProblemTime = 0;
++		// it may still disappear
++		if (m_taskbarTime >= MinimumTaskbarTime)
+ 		{
+-			checkTaskbar(attempts - 1);
++			m_taskbarTimer.stop();
+ 		}
+-	});
++		return;
++	}
++
++	m_taskbarProblemTime += TaskbarCheckInterval;
++	if (state == ExamLockdown::Taskbar::Hidden)
++	{
++		ExamLockdown::showTaskbar();
++	}
++	else if (m_taskbarProblemTime >= TaskbarStartTime * (m_taskbarAttempts + 1))
++	{
++		++m_taskbarAttempts;
++		vWarning() << "starting Windows Explorer again, attempt" << m_taskbarAttempts;
++		m_taskbarProblemTime = 0;
++		ExamLockdown::closeExplorer();
++		ExamLockdown::startExplorer();
++	}
+ }
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -6,2 +6,3 @@
+ #include <QPointer>
++#include <QTimer>
+ 
+@@ -127,5 +128,12 @@ private:
+ 	void endLockdown();
+-	void checkTaskbar(int attempts);
+-	static constexpr int EndLockdownDelay = 10000;
+-	static constexpr int TaskbarAttempts = 3;
++	void checkTaskbar();
++	static constexpr int TaskbarCheckInterval = 1000;
++	static constexpr int MinimumTaskbarTime = 8000;
++	static constexpr int MaximumTaskbarTime = 90000;
++	// it takes some seconds until the taskbar appears, more with every attempt
++	static constexpr int TaskbarStartTime = 6000;
++	QTimer m_taskbarTimer;
++	int m_taskbarTime{0};
++	int m_taskbarProblemTime{0};
++	int m_taskbarAttempts{0};
+ 	static constexpr int LeaveMessageTime = 15000;
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -3,2 +3,3 @@
+ #include <array>
++#include <string>
+ #include <thread>
+@@ -18,2 +19,3 @@
+ #include <tlhelp32.h>
++#include <userenv.h>
+ #include <wtsapi32.h>
+@@ -284,10 +286,6 @@ void ExamLockdown::stop()
+ 
++	// Veyon Server checks later whether this has worked
+ 	if (FindWindowW(L"Shell_TrayWnd", nullptr))
+ 	{
+-		ShowWindow(FindWindowW(L"Shell_TrayWnd", nullptr), SW_SHOW);
+-		for (auto window = FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr); window;
+-			 window = FindWindowExW(nullptr, window, L"Shell_SecondaryTrayWnd", nullptr))
+-		{
+-			ShowWindow(window, SW_SHOW);
+-		}
++		showTaskbar();
+ 	}
+@@ -295,2 +293,3 @@ void ExamLockdown::stop()
+ 	{
++		closeExplorer();
+ 		QProcess::startDetached(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe"), {});
+@@ -551,10 +550,108 @@ bool ExamLockdown::restoreTaskManager()
+ 
+-// The program of the taskbar may still be running without it, e.g. because of open folders.
+-bool ExamLockdown::isTaskbarRunning()
++ExamLockdown::Taskbar ExamLockdown::taskbarState()
+ {
+ #ifdef Q_OS_WIN
++	static constexpr UINT AnswerTime = 1000;
++
+ 	const auto taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+-	return taskbar && IsWindowVisible(taskbar);
++	if (taskbar == nullptr)
++	{
++		return Taskbar::Missing;
++	}
++	DWORD_PTR result = 0;
++	if (SendMessageTimeoutW(taskbar, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, AnswerTime, &result) == 0)
++	{
++		return Taskbar::NotResponding;
++	}
++	return IsWindowVisible(taskbar) ? Taskbar::Running : Taskbar::Hidden;
+ #else
+-	return true;
++	return Taskbar::Running;
++#endif
++}
++
++
++
++void ExamLockdown::showTaskbar()
++{
++#ifdef Q_OS_WIN
++	ShowWindowAsync(FindWindowW(L"Shell_TrayWnd", nullptr), SW_SHOW);
++	for (auto window = FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr); window;
++		 window = FindWindowExW(nullptr, window, L"Shell_SecondaryTrayWnd", nullptr))
++	{
++		ShowWindowAsync(window, SW_SHOW);
++	}
++#endif
++}
++
++
++
++void ExamLockdown::closeExplorer()
++{
++#ifdef Q_OS_WIN
++	static constexpr DWORD ExitTime = 2000;
++
++	DWORD ownSession = 0;
++	ProcessIdToSessionId(GetCurrentProcessId(), &ownSession);
++
++	const auto allProcesses = processes();
++	for (auto it = allProcesses.constBegin(); it != allProcesses.constEnd(); ++it)
++	{
++		DWORD session = 0;
++		if (it.value() != QStringLiteral("explorer.exe") || ProcessIdToSessionId(it.key(), &session) == FALSE || session != ownSession)
++		{
++			continue;
++		}
++		const auto process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, it.key());
++		if (process)
++		{
++			// Windows does not start it again by itself with this exit code
++			TerminateProcess(process, 1);
++			WaitForSingleObject(process, ExitTime);
++			CloseHandle(process);
++		}
++	}
++#endif
++}
++
++
++
++bool ExamLockdown::startExplorer()
++{
++#ifdef Q_OS_WIN
++	DWORD sessionId = 0;
++	HANDLE token = nullptr;
++	if (ProcessIdToSessionId(GetCurrentProcessId(), &sessionId) == FALSE || WTSQueryUserToken(sessionId, &token) == FALSE)
++	{
++		return false;
++	}
++
++	void* environment = nullptr;
++	CreateEnvironmentBlock(&environment, token, FALSE);
++
++	const QString path = qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\explorer.exe");
++	const auto program = path.toStdWString();
++	std::wstring desktop = L"winsta0\\default";
++	STARTUPINFOW startupInfo{};
++	startupInfo.cb = sizeof(startupInfo);
++	startupInfo.lpDesktop = desktop.data();
++	PROCESS_INFORMATION processInfo{};
++	const auto started = CreateProcessAsUserW(token, program.c_str(), nullptr, nullptr, nullptr, FALSE,
++											  CREATE_UNICODE_ENVIRONMENT, environment, nullptr, &startupInfo, &processInfo);
++	if (started)
++	{
++		CloseHandle(processInfo.hThread);
++		CloseHandle(processInfo.hProcess);
++	}
++	else
++	{
++		vWarning() << "could not start Windows Explorer" << GetLastError();
++	}
++	if (environment)
++	{
++		DestroyEnvironmentBlock(environment);
++	}
++	CloseHandle(token);
++	return started;
++#else
++	return false;
+ #endif
+diff --git a/plugins/exam/ExamLockdown.h b/plugins/exam/ExamLockdown.h
+--- a/plugins/exam/ExamLockdown.h
++++ b/plugins/exam/ExamLockdown.h
+@@ -26,3 +26,15 @@ public:
+ 	static bool restoreTaskManager();
+-	static bool isTaskbarRunning();
++
++	enum class Taskbar {
++		Missing,
++		Hidden,
++		NotResponding,
++		Running
++	};
++	static Taskbar taskbarState();
++	static void showTaskbar();
++	// Windows Explorer may still be running without the taskbar, a new one would not show it either
++	static void closeExplorer();
++	// starts it for the user who is signed in, only Veyon Server is able to do this
++	static bool startExplorer();
+ 	// closes the screen of Ctrl+Alt+Del, only Veyon Server is able to do this
+@@ -44,3 +56,3 @@ private:
+ 	// closing the taskbar takes some seconds on slow computers
+-	static constexpr int MaximumCloseShellTime = 8000;
++	static constexpr int MaximumCloseShellTime = 3000;
+ 	static constexpr int CloseShellCheckInterval = 100;
+diff --git a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+--- a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
++++ b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+@@ -280,3 +280,4 @@ QJsonObject StudentToolbarFeaturePlugin::state()
+ 	}
+-	else if (m_absence.isValid() == false || m_absence.elapsed() > MaximumAbsence)
++	// the last teacher has not turned it on, it has only been shown because of an exam
++	else if (m_teacher.enabled == false || m_absence.isValid() == false || m_absence.elapsed() > MaximumAbsence)
+ 	{
