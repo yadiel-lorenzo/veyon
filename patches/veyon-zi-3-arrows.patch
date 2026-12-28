@@ -1,0 +1,119 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -17,2 +17,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The **taskbar** always comes back after an exam. Windows Explorer is restarted if it does not show the taskbar. The student toolbar disappears at once if it has only been shown because of the exam.
++- **Round arrows** at the left and the right of the remote window go to the previous or the next computer. They appear when the mouse is moved, for viewing and for controlling.
+ - The picture of a computer **does not freeze** for a second anymore when Ctrl+Alt+Del is pressed.
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -597,7 +597,3 @@ bool RemoteAccessWidget::eventFilter(QObject* object, QEvent* event)
+ 	{
+-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+-		showNeighborButtonsNear(int(static_cast<QMouseEvent*>(event)->position().x()));
+-#else
+-		showNeighborButtonsNear(static_cast<QMouseEvent*>(event)->x());
+-#endif
++		showNeighborButtons();
+ 	}
+@@ -727,4 +723,4 @@ void RemoteAccessWidget::updateLayout()
+ 	m_toolBar->setDocked(space > 0);
+-	m_previousButton->move(0, (height() + space - m_previousButton->height()) / 2);
+-	m_nextButton->move(width() - m_nextButton->width(), (height() + space - m_nextButton->height()) / 2);
++	m_previousButton->move(NeighborButtonsMargin, (height() + space - m_previousButton->height()) / 2);
++	m_nextButton->move(width() - m_nextButton->width() - NeighborButtonsMargin, (height() + space - m_nextButton->height()) / 2);
+ }
+@@ -925,4 +921,17 @@ QToolButton* RemoteAccessWidget::createNeighborButton(int direction)
+ 	auto button = new QToolButton(this);
+-	button->setText(direction < 0 ? QStringLiteral("\u2039") : QStringLiteral("\u203a"));
+-	button->setFixedSize(26, 64);
++	static constexpr int IconSize = 20;
++	QPixmap arrow(QSize(IconSize, IconSize) * devicePixelRatioF());
++	arrow.setDevicePixelRatio(devicePixelRatioF());
++	arrow.fill(Qt::transparent);
++	QPainter painter(&arrow);
++	painter.setRenderHint(QPainter::Antialiasing);
++	painter.setPen(QPen(Qt::white, 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
++	const auto tip = direction < 0 ? 6.5 : 13.5;
++	const auto end = direction < 0 ? 12.5 : 7.5;
++	painter.drawPolyline(QPolygonF{{end, 3.5}, {tip, 10.0}, {end, 16.5}});
++	painter.end();
++
++	button->setIcon(arrow);
++	button->setIconSize({IconSize, IconSize});
++	button->setFixedSize(NeighborButtonsSize, NeighborButtonsSize);
+ 	button->setFocusPolicy(Qt::NoFocus);
+@@ -931,5 +940,6 @@ QToolButton* RemoteAccessWidget::createNeighborButton(int direction)
+ 	button->setStyleSheet(QStringLiteral(
+-		"QToolButton { background: rgba(15, 23, 42, 150); color: white; border: none; border-radius: 6px; font-size: 26px; padding: 0px 0px 4px 0px; }"
++		"QToolButton { background: rgba(15, 23, 42, 165); border: 1px solid rgba(255, 255, 255, 90); border-radius: %1px; }"
+ 		"QToolButton:hover { background: rgb(37, 99, 235); }"
+-		"QToolTip { color: black; background: white; }"));
++		"QToolButton:pressed { background: rgb(29, 78, 216); }"
++		"QToolTip { color: black; background: white; }").arg(NeighborButtonsSize / 2));
+ 	connect(button, &QToolButton::clicked, this, [this, direction]() {
+@@ -946,3 +956,3 @@ QToolButton* RemoteAccessWidget::createNeighborButton(int direction)
+ 
+-// next connected computer in the same order as in Veyon Master
++// next connected computer in the same order as in Veyon Master, the first one comes after the last one
+ ComputerControlInterface::Pointer RemoteAccessWidget::neighbor(int direction) const
+@@ -957,12 +967,10 @@ ComputerControlInterface::Pointer RemoteAccessWidget::neighbor(int direction) co
+ 	computers.removeLocalHostInterfaces();
+-	for (auto i = computers.indexOf(m_computerControlInterface); i >= 0;)
++	const auto index = computers.indexOf(m_computerControlInterface);
++	const auto count = computers.size();
++	for (int i = 1; index >= 0 && i < count; ++i)
+ 	{
+-		i += direction;
+-		if (i < 0 || i >= computers.size())
+-		{
+-			break;
+-		}
+-		if (computers[i]->state() == ComputerControlInterface::State::Connected)
++		const auto& computer = computers[(index + direction * i + count) % count];
++		if (computer->state() == ComputerControlInterface::State::Connected)
+ 		{
+-			return computers[i];
++			return computer;
+ 		}
+@@ -993,12 +1001,10 @@ void RemoteAccessWidget::updateNeighborButtons()
+ 
+-void RemoteAccessWidget::showNeighborButtonsNear(int x)
++// they do not cover the picture while the mouse is not moved
++void RemoteAccessWidget::showNeighborButtons()
+ {
+-	if (x < NeighborButtonsDistance || x > width() - NeighborButtonsDistance)
++	if (m_previousButton->isHidden() && m_nextButton->isHidden())
+ 	{
+-		if (m_previousButton->isHidden() && m_nextButton->isHidden())
+-		{
+-			updateNeighborButtons();
+-		}
+-		m_hideNeighborButtonsTimer.start(NeighborButtonsHideDelay);
++		updateNeighborButtons();
+ 	}
++	m_hideNeighborButtonsTimer.start(NeighborButtonsHideDelay);
+ }
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.h b/plugins/remoteaccess/RemoteAccessWidget.h
+--- a/plugins/remoteaccess/RemoteAccessWidget.h
++++ b/plugins/remoteaccess/RemoteAccessWidget.h
+@@ -150,3 +150,3 @@ private:
+ 
+-	// small buttons at the left and the right edge for the computers before and after this one
++	// small round buttons at the left and the right edge for the computers before and after this one
+ 	QToolButton* createNeighborButton(int direction);
+@@ -154,3 +154,3 @@ private:
+ 	void updateNeighborButtons();
+-	void showNeighborButtonsNear(int x);
++	void showNeighborButtons();
+ 
+@@ -163,5 +163,6 @@ private:
+ 	QTimer m_hideNeighborButtonsTimer;
+-	static constexpr int NeighborButtonsHideDelay = 1500;
++	static constexpr int NeighborButtonsHideDelay = 2500;
+ 	static constexpr int NeighborButtonsStartDelay = 5000;
+-	static constexpr int NeighborButtonsDistance = 100;
++	static constexpr int NeighborButtonsSize = 44;
++	static constexpr int NeighborButtonsMargin = 14;
+ 
