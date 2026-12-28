@@ -1,0 +1,29 @@
+diff --git a/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp b/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp
+--- a/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp
++++ b/3rdparty/ultravnc/winvnc/winvnc/vncdesktopthread.cpp
+@@ -900,4 +900,5 @@ vncDesktopThread::run_undetached(void *arg)
+ 	
+ 	int waittime=0;
++	DWORD lastPolledChange = GetTickCount();
+ 
+ 	// We set a flag inside the desktop handler here, to indicate it's now safe
+@@ -943,5 +944,18 @@ vncDesktopThread::run_undetached(void *arg)
+ 	{		
+ 		DWORD result;
+-	
++
++		// Veyon: nothing reports the changes of the screen of Ctrl+Alt+Del and of the sign-in screen, so they have to
++		// be polled. The interval has only been chosen once when this thread is started, therefore these screens were
++		// only looked at once a second. They are polled slower while they do not change.
++		const bool pollScreen = !m_desktop->VideoBuffer() || !m_desktop->m_hookdriver;
++		if (pollScreen != blit_polling || m_desktop->change_found) {
++			lastPolledChange = GetTickCount();
++			m_desktop->change_found = 0;
++		}
++		if (pollScreen)
++			m_desktop->idle_counter = 0; // no additional waiting of up to a second in FastDetectChanges()
++		blit_polling = pollScreen;
++		waittime = !pollScreen ? 1000 : GetTickCount() - lastPolledChange < 3000 ? 33 : 200;
++
+ 		result=WaitForMultipleObjects(8, m_desktop->trigger_events, FALSE, waittime);
+ 		{

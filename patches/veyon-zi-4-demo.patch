@@ -1,0 +1,143 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -19,2 +19,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The picture of a computer **does not freeze** for a second anymore when Ctrl+Alt+Del is pressed.
++- A **demo closes by itself** after 30 seconds if the computer of the teacher is not reachable anymore, e.g. without network. The students do not stay in front of a blocked screen. The demo opens again when the teacher is connected again.
+ - **Full screen demo**: the mouse and the keyboard of the students stay off, also if the computer is unlocked while the demo is shown.
+diff --git a/plugins/demo/DemoClient.cpp b/plugins/demo/DemoClient.cpp
+--- a/plugins/demo/DemoClient.cpp
++++ b/plugins/demo/DemoClient.cpp
+@@ -43,2 +43,8 @@ DemoClient::DemoClient(const QString& host, int port, bool fullscreen, QRect vie
+ 
++	m_connectionTimer.setSingleShot(true);
++	m_connectionTimer.setInterval(ConnectionTimeout);
++	connect(&m_connectionTimer, &QTimer::timeout, this, &DemoClient::connectionLost);
++	connect(m_computerControlInterface.data(), &ComputerControlInterface::stateChanged, this, &DemoClient::checkConnection);
++	checkConnection();
++
+ 	resizeToplevelWidget();
+@@ -98 +104,15 @@ void DemoClient::resizeToplevelWidget()
+ }
++
++
++
++void DemoClient::checkConnection()
++{
++	if (m_computerControlInterface->state() == ComputerControlInterface::State::Connected)
++	{
++		m_connectionTimer.stop();
++	}
++	else if (m_connectionTimer.isActive() == false)
++	{
++		m_connectionTimer.start();
++	}
++}
+diff --git a/plugins/demo/DemoClient.h b/plugins/demo/DemoClient.h
+--- a/plugins/demo/DemoClient.h
++++ b/plugins/demo/DemoClient.h
+@@ -6,2 +6,3 @@
+ #include <QObject>
++#include <QTimer>
+ 
+@@ -18,2 +19,5 @@ public:
+ 
++Q_SIGNALS:
++	void connectionLost();
++
+ protected:
+@@ -24,2 +28,3 @@ private:
+ 	void resizeToplevelWidget();
++	void checkConnection();
+ 
+@@ -29,2 +34,6 @@ private:
+ 	VncViewWidget* m_vncView{nullptr};
++
++	// nobody can use this computer while it waits for the computer which is shown
++	static constexpr int ConnectionTimeout = 30 * 1000;
++	QTimer m_connectionTimer;
+ };
+diff --git a/plugins/demo/DemoFeaturePlugin.cpp b/plugins/demo/DemoFeaturePlugin.cpp
+--- a/plugins/demo/DemoFeaturePlugin.cpp
++++ b/plugins/demo/DemoFeaturePlugin.cpp
+@@ -372,9 +372,2 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 
+-		auto socket = qobject_cast<QTcpSocket*>(messageContext.ioDevice());
+-		if (socket == nullptr)
+-		{
+-			vCritical() << "invalid socket";
+-			return false;
+-		}
+-
+ 		if (message.command<FeatureCommand>() == FeatureCommand::StartDemoClient &&
+@@ -382,2 +375,10 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server,
+ 		{
++			// a demo is also stopped without a connection, e.g. if the teacher has disappeared
++			const auto socket = qobject_cast<QTcpSocket*>(messageContext.ioDevice());
++			if (socket == nullptr)
++			{
++				vCritical() << "invalid socket";
++				return false;
++			}
++
+ 			// set the peer address as demo server host
+@@ -470,2 +471,8 @@ bool DemoFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 				m_demoClient = new DemoClient(demoServerHost, demoServerPort, isFullscreenDemo, viewport);
++				connect(m_demoClient, &DemoClient::connectionLost, this, [this]() {
++					vWarning() << "closing the demo since its computer is not reachable anymore";
++					delete m_demoClient;
++					m_demoClient = nullptr;
++					QCoreApplication::quit();
++				}, Qt::QueuedConnection);
+ 			}
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -943,2 +943,3 @@ QToolButton* RemoteAccessWidget::createNeighborButton(int direction)
+ 		"QToolButton:pressed { background: rgb(29, 78, 216); }"
++		"QToolButton:disabled { background: rgba(100, 116, 139, 110); border-color: rgba(255, 255, 255, 50); }"
+ 		"QToolTip { color: black; background: white; }").arg(NeighborButtonsSize / 2));
+@@ -967,7 +968,26 @@ ComputerControlInterface::Pointer RemoteAccessWidget::neighbor(int direction) co
+ 	computers.removeLocalHostInterfaces();
+-	const auto index = computers.indexOf(m_computerControlInterface);
+-	const auto count = computers.size();
+-	for (int i = 1; index >= 0 && i < count; ++i)
++	auto index = computers.indexOf(m_computerControlInterface);
++	if (index < 0)
+ 	{
+-		const auto& computer = computers[(index + direction * i + count) % count];
++		// this window has got its own connection
++		const auto host = m_computerControlInterface->computer().hostName();
++		for (int i = 0; i < computers.size(); ++i)
++		{
++			if (computers[i]->computer().hostName().compare(host, Qt::CaseInsensitive) == 0)
++			{
++				index = i;
++				break;
++			}
++		}
++	}
++	const auto count = int(computers.size());
++	const auto listed = index >= 0;
++	if (listed == false)
++	{
++		// e.g. the computer of the teacher: begin with the first or the last computer
++		index = direction > 0 ? -1 : 0;
++	}
++	for (int i = 1; i <= (listed ? count - 1 : count); ++i)
++	{
++		const auto& computer = computers[(index + direction * i + 2 * count) % count];
+ 		if (computer->state() == ComputerControlInterface::State::Connected)
+@@ -991,5 +1011,10 @@ void RemoteAccessWidget::updateNeighborButtons()
+ 			button->setToolTip(text.arg(user.isEmpty() ? name : QStringLiteral("%1 (%2)").arg(name, user)).toHtmlEscaped());
+-			button->raise();
+ 		}
+-		button->setVisible(computer.isNull() == false);
++		else
++		{
++			button->setToolTip(tr("No other computer is connected"));
++		}
++		button->setEnabled(computer.isNull() == false);
++		button->raise();
++		button->show();
+ 	};
