@@ -1,0 +1,203 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,2 +1,3 @@
+-- There is an Exit button after Update. It disconnects from the PCs and closes the app.
+-- The notification has Exit instead of Disconnect. It does the same.
++- If students are in exam mode, the app asks whether to leave them out or to include them. Locking is always possible.
++- An exam stays open if you exit the app or lose the connection.
++- If the selected PC is not connected, the app says so and does not open anything.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -83,6 +83,32 @@
+         return map;
+     }
+ 
++    static final String ALLOWED_DURING_EXAM = "99";
++
++    /** The same rules as in ExamRules.h, the PCs do not accept it during an exam. */
++    static boolean interruptsExam(UUID feature, int command, Map<String, Object> arguments) {
++        if (feature.equals(INTERNET) || feature.equals(CAMERA) || feature.equals(PRINTING) || feature.equals(SOUND)) {
++            return command == BLOCK;
++        }
++        if (feature.equals(WEB_CONTROL)) {
++            return !Integer.valueOf(0).equals(arguments.get("0"));
++        }
++        if (feature.equals(DEMO_FULL_SCREEN) || feature.equals(DEMO_WINDOW)) {
++            return command == DEMO_START;
++        }
++        if (feature.equals(UPDATE) || feature.equals(WINDOWS_UPDATE)) {
++            return command == UPDATE_START;
++        }
++        if (feature.equals(EXAM)) {
++            // it would be opened again, and the answers would be lost
++            return command == EXAM_START;
++        }
++        if (feature.equals(REGISTER)) {
++            return command == REGISTER_OPEN;
++        }
++        return feature.equals(WEBSITE) || feature.equals(CLOSE_PROGRAMS) || feature.equals(REBOOT) || feature.equals(SHUT_DOWN) || feature.equals(SIGN_OUT);
++    }
++
+     static Map<String, Object> argument(String key, Object value) {
+         Map<String, Object> map = new TreeMap<String, Object>();
+         map.put(key, value);
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -923,13 +923,13 @@
+         boolean restricted = false;
+         for (Room.Computer computer : room.computers()) {
+             if (computer.isConnected()) {
+-                for (UUID feature : new UUID[]{Features.LOCK, Features.DEMO, Features.INTERNET_BLOCKED, Features.WEB_APPROVED, Features.WEB_RESTRICTED, Features.CAMERA_BLOCKED, Features.PRINTING_BLOCKED, Features.SOUND_MUTED, Features.EXAM}) {
++                for (UUID feature : new UUID[]{Features.LOCK, Features.DEMO, Features.INTERNET_BLOCKED, Features.WEB_APPROVED, Features.WEB_RESTRICTED, Features.CAMERA_BLOCKED, Features.PRINTING_BLOCKED, Features.SOUND_MUTED}) {
+                     restricted |= computer.active.contains(feature);
+                 }
+             }
+         }
+         if (restricted) {
+-            confirm("Exit Veyon Teacher?", "If Veyon Master is not open either, the PCs are unlocked, all limits end and an exam is closed.", "Exit", new Runnable() {
++            confirm("Exit Veyon Teacher?", "If Veyon Master is not open either, the PCs are unlocked and all limits end. Exams stay open.", "Exit", new Runnable() {
+                 @Override
+                 public void run() {
+                     leaveNow();
+@@ -1826,7 +1826,7 @@
+         return list.size() == 1 ? list.get(0).title() : list.size() + " PCs";
+     }
+ 
+-    private void perform(int action, final List<Room.Computer> list) {
++    private void perform(final int action, final List<Room.Computer> list) {
+         if (action == EXIT_ACTION) {
+             exit();
+             return;
+@@ -1835,6 +1835,75 @@
+             help();
+             return;
+         }
++        if (list.isEmpty() && !selection.isEmpty()) {
++            String name = selection.size() == 1 ? selection.iterator().next().title() + " is" : "The " + selection.size() + " selected PCs are";
++            snack(name + " not connected", "Clear selection", new Runnable() {
++                @Override
++                public void run() {
++                    clearSelection();
++                }
++            });
++            return;
++        }
++        if (action == 2 || action == 4 || action == 6 && !ShareService.isRunning() || action == 9 || action == 10 || action == 12) {
++            askAboutExams(list, action == 9, new ListTask() {
++                @Override
++                public void run(List<Room.Computer> computers) {
++                    runAction(action, computers);
++                }
++            });
++        } else {
++            runAction(action, list);
++        }
++    }
++
++    private interface ListTask {
++        void run(List<Room.Computer> list);
++    }
++
++    /** Asks whether to leave out students who are doing an exam, if there are any. */
++    private void askAboutExams(final List<Room.Computer> list, boolean ending, final ListTask task) {
++        Room.interruptExams = false;
++        final List<Room.Computer> others = new ArrayList<Room.Computer>();
++        String exam = "";
++        for (Room.Computer computer : list) {
++            if (computer.active.contains(Features.EXAM)) {
++                exam = computer.title();
++            } else {
++                others.add(computer);
++            }
++        }
++        int count = list.size() - others.size();
++        if (count == 0) {
++            task.run(list);
++            return;
++        }
++        String warning = ending ? "This closes the exam or opens it again, answers may be lost." : "This can interrupt the exam.";
++        final Runnable everyone = new Runnable() {
++            @Override
++            public void run() {
++                Room.interruptExams = true;
++                task.run(list);
++            }
++        };
++        String title = count == 1 ? exam + " is in exam mode" : count + " PCs are in exam mode";
++        if (others.isEmpty()) {
++            confirm(title, warning + " Would you like to do it anyway?", "Do it anyway", everyone);
++        } else {
++            choose(title + ". Would you like to...", new String[]{"Leave them out", "Include them. " + warning}, new Choice() {
++                @Override
++                public void onChosen(int index) {
++                    if (index == 0) {
++                        task.run(others);
++                    } else {
++                        everyone.run();
++                    }
++                }
++            });
++        }
++    }
++
++    private void runAction(int action, final List<Room.Computer> list) {
+         if (action == CHAT_ACTION) {
+             if (selection.isEmpty() && viewerPanel == null || list.isEmpty()) {
+                 chats();
+@@ -2057,7 +2126,12 @@
+                         }
+                     });
+                 } else {
+-                    startExam(list);
++                    askAboutExams(list, true, new ListTask() {
++                        @Override
++                        public void run(List<Room.Computer> computers) {
++                            startExam(computers);
++                        }
++                    });
+                 }
+             }
+         });
+@@ -2440,7 +2514,12 @@
+             @Override
+             public void onChosen(int index) {
+                 if (index == 0) {
+-                    send(list, Features.REGISTER, Features.REGISTER_OPEN, Features.NO_ARGUMENTS, "Asking for names on ");
++                    askAboutExams(list, false, new ListTask() {
++                        @Override
++                        public void run(List<Room.Computer> computers) {
++                            send(computers, Features.REGISTER, Features.REGISTER_OPEN, Features.NO_ARGUMENTS, "Asking for names on ");
++                        }
++                    });
+                 } else if (index == 1) {
+                     send(list, Features.REGISTER, Features.REGISTER_CLOSE, Features.NO_ARGUMENTS, "Register closed on ");
+                 } else {
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -267,10 +267,21 @@
+         observer.onRoomChanged();
+     }
+ 
++    /** Whether the teacher wants the current action also for students who are doing an exam. */
++    static boolean interruptExams;
++
+     /** Sends an action to the given computers and returns the number of connected ones. */
+     static int send(List<Computer> targets, UUID feature, int command, Map<String, Object> arguments) {
+         int count = 0;
++        boolean interrupts = Features.interruptsExam(feature, command, arguments);
++        if (interrupts && interruptExams) {
++            arguments = new java.util.TreeMap<String, Object>(arguments);
++            arguments.put(Features.ALLOWED_DURING_EXAM, true);
++        }
+         for (Computer computer : targets) {
++            if (interrupts && !interruptExams && computer.active.contains(Features.EXAM)) {
++                continue;
++            }
+             if (computer.isConnected() && computer.client.send(feature, command, arguments)) {
+                 count++;
+             }
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-21
++22
