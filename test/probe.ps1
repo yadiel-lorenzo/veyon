@@ -24,10 +24,9 @@ public class B {
 "@
 $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
 $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-if (!$area) { Add-Type -AssemblyName System.Windows.Forms; $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
-function Try($title, $arguments) {
+function Attempt($title, $arguments) {
   Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
-  Start-Process $edge -ArgumentList (@($arguments) + '--no-first-run', "--user-data-dir=$pwd\p$([Guid]::NewGuid().ToString('N'))")
+  Start-Process $edge -ArgumentList (@($arguments) + '--no-first-run' + "--user-data-dir=$pwd\p$([Guid]::NewGuid().ToString('N'))")
   Start-Sleep 9
   Say "## ${title}: $([B]::List())"
   $h = [B]::First()
@@ -36,8 +35,9 @@ function Try($title, $arguments) {
     Say "$('{0:x}' -f $f) $r -> $a -> $([B]::State($h))"
   }
 }
-Try 'kiosk' @('--kiosk', 'https://example.com', '--edge-kiosk-type=fullscreen')
-Try 'app' @('--app=https://example.com', '--inprivate')
+Attempt 'kiosk' @('--kiosk', 'https://example.com', '--edge-kiosk-type=fullscreen')
+Attempt 'app' @('--app=https://example.com', '--inprivate')
+Publish 'Edge'
 # the exam of Veyon, moved from outside
 $setup = Get-ChildItem installer\*.exe | Select-Object -First 1
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
