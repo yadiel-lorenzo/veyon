@@ -1,7 +1,7 @@
 {
-  "code": 17,
-  "version": "0.17",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.17/Veyon-Teacher.apk",
-  "sha256": "92bb2be8ff8187c84f470b697bf9316c517e050241e3e6cc305da53308ae1064",
-  "notes": "- New buttons when you view or control a PC: \"Get clipboard\" copies the text from the PC to your phone, \"Send clipboard\" sends the text you have copied to the PC.\n"
+  "code": 18,
+  "version": "0.18",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.18/Veyon-Teacher.apk",
+  "sha256": "d8666ba7d1f0d27fce02c68aca50e1ece31798508dba79bd53255a84aee33783",
+  "notes": "- Student toolbar: tap Register > \"Student toolbar, your name and room\" to write your name and room number and to show the bar when only the app is connected.\n- You get an alert when a student leaves an exam with Ctrl+Alt+Del (needs the newest Veyon on the PCs).\n- The buttons are in a better order. If you have moved buttons, your own order stays.\n"
 }
