@@ -1,6 +1,5 @@
-52212098629
-Exam mode: demos, limits, websites, programs and shutting down do not interrupt an exam. You are asked whether to leave out these students or to include them
-An exam stays open if Veyon Master or the app is closed or disconnected
-Starting an exam allows the Internet, and late students can start without opening the exam again for the others
-If the selected computer is not connected, nothing is opened and you are told so
-A demo in a window is shown on locked computers too
+52215629039
+Close chat in Messages closes the chat of the students, also if the app has opened it. It closes by itself when the teacher leaves
+Exam: a button in the student toolbar goes back to the first page, and the right mouse button is off
+Full screen demo: mouse and keyboard stay off, also if the computer is unlocked during the demo
+Log in remembers the last user name, never the password
