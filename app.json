@@ -1,7 +1,7 @@
 {
-  "code": 21,
-  "version": "0.21",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.21/Veyon-Teacher.apk",
-  "sha256": "b4356a0a3834667eb87b7c6d8946a493d0b2668f6e7f848daa08cd8867e1199b",
-  "notes": "- There is an Exit button after Update. It disconnects from the PCs and closes the app.\n- The notification has Exit instead of Disconnect. It does the same.\n"
+  "code": 22,
+  "version": "0.22",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.22/Veyon-Teacher.apk",
+  "sha256": "130cdacbd91a34f92d3d122a75d661fdd60d36b76c4b84dd1ad085e23a58ac4c",
+  "notes": "- If students are in exam mode, the app asks whether to leave them out or to include them. Locking is always possible.\n- An exam stays open if you exit the app or lose the connection.\n- If the selected PC is not connected, the app says so and does not open anything.\n"
 }
