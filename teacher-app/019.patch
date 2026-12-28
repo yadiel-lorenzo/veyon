@@ -1,0 +1,45 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,3 +1 @@
+-- Student toolbar: tap Register > "Student toolbar, your name and room" to write your name and room number and to show the bar when only the app is connected.
+-- You get an alert when a student leaves an exam with Ctrl+Alt+Del (needs the newest Veyon on the PCs).
+-- The buttons are in a better order. If you have moved buttons, your own order stays.
++- "Student toolbar, your name and room" is in the settings now (the gear at the top).
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -361,6 +361,15 @@
+         TextView intro = label("Use this app to see and control the PCs of your room.", 16, false, Tile.MUTED);
+         page.addView(intro, margins(0, 6, 0, 22));
+ 
++        if (store.hasLogin()) {
++            page.addView(button("Student toolbar, your name and room", false, new View.OnClickListener() {
++                @Override
++                public void onClick(View view) {
++                    toolbar();
++                }
++            }), margins(0, 0, 0, 22));
++        }
++
+         page.addView(label("1. Your login", 18, true, Tile.TEXT));
+         page.addView(label("Use the same one that Veyon Master asks for on your PC.", 15, false, Tile.MUTED), margins(0, 4, 0, 4));
+         RadioGroup method = new RadioGroup(this);
+@@ -2365,13 +2374,9 @@
+     }
+ 
+     private void register(final List<Room.Computer> list) {
+-        choose("Student register", new String[]{"Open register (ask for names)", "Close register (keep names)", "Sign out students", "Student toolbar, your name and room"}, new Choice() {
++        choose("Student register", new String[]{"Open register (ask for names)", "Close register (keep names)", "Sign out students"}, new Choice() {
+             @Override
+             public void onChosen(int index) {
+-                if (index == 3) {
+-                    toolbar();
+-                    return;
+-                }
+                 if (index == 0) {
+                     send(list, Features.REGISTER, Features.REGISTER_OPEN, Features.NO_ARGUMENTS, "Asking for names on ");
+                 } else if (index == 1) {
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-18
++19
