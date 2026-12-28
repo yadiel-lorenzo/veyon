@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.71",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.71/veyon-4.11.7.71-win64-setup.exe",
-  "sha256": "a4a36f25eed04dcd1365eef3b63f48b9e318022bb09a4297c9a09b29425998d9",
-  "notes": "Close chat in Messages closes the chat of the students, also if the app has opened it. It closes by itself when the teacher leaves\nExam: a button in the student toolbar goes back to the first page, and the right mouse button is off\nFull screen demo: mouse and keyboard stay off, also if the computer is unlocked during the demo\nLog in remembers the last user name, never the password\n"
+  "version": "4.11.7.74",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.74/veyon-4.11.7.74-win64-setup.exe",
+  "sha256": "ddfc4b3907e4d455c071effd83e79b489387ab5d5975e86bead1813d6257f574",
+  "notes": "Exam: Windows Explorer is restarted if the taskbar does not come back, and the student toolbar disappears at once\nRound arrows at the left and the right go to the previous or the next computer when you view or control a computer\nCtrl+Alt+Del and the lock screen: the first new picture arrives sooner\n"
 }
