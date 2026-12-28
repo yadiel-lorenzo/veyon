@@ -1,6 +1,6 @@
-52206620876
-Lock and demo together: the newest one is in front, and locked computers are locked again when the demo ends
-A new demo replaces the current one, also between Veyon Master and the app
-Students can only ask for help, chat and turn in files while a teacher is connected
-Unlocking does not stop a demo of the app
-The message "You can turn in your work now" disappears after 10 seconds
+52212098629
+Exam mode: demos, limits, websites, programs and shutting down do not interrupt an exam. You are asked whether to leave out these students or to include them
+An exam stays open if Veyon Master or the app is closed or disconnected
+Starting an exam allows the Internet, and late students can start without opening the exam again for the others
+If the selected computer is not connected, nothing is opened and you are told so
+A demo in a window is shown on locked computers too
