@@ -1,0 +1,673 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,5 +11,7 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Student toolbar**: a narrow bar at the top of the screens of the students shows the name of the computer and the student, the teacher and the room, and what is blocked at the moment. Students can open the approved websites, turn in files, ask for help (the bar turns red) and chat. Turn it on or off with **Class > Student toolbar**.
++- The **slideshow** shows several computers at the same time. Choose how many, and after how many seconds the next ones are shown. It is in **Manage > Slideshow**.
++- **Student bar** has its own button on Home.
+ - The functions of Veyon Master are in a **better order** and every group has a **name**. Right-click the buttons to customize Home or to use the original order. If you drag a button on Home, its group moves with it.
+ - Websites which are chosen in the toolbar **open at once**, the page with the approved websites does not replace them anymore.
+-- The texts of the toolbar stay the same, so the teacher is always exactly in the middle. The icon of **Internet** shows what is allowed.
++- The buttons of the toolbar are **pictures only**, their names are shown when the mouse is over them. The teacher is always exactly in the middle.
+ - The toolbar also shows the **battery, the network and the clock**. During an **exam** it stays at the top with these and "Ask for help" only.
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -58,2 +58,4 @@ StudentToolbar::StudentToolbar() :
+ 	setAttribute(Qt::WA_ShowWithoutActivating);
++	// it is never the active window
++	setAttribute(Qt::WA_AlwaysShowToolTips);
+ 	setAttribute(Qt::WA_QuitOnClose, false);
+@@ -67,8 +69,8 @@ StudentToolbar::StudentToolbar() :
+ 		"QLabel#teacher { color: white; font-size: 14px; font-weight: 600; }"
+-		"QToolButton { color: #e2e8f0; background: transparent; border: none; border-radius: 6px; padding: 3px 9px; font-size: 13px; }"
++		"QToolButton { background: transparent; border: none; border-radius: 6px; padding: 3px 11px; }"
+ 		"QToolButton:hover { background: rgba(255, 255, 255, 36); }"
+ 		"QToolButton:pressed { background: rgba(255, 255, 255, 60); }"
+-		"QToolButton:disabled { color: rgba(255, 255, 255, 105); }"
+ 		"QToolButton::menu-indicator { image: none; width: 0; }"
+-		"QToolButton#help[requested=\"true\"] { color: #b91c1c; background: white; }"
++		"QToolButton#help[requested=\"true\"] { background: white; }"
++		"QToolTip { color: #1f2937; background: white; border: 1px solid #cbd5e1; padding: 5px 8px; font-size: 13px; }"
+ 		"QMenu { color: #1f2937; background: white; border: 1px solid #cbd5e1; padding: 6px; font-size: 13px; }"
+@@ -140,4 +142,2 @@ StudentToolbar::StudentToolbar() :
+ 
+-	// tells that there is a menu
+-	m_internet->setText(m_internet->text() + QStringLiteral(" \u25be"));
+ 	m_internet->setPopupMode(QToolButton::InstantPopup);
+@@ -190,6 +190,6 @@ QToolButton* StudentToolbar::createButton(const QString& name, const QIcon& icon
+ 	button->setIconSize({20, 20});
+-	// more space next to the icon
+-	button->setText(QChar(0x2009) + text);
++	// the text is only used by screen readers
++	button->setText(text);
+ 	button->setToolTip(toolTip);
+-	button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
++	button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+ 	button->setCursor(Qt::PointingHandCursor);
+@@ -277,3 +277,3 @@ void StudentToolbar::updateInternet(const QString& mode, const QStringList& webs
+ 	m_internet->setIcon(ThemeIcons::picture(ThemeIcons::Picture::Globe, badge));
+-	m_internet->setToolTip(explanation);
++	m_internet->setToolTip(mode == QLatin1String("approved") ? tr("Approved websites: click to see and open them") : explanation);
+ 
+@@ -304,3 +304,3 @@ void StudentToolbar::setHandInEnabled(bool enabled)
+ 	m_handIn->setEnabled(enabled);
+-	m_handIn->setToolTip(enabled ? tr("Send files to your teacher") : tr("Your teacher does not collect files at the moment."));
++	m_handIn->setToolTip(enabled ? tr("Turn in files to your teacher") : tr("Turn in: your teacher does not collect files at the moment."));
+ }
+@@ -312,3 +312,3 @@ void StudentToolbar::setChatEnabled(bool enabled)
+ 	m_chat->setEnabled(enabled);
+-	m_chat->setToolTip(enabled ? tr("Write to your teacher") : tr("Your teacher has turned off the chat."));
++	m_chat->setToolTip(enabled ? tr("Chat with your teacher") : tr("Chat: your teacher has turned it off."));
+ }
+@@ -320,3 +320,3 @@ void StudentToolbar::setHelpRequested(bool requested)
+ 	m_help->setToolTip(requested ? tr("Your teacher can see that you need help. Click again if you don't need help anymore.") :
+-								   tr("Tell your teacher that you need help"));
++								   tr("Ask your teacher for help"));
+ 	m_help->setProperty("requested", requested);
+@@ -371,7 +371,2 @@ void StudentToolbar::updateTexts()
+ 	const auto compact = width() < CompactWidth;
+-	for (auto button : {m_internet, m_handIn, m_help, m_chat})
+-	{
+-		button->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+-	}
+-
+ 	m_network->setVisible(compact == false);
+@@ -426,2 +421,3 @@ void StudentToolbar::showEvent(QShowEvent* event)
+ 	QWidget::showEvent(event);
++	closeOtherToolbars();
+ 	reserveSpace();
+@@ -507,2 +503,18 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 
++// a program which has been left over must not show a second bar
++void StudentToolbar::closeOtherToolbars()
++{
++	const auto title = windowTitle();
++	for (auto window = FindWindowExW(nullptr, nullptr, nullptr, qUtf16Printable(title)); window;
++		 window = FindWindowExW(nullptr, window, nullptr, qUtf16Printable(title)))
++	{
++		if (window != HWND(winId()))
++		{
++			PostMessageW(window, WM_CLOSE, 0, 0);
++		}
++	}
++}
++
++
++
+ // Windows places maximized windows below the bar, like it does with the taskbar
+@@ -579,2 +591,8 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 
++void StudentToolbar::closeOtherToolbars()
++{
++}
++
++
++
+ void StudentToolbar::reserveSpace()
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -52,2 +52,3 @@ private:
+ 	void updateStatus();
++	void closeOtherToolbars();
+ 	void reserveSpace();
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -283,2 +283,3 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 	connect(m_ribbon, &Ribbon::refreshRequested, this, &MainWindow::refreshComputers);
++	connect(m_ribbon, &Ribbon::slideshowRequested, ui->slideshowPanelButton, &QAbstractButton::click);
+ 	connect(m_ribbon, &Ribbon::fullScreenRequested, this, [this]() { setGridFullScreen(true); });
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -51,2 +51,12 @@ QString fullScreenCommand()
+ 
++QString slideshowCommand()
++{
++	return QStringLiteral("Slideshow");
++}
++
++QString toolbarMenuCommand()
++{
++	return QStringLiteral("MenuToolbar");
++}
++
+ QString whiteboardCommand()
+@@ -122,2 +132,15 @@ Ribbon::Ribbon(VeyonMaster& master, QWidget* parent) :
+ 
++	// it has been a part of the menu for the register before
++	const auto addedKey = QStringLiteral("HomeStudentBarAdded");
++	if (m_master.userConfig().hasValue(homeKey(), parentKey()) && m_master.userConfig().hasValue(addedKey, parentKey()) == false)
++	{
++		auto commands = homeCommands();
++		if (commands.contains(QStringLiteral("MenuRegister")) && commands.contains(toolbarMenuCommand()) == false)
++		{
++			commands.append(toolbarMenuCommand());
++		}
++		m_master.userConfig().setValue(addedKey, true, parentKey());
++		storeHomeCommands(commands);
++	}
++
+ 	m_tabs->addTab(tr("Home"));
+@@ -165,3 +188,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		  {tr("Programs"), {q("AppsAndWebsites"), q("ClosePrograms")}},
+-		  {tr("View"), {fullScreenCommand(), refreshCommand()}}}},
++		  {tr("View"), {fullScreenCommand(), slideshowCommand(), refreshCommand()}}}},
+ 		{tr("Send/Receive"),
+@@ -261,4 +284,3 @@ QList<Ribbon::CommandMenu> Ribbon::commandMenus()
+ 		{QStringLiteral("MenuRegister"), tr("Register"), ThemeIcons::picture(Picture::Clipboard),
+-		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), {}, QStringLiteral("SaveAttendance"), {},
+-		  studentToolbarCommand(), QStringLiteral("TeacherAndRoom")}},
++		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), {}, QStringLiteral("SaveAttendance")}},
+ 		{QStringLiteral("MenuHelp"), tr("Help"), ThemeIcons::picture(Picture::LifeRing),
+@@ -267,2 +289,4 @@ QList<Ribbon::CommandMenu> Ribbon::commandMenus()
+ 		 {QStringLiteral("StartExam"), QStringLiteral("EndExam")}},
++		{toolbarMenuCommand(), tr("Student bar"), ThemeIcons::picture(Picture::Monitor),
++		 {studentToolbarCommand(), QStringLiteral("TeacherAndRoom")}},
+ 		{QStringLiteral("MenuPower"), tr("Power"), ThemeIcons::picture(Picture::PowerOn),
+@@ -294,3 +318,3 @@ QStringList Ribbon::defaultHomeCommands()
+ 			QStringLiteral("MenuRestrict"), QStringLiteral("MenuPrograms"), QStringLiteral("MenuChat"), QStringLiteral("MenuFiles"),
+-			QStringLiteral("MenuRegister"), QStringLiteral("MenuHelp"), QStringLiteral("MenuExam"), fullScreenCommand(), refreshCommand()};
++			QStringLiteral("MenuRegister"), QStringLiteral("MenuHelp"), QStringLiteral("MenuExam"), toolbarMenuCommand(), fullScreenCommand(), refreshCommand()};
+ }
+@@ -394,2 +418,6 @@ QString Ribbon::commandTitle(const QString& command) const
+ 	}
++	if (command == slideshowCommand())
++	{
++		return tr("Slideshow");
++	}
+ 	if (command == whiteboardCommand())
+@@ -412,2 +440,3 @@ QHash<QString, QString> Ribbon::homeGroupTitles() const
+ 		{QStringLiteral("MenuRegister"), tr("Class")}, {QStringLiteral("MenuHelp"), tr("Class")}, {QStringLiteral("MenuExam"), tr("Class")},
++		{toolbarMenuCommand(), tr("Class")},
+ 		{QStringLiteral("MenuPower"), tr("Computers")},
+@@ -525,2 +554,7 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 	}
++	else if (command == slideshowCommand())
++	{
++		entry.button = new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Presentation, ThemeIcons::Badge::Play),
++									  commandTitle(command), {}, tr("Show some computers in large, and the next ones after a few seconds"));
++	}
+ 	else if (command == whiteboardCommand())
+@@ -891,2 +925,8 @@ void Ribbon::run(const QString& command)
+ 
++	if (command == slideshowCommand())
++	{
++		Q_EMIT slideshowRequested();
++		return;
++	}
++
+ 	if (command == whiteboardCommand())
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -69,2 +69,3 @@ Q_SIGNALS:
+ 	void fullScreenRequested();
++	void slideshowRequested();
+ 	void statesUpdated();
+diff --git a/master/src/SlideshowModel.cpp b/master/src/SlideshowModel.cpp
+--- a/master/src/SlideshowModel.cpp
++++ b/master/src/SlideshowModel.cpp
+@@ -12,18 +12,19 @@ SlideshowModel::SlideshowModel(QAbstractItemModel* sourceModel, QObject* parent)
+ 
+-	connect(sourceModel, &QAbstractItemModel::rowsInserted, this,
+-			[this](const QModelIndex& parent, int start, int end) {
+-		Q_UNUSED(parent)
+-		Q_UNUSED(end)
+-		if (start <= m_currentRow)
++	// computers have been turned on or off, or another group has been chosen
++	m_updateTimer.setSingleShot(true);
++	m_updateTimer.setInterval(UpdateDelay);
++	connect(&m_updateTimer, &QTimer::timeout, this, [this]() { showPage(m_page); });
++	const auto scheduleUpdate = [this]() {
++		if (m_updateTimer.isActive() == false)
+ 		{
+-			showNext();
++			m_updateTimer.start();
+ 		}
+-	});
+-	connect(sourceModel, &QAbstractItemModel::rowsRemoved, this,
+-			[this](const QModelIndex& parent, int start, int end) {
+-		Q_UNUSED(parent)
+-		Q_UNUSED(end)
+-		if (start <= m_currentRow)
++	};
++	connect(sourceModel, &QAbstractItemModel::rowsInserted, this, scheduleUpdate);
++	connect(sourceModel, &QAbstractItemModel::rowsRemoved, this, scheduleUpdate);
++	connect(sourceModel, &QAbstractItemModel::modelReset, this, scheduleUpdate);
++	connect(sourceModel, &QAbstractItemModel::dataChanged, this, [this, scheduleUpdate]() {
++		if (m_currentComputers.size() < m_computersPerPage)
+ 		{
+-			showPrevious();
++			scheduleUpdate();
+ 		}
+@@ -40,3 +41,6 @@ void SlideshowModel::setIconSize(QSize size)
+ 
+-	Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::DisplayRole, Qt::DecorationRole});
++	if (rowCount() > 0)
++	{
++		Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::DisplayRole, Qt::DecorationRole});
++	}
+ }
+@@ -45,9 +49,15 @@ void SlideshowModel::setIconSize(QSize size)
+ 
+-QVariant SlideshowModel::data(const QModelIndex& index, int role) const
++void SlideshowModel::setComputersPerPage(int count)
+ {
+-	if (m_currentControlInterface.isNull())
+-	{
+-		return {};
+-	}
++	// keep the first computer
++	const auto firstComputer = m_page * m_computersPerPage;
++	m_computersPerPage = qMax(1, count);
++	showPage(firstComputer / m_computersPerPage);
++	restartTimer();
++}
+ 
++
++
++QVariant SlideshowModel::data(const QModelIndex& index, int role) const
++{
+ 	const auto sourceIndex = mapToSource(index);
+@@ -89,28 +99,4 @@ void SlideshowModel::showPrevious()
+ {
+-	auto valid = false;
+-
+-	for (int i = 0; i < sourceModel()->rowCount(); ++i)
+-	{
+-		setCurrentRow(m_currentRow - 1);
+-
+-		if (m_currentControlInterface &&
+-			m_currentControlInterface->state() == ComputerControlInterface::State::Connected &&
+-			m_currentControlInterface->hasValidFramebuffer())
+-		{
+-			valid = true;
+-			break;
+-		}
+-	}
+-
+-	if (valid == false)
+-	{
+-		m_currentRow = 0;
+-		m_currentControlInterface.clear();
+-	}
+-
+-	if (m_timer.isActive())
+-	{
+-		m_timer.stop();
+-		m_timer.start();
+-	}
++	showPage(m_page - 1);
++	restartTimer();
+ }
+@@ -121,26 +107,12 @@ void SlideshowModel::showNext()
+ {
+-	auto valid = false;
+-
+-	for (int i = 0; i < sourceModel()->rowCount(); ++i)
+-	{
+-		setCurrentRow(m_currentRow + 1);
++	showPage(m_page + 1);
++	restartTimer();
++}
+ 
+-		if (m_currentControlInterface &&
+-			m_currentControlInterface->state() == ComputerControlInterface::State::Connected &&
+-			m_currentControlInterface->hasValidFramebuffer())
+-		{
+-			valid = true;
+-			break;
+-		}
+-	}
+ 
+-	if (valid == false)
+-	{
+-		m_currentRow = 0;
+-		m_currentControlInterface.clear();
+-	}
+ 
++void SlideshowModel::restartTimer()
++{
+ 	if (m_timer.isActive())
+ 	{
+-		m_timer.stop();
+ 		m_timer.start();
+@@ -151,6 +123,5 @@ void SlideshowModel::showNext()
+ 
+-bool SlideshowModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const
++ComputerControlInterface::Pointer SlideshowModel::controlInterface(int sourceRow) const
+ {
+-	return sourceRow < sourceModel()->rowCount() &&
+-		m_currentControlInterface == sourceModel()->data(sourceModel()->index(sourceRow, 0, sourceParent), ComputerListModel::ControlInterfaceRole).value<ComputerControlInterface::Pointer>();
++	return sourceModel()->data(sourceModel()->index(sourceRow, 0), ComputerListModel::ControlInterfaceRole).value<ComputerControlInterface::Pointer>();
+ }
+@@ -159,29 +130,51 @@ bool SlideshowModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourcePa
+ 
+-void SlideshowModel::setCurrentRow(int row)
++bool SlideshowModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const
+ {
+-#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+-	beginFilterChange();
+-#endif
++	Q_UNUSED(sourceParent)
++
++	return sourceRow < sourceModel()->rowCount() && m_currentComputers.contains(controlInterface(sourceRow));
++}
+ 
+-	if (sourceModel()->rowCount() > 0)
+-	{
+-		m_currentRow = qMax(0, row) % qMax(1, sourceModel()->rowCount());
+ 
+-		m_currentControlInterface = sourceModel()->data(sourceModel()->index(m_currentRow, 0),
+-														ComputerListModel::ControlInterfaceRole)
+-										.value<ComputerControlInterface::Pointer>();
++
++void SlideshowModel::showPage(int page)
++{
++	ComputerControlInterfaceList computers;
++	for (int i = 0; i < sourceModel()->rowCount(); ++i)
++	{
++		const auto computer = controlInterface(i);
++		if (computer && computer->state() == ComputerControlInterface::State::Connected && computer->hasValidFramebuffer())
++		{
++			computers.append(computer);
++		}
+ 	}
+-	else
++
++	const auto pageCount = (int(computers.size()) + m_computersPerPage - 1) / m_computersPerPage;
++	// the first page comes after the last one
++	m_page = pageCount == 0 ? 0 : (page + pageCount) % pageCount;
++
++	ComputerControlInterfaceList currentComputers;
++	const auto end = qMin(int(computers.size()), (m_page + 1) * m_computersPerPage);
++	for (int i = m_page * m_computersPerPage; i < end; ++i)
+ 	{
+-		m_currentRow = 0;
+-		m_currentControlInterface.clear();
++		currentComputers.append(computers[i]);
+ 	}
++	if (currentComputers != m_currentComputers)
++	{
++#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
++		beginFilterChange();
++#endif
++
++		m_currentComputers = currentComputers;
+ 
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+-	endFilterChange(Direction::Rows);
++		endFilterChange(Direction::Rows);
+ #elif QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+-	invalidateRowsFilter();
++		invalidateRowsFilter();
+ #else
+-	invalidateFilter();
++		invalidateFilter();
+ #endif
++	}
++
++	Q_EMIT pageChanged(m_page, pageCount);
+ }
+diff --git a/master/src/SlideshowModel.h b/master/src/SlideshowModel.h
+--- a/master/src/SlideshowModel.h
++++ b/master/src/SlideshowModel.h
+@@ -10,2 +10,3 @@
+ 
++// Shows some of the connected computers at the same time and passes on to the next ones after a while
+ class SlideshowModel : public QSortFilterProxyModel
+@@ -17,2 +18,3 @@ public:
+ 	void setIconSize(QSize size);
++	void setComputersPerPage(int count);
+ 
+@@ -20,3 +22,2 @@ public:
+ 
+-public:
+ 	void setRunning(bool running, int duration);
+@@ -25,2 +26,5 @@ public:
+ 
++Q_SIGNALS:
++	void pageChanged(int page, int pageCount);
++
+ protected:
+@@ -29,3 +33,5 @@ protected:
+ private:
+-	void setCurrentRow(int row);
++	void showPage(int page);
++	void restartTimer();
++	ComputerControlInterface::Pointer controlInterface(int sourceRow) const;
+ 
+@@ -34,5 +40,8 @@ private:
+ 	QTimer m_timer;
++	QTimer m_updateTimer;
++	static constexpr int UpdateDelay = 500;
+ 
+-	int m_currentRow{0};
+-	ComputerControlInterface::Pointer m_currentControlInterface;
++	int m_computersPerPage{1};
++	int m_page{0};
++	ComputerControlInterfaceList m_currentComputers;
+ };
+diff --git a/master/src/SlideshowPanel.cpp b/master/src/SlideshowPanel.cpp
+--- a/master/src/SlideshowPanel.cpp
++++ b/master/src/SlideshowPanel.cpp
+@@ -3,2 +3,5 @@
+ 
++#include <QCloseEvent>
++#include <QSplitter>
++
+ #include "ComputerMonitoringModel.h"
+@@ -41,3 +44,2 @@ SlideshowPanel::SlideshowPanel(UserConfig& config, ComputerMonitoringWidget* com
+ 	connect(ui->startStopButton, &QAbstractButton::toggled, this, &SlideshowPanel::updateDuration);
+-	connect(ui->durationSlider, &QSlider::valueChanged, this, &SlideshowPanel::updateDuration);
+ 
+@@ -48,4 +50,12 @@ SlideshowPanel::SlideshowPanel(UserConfig& config, ComputerMonitoringWidget* com
+ 
+-	ui->durationSlider->setValue(m_config.slideshowDuration());
++	connect(m_model, &SlideshowModel::pageChanged, this, [this](int page, int pageCount) {
++		ui->pageLabel->setText(pageCount > 0 ? tr("%1 of %2").arg(page + 1).arg(pageCount) : tr("No computers are connected."));
++	});
++
++	ui->durationSpinBox->setValue(m_config.slideshowDuration() / 1000);
++	ui->countSpinBox->setValue(m_config.slideshowComputerCount());
++	connect(ui->durationSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, &SlideshowPanel::updateDuration);
++	connect(ui->countSpinBox, QOverload<int>::of(&QSpinBox::valueChanged), this, &SlideshowPanel::updateComputerCount);
+ 
++	updateComputerCount();
+ 	updateDuration();
+@@ -64,14 +74,54 @@ void SlideshowPanel::resizeEvent(QResizeEvent* event)
+ {
+-	static constexpr auto ExtraMargin = 10;
++	updateIconSize();
+ 
+-	const auto spacing = ui->monitoringWidget->spacing();
+-	// name and state
+-	const auto labelHeight = ui->monitoringWidget->fontMetrics().height() * 2;
++	QWidget::resizeEvent(event);
++}
+ 
+-	ui->monitoringWidget->setIconSize({ui->monitoringWidget->width() - ExtraMargin - spacing * 2,
+-									   ui->monitoringWidget->height() - ExtraMargin - labelHeight - spacing * 2});
+ 
+-	m_model->setIconSize(ui->monitoringWidget->iconSize());
+ 
+-	QWidget::resizeEvent(event);
++void SlideshowPanel::closeEvent(QCloseEvent* event)
++{
++	// put it back into the main window
++	if (ui->viewInSeparateWindowButton->isChecked())
++	{
++		event->ignore();
++		ui->viewInSeparateWindowButton->setChecked(false);
++		return;
++	}
++
++	QWidget::closeEvent(event);
++}
++
++
++
++// uses the number of columns with the largest pictures
++void SlideshowPanel::updateIconSize()
++{
++	static constexpr auto AspectRatio = 16.0 / 9.0;
++	static constexpr auto Margin = 6;
++
++	const auto view = ui->monitoringWidget;
++	const auto count = ui->countSpinBox->value();
++	const auto spacing = view->spacing();
++	// name and state
++	const auto labelHeight = view->fontMetrics().height() * 2 + 10;
++
++	QSize bestSize;
++	for (int columns = 1; columns <= count; ++columns)
++	{
++		const auto rows = (count + columns - 1) / columns;
++		const auto maximumWidth = (view->width() - Margin) / columns - 2 * spacing - Margin;
++		const auto maximumHeight = (view->height() - Margin) / rows - 2 * spacing - Margin - labelHeight;
++		const auto width = qMin(maximumWidth, int(maximumHeight * AspectRatio));
++		if (width > bestSize.width())
++		{
++			bestSize = {width, int(width / AspectRatio)};
++		}
++	}
++
++	if (bestSize.isEmpty() == false)
++	{
++		view->setIconSize(bestSize);
++		m_model->setIconSize(bestSize);
++	}
+ }
+@@ -82,3 +132,3 @@ void SlideshowPanel::updateDuration()
+ {
+-	const int duration = ui->durationSlider->value();
++	const auto duration = ui->durationSpinBox->value() * 1000;
+ 
+@@ -86,4 +136,12 @@ void SlideshowPanel::updateDuration()
+ 	m_config.setSlideshowDuration(duration);
++}
++
++
++
++void SlideshowPanel::updateComputerCount()
++{
++	m_config.setSlideshowComputerCount(ui->countSpinBox->value());
+ 
+-	ui->durationLabel->setText(QStringLiteral("%1 s").arg(duration / 1000));
++	updateIconSize();
++	m_model->setComputersPerPage(ui->countSpinBox->value());
+ }
+@@ -96,3 +154,4 @@ void SlideshowPanel::switchViewMode()
+ 	{
+-		m_originalParent = parentWidget();
++		m_splitter = qobject_cast<QSplitter*>(parentWidget());
++		m_splitterIndex = m_splitter ? m_splitter->indexOf(this) : 0;
+ 		setParent(nullptr);
+@@ -101,6 +160,7 @@ void SlideshowPanel::switchViewMode()
+ 	}
+-	else
++	else if (m_splitter)
+ 	{
+-		setParent(m_originalParent);
+-		m_originalParent = nullptr;
++		setWindowState(Qt::WindowNoState);
++		m_splitter->insertWidget(m_splitterIndex, this);
++		show();
+ 	}
+diff --git a/master/src/SlideshowPanel.h b/master/src/SlideshowPanel.h
+--- a/master/src/SlideshowPanel.h
++++ b/master/src/SlideshowPanel.h
+@@ -8,2 +8,3 @@
+ class ComputerMonitoringWidget;
++class QSplitter;
+ class SlideshowModel;
+@@ -23,3 +24,4 @@ public:
+ 
+-	static constexpr auto DefaultDuration = 3000;
++	static constexpr auto DefaultDuration = 10000;
++	static constexpr auto DefaultComputerCount = 4;
+ 
+@@ -27,2 +29,3 @@ protected:
+ 	void resizeEvent(QResizeEvent* event) override;
++	void closeEvent(QCloseEvent* event) override;
+ 
+@@ -30,2 +33,4 @@ private:
+ 	void updateDuration();
++	void updateComputerCount();
++	void updateIconSize();
+ 	void switchViewMode();
+@@ -36,3 +41,4 @@ private:
+ 	SlideshowModel* m_model;
+-	QWidget* m_originalParent = nullptr;
++	QSplitter* m_splitter = nullptr;
++	int m_splitterIndex = 0;
+ };
+diff --git a/master/src/SlideshowPanel.ui b/master/src/SlideshowPanel.ui
+--- a/master/src/SlideshowPanel.ui
++++ b/master/src/SlideshowPanel.ui
+@@ -82,2 +82,5 @@
+       </item>
++      <item>
++       <widget class="QLabel" name="pageLabel"/>
++      </item>
+       <item>
+@@ -96,5 +99,5 @@
+       <item>
+-       <widget class="QLabel" name="label">
++       <widget class="QLabel" name="countLabel">
+         <property name="text">
+-         <string>Duration:</string>
++         <string>Computers at the same time:</string>
+         </property>
+@@ -103,20 +106,8 @@
+       <item>
+-       <widget class="QSlider" name="durationSlider">
++       <widget class="QSpinBox" name="countSpinBox">
+         <property name="minimum">
+-         <number>1000</number>
++         <number>1</number>
+         </property>
+         <property name="maximum">
+-         <number>10000</number>
+-        </property>
+-        <property name="singleStep">
+-         <number>1000</number>
+-        </property>
+-        <property name="pageStep">
+-         <number>1000</number>
+-        </property>
+-        <property name="value">
+-         <number>3000</number>
+-        </property>
+-        <property name="orientation">
+-         <enum>Qt::Horizontal</enum>
++         <number>36</number>
+         </property>
+@@ -127,3 +118,16 @@
+         <property name="text">
+-         <string/>
++         <string>Change every:</string>
++        </property>
++       </widget>
++      </item>
++      <item>
++       <widget class="QSpinBox" name="durationSpinBox">
++        <property name="suffix">
++         <string> seconds</string>
++        </property>
++        <property name="minimum">
++         <number>1</number>
++        </property>
++        <property name="maximum">
++         <number>600</number>
+         </property>
+diff --git a/master/src/UserConfig.h b/master/src/UserConfig.h
+--- a/master/src/UserConfig.h
++++ b/master/src/UserConfig.h
+@@ -32,2 +32,3 @@ public:
+ 	OP(UserConfig, VeyonMaster::userConfig(), int, slideshowDuration, setSlideshowDuration, "SlideshowDuration", "UI", SlideshowPanel::DefaultDuration, Configuration::Property::Flag::Standard) \
++	OP(UserConfig, VeyonMaster::userConfig(), int, slideshowComputerCount, setSlideshowComputerCount, "SlideshowComputerCount", "UI", SlideshowPanel::DefaultComputerCount, Configuration::Property::Flag::Standard) \
+ 	OP(UserConfig, VeyonMaster::userConfig(), bool, spotlightRealtime, setSpotlightRealtime, "SpotlightRealtime", "UI", true, Configuration::Property::Flag::Standard) \
