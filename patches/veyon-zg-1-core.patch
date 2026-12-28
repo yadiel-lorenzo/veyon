@@ -1,0 +1,918 @@
+diff --git a/core/src/AppliedCommands.cpp b/core/src/AppliedCommands.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/src/AppliedCommands.cpp
+@@ -0,0 +1,175 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "AppliedCommands.h"
++#include "VeyonCore.h"
++
++namespace {
++
++Feature::Uid uid(const char* string)
++{
++	return Feature::Uid(QLatin1String(string));
++}
++
++struct Switch
++{
++	Feature::Uid feature;
++	int on;
++	QList<int> off;
++	// empty if there is no way to know
++	FeatureUidList activeFeatures;
++};
++
++const Feature::Uid& internetUid()
++{
++	static const auto internet = uid("3c44749d-abb3-4f46-b5c7-314ab847d7fa");
++	return internet;
++}
++
++const Feature::Uid& websitesUid()
++{
++	static const auto websites = uid("2a9d4c7f-8e15-4b63-b7f0-5c3e1a6d9b84");
++	return websites;
++}
++
++const QList<Switch>& switches()
++{
++	static const auto lock = uid("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79");
++	static const auto inputLock = uid("e4a77879-e544-4fec-bc18-e534f33b934c");
++	static const auto fullScreenDemo = uid("7b6231bd-eb89-45d3-af32-f70663b2f878");
++	static const auto windowDemo = uid("ae45c3db-dc2e-4204-ae8b-374cdab8c62c");
++	static const auto exam = uid("7ee33445-4ccb-4bde-86b8-f1ef70f86de0");
++
++	static const QList<Switch> switches{
++		{lock, 0, {1}, {lock}},
++		{inputLock, 0, {1}, {inputLock}},
++		{fullScreenDemo, 2, {3}, {fullScreenDemo}},
++		{windowDemo, 2, {3}, {windowDemo}},
++		{exam, 0, {1}, {exam}},
++		{internetUid(), 0, {1}, {uid("1c2c8857-7973-416f-b874-7eff785a0b8e")}},
++		// camera, printing and sound
++		{uid("b25bef40-e9f5-4fda-b6cb-7a226bee4a67"), 0, {1}, {uid("0ba75a7e-d82f-418e-adeb-9d9ba86411a7")}},
++		{uid("0afa0b1b-40dd-4d1f-a3dd-5716effcb7aa"), 0, {1}, {uid("53979ceb-72af-4b29-8b3b-b977b12cebf0")}},
++		{uid("7be4c1f8-03da-4e67-95b2-d8a60f4e2c71"), 0, {1}, {uid("e15a9d36-7c42-4b80-a6fd-2038c5e7b94f")}},
++		// approved or restricted websites, the first argument is 0 if everything is allowed
++		{websitesUid(), 0, {}, {uid("6e1b8f3a-4c72-4d95-a8e6-9f0d2b5c7a13"), uid("b3f5a7c9-1d28-4e60-8b4f-7a2c6e9d0f51")}},
++		// open register, students who have signed in are not asked again
++		{uid("9d3f7f0b-5a7e-4f3b-9d53-0b8f6a1c2e47"), 0, {2, 4}, {}},
++	};
++	return switches;
++}
++
++enum WebControlArgument {
++	Mode
++};
++
++}
++
++
++QHash<QString, AppliedCommands::Commands> AppliedCommands::s_commands;
++
++
++void AppliedCommands::remember(const QString& host, const FeatureMessage& message)
++{
++	const auto it = std::find_if(switches().constBegin(), switches().constEnd(),
++								 [&message](const Switch& s) { return s.feature == message.featureUid(); });
++	if (VeyonCore::component() != VeyonCore::Component::Master || it == switches().constEnd())
++	{
++		return;
++	}
++
++	auto& commands = s_commands[host.toLower()];
++	const auto command = message.command<int>();
++
++	if (it->feature == websitesUid())
++	{
++		// the last command for the Internet counts
++		commands.remove(internetUid());
++		if (message.argument(WebControlArgument::Mode).toInt() == 0)
++		{
++			commands.remove(websitesUid());
++			return;
++		}
++	}
++
++	if (command == it->on)
++	{
++		if (it->feature == internetUid())
++		{
++			commands.remove(websitesUid());
++		}
++		Command newCommand;
++		newCommand.message = message;
++		newCommand.activeFeatures = it->activeFeatures;
++		commands[it->feature] = newCommand;
++	}
++	else if (it->off.contains(command))
++	{
++		commands.remove(it->feature);
++	}
++}
++
++
++
++bool AppliedCommands::isForgotten(const Command& command)
++{
++	return command.inactiveSince.isValid() && command.inactiveSince.secsTo(QDateTime::currentDateTimeUtc()) > MaximumSignOutTime;
++}
++
++
++
++QList<FeatureMessage> AppliedCommands::update(const QString& host, const FeatureUidList& activeFeatures, bool newConnection)
++{
++	QList<FeatureMessage> messages;
++
++	const auto commands = s_commands.find(host.toLower());
++	if (commands == s_commands.end())
++	{
++		return messages;
++	}
++
++	for (auto it = commands->begin(); it != commands->end();)
++	{
++		const auto active = std::any_of(it->activeFeatures.constBegin(), it->activeFeatures.constEnd(),
++										[&activeFeatures](const Feature::Uid& feature) { return activeFeatures.contains(feature); });
++		if (active)
++		{
++			it->wasActive = true;
++			it->inactiveSince = {};
++		}
++		else if (newConnection)
++		{
++			messages.append(it->message);
++			it->wasActive = false;
++			it->inactiveSince = {};
++		}
++		else if (it->wasActive)
++		{
++			if (it->inactiveSince.isValid() == false)
++			{
++				it->inactiveSince = QDateTime::currentDateTimeUtc();
++			}
++			else if (isForgotten(*it))
++			{
++				it = commands->erase(it);
++				continue;
++			}
++		}
++		++it;
++	}
++
++	return messages;
++}
++
++
++
++void AppliedCommands::handleDisconnect(const QString& host)
++{
++	const auto commands = s_commands.find(host.toLower());
++	if (commands != s_commands.end())
++	{
++		for (auto it = commands->begin(); it != commands->end();)
++		{
++			it = isForgotten(*it) ? commands->erase(it) : std::next(it);
++		}
++	}
++}
+diff --git a/core/src/AppliedCommands.h b/core/src/AppliedCommands.h
+new file mode 100644
+--- /dev/null
++++ b/core/src/AppliedCommands.h
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <algorithm>
++
++#include <QDateTime>
++#include <QHash>
++#include <QMap>
++
++#include "FeatureMessage.h"
++
++// Remembers what the teacher has applied to every computer, e.g. a locked screen or approved websites. Computers
++// which are connected again, or for the first time, get it again. Only used by Veyon Master.
++class AppliedCommands
++{
++public:
++	// has to be called for all messages, also if the computer is not connected
++	static void remember(const QString& host, const FeatureMessage& message);
++
++	// Tells which functions are active on a connected computer. What has been turned off by somebody else, e.g. with
++	// the app of the teacher, is forgotten. Returns the messages to be sent after the connection has been established.
++	static QList<FeatureMessage> update(const QString& host, const FeatureUidList& activeFeatures, bool newConnection);
++
++	// programs are closed shortly before the connection is lost if somebody signs out
++	static void handleDisconnect(const QString& host);
++
++private:
++	struct Command
++	{
++		FeatureMessage message;
++		FeatureUidList activeFeatures;
++		bool wasActive{false};
++		// turned off by somebody else
++		QDateTime inactiveSince{};
++	};
++
++	using Commands = QMap<Feature::Uid, Command>;
++
++	static bool isForgotten(const Command& command);
++
++	static constexpr int MaximumSignOutTime = 20;
++
++	static QHash<QString, Commands> s_commands;
++};
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/src/StudentToolbar.cpp
+@@ -0,0 +1,485 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <QCoreApplication>
++#include <QDesktopServices>
++#include <QGridLayout>
++#include <QGuiApplication>
++#include <QJsonArray>
++#include <QLabel>
++#include <QLinearGradient>
++#include <QMenu>
++#include <QPainter>
++#include <QScreen>
++#include <QStyle>
++#include <QToolButton>
++#include <QUrl>
++
++#include "StudentToolbar.h"
++#include "ThemeIcons.h"
++
++#ifdef Q_OS_WIN
++#include <windows.h>
++#include <shellapi.h>
++
++static constexpr UINT AppBarMessage = WM_APP + 77;
++
++// Windows Explorer has been started again and does not know the bar anymore
++static UINT taskbarCreatedMessage()
++{
++	static const auto message = RegisterWindowMessageW(L"TaskbarCreated");
++	return message;
++}
++#endif
++
++
++StudentToolbar::StudentToolbar() :
++	QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint),
++	m_computer(new QLabel(this)),
++	m_student(new QLabel(this)),
++	m_teacher(new QLabel(this)),
++	m_internet(createButton(QStringLiteral("internet"), {}, {}, {})),
++	m_printing(new QLabel(this)),
++	m_camera(new QLabel(this)),
++	m_sound(new QLabel(this)),
++	m_handIn(createButton(QStringLiteral("handIn"), ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("Turn in"), tr("Send files to your teacher"))),
++	m_help(createButton(QStringLiteral("help"), ThemeIcons::picture(ThemeIcons::Picture::LifeRing), {}, {})),
++	m_chat(createButton(QStringLiteral("chat"), ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"), tr("Write to your teacher")))
++{
++	setWindowTitle(QStringLiteral("Veyon"));
++	setAttribute(Qt::WA_ShowWithoutActivating);
++	setAttribute(Qt::WA_QuitOnClose, false);
++	setAttribute(Qt::WA_X11NetWmWindowTypeDock);
++	setObjectName(QStringLiteral("StudentToolbar"));
++	setStyleSheet(QStringLiteral(
++		"QLabel { color: #cbd5e1; background: transparent; font-size: 13px; }"
++		"QLabel#computer { color: white; font-weight: 600; }"
++		"QLabel#student { color: white; background: rgba(255, 255, 255, 36); border-radius: 6px; padding: 3px 9px; }"
++		"QLabel#teacher { color: white; font-size: 14px; font-weight: 600; }"
++		"QToolButton { color: #e2e8f0; background: transparent; border: none; border-radius: 6px; padding: 3px 9px; font-size: 13px; }"
++		"QToolButton:hover { background: rgba(255, 255, 255, 36); }"
++		"QToolButton:pressed { background: rgba(255, 255, 255, 60); }"
++		"QToolButton:disabled { color: #64748b; }"
++		"QToolButton::menu-indicator { image: none; width: 0; }"
++		"QToolButton#help[requested=\"true\"] { color: #b91c1c; background: white; font-weight: 600; }"
++		"QToolButton#handIn[ready=\"true\"] { color: white; background: #2563eb; font-weight: 600; }"
++		"QMenu { color: #1f2937; background: white; border: 1px solid #cbd5e1; padding: 6px; font-size: 13px; }"
++		"QMenu::item { padding: 7px 22px 7px 12px; border-radius: 5px; }"
++		"QMenu::item:selected { background: #e0edff; }"
++		"QMenu::item:disabled { color: #64748b; }"));
++
++	m_computer->setObjectName(QStringLiteral("computer"));
++	m_student->setObjectName(QStringLiteral("student"));
++	m_student->hide();
++	m_teacher->setObjectName(QStringLiteral("teacher"));
++	for (auto label : {m_computer, m_student, m_teacher})
++	{
++		// the names are entered by people
++		label->setTextFormat(Qt::PlainText);
++	}
++
++	auto logo = new QLabel(this);
++	logo->setPixmap(QIcon(QStringLiteral(":/core/icon32.png")).pixmap(20, 20));
++
++	auto left = new QHBoxLayout;
++	left->setSpacing(8);
++	left->addWidget(logo);
++	left->addWidget(m_computer);
++	left->addWidget(m_student);
++
++	const auto addIndicator = [](QLabel* label, ThemeIcons::Picture picture, const QString& toolTip) {
++		label->setPixmap(ThemeIcons::picture(picture, ThemeIcons::Badge::Blocked).pixmap(20, 20));
++		label->setToolTip(toolTip);
++		label->hide();
++	};
++	addIndicator(m_printing, ThemeIcons::Picture::Printer, tr("Your teacher has turned off printing."));
++	addIndicator(m_camera, ThemeIcons::Picture::Webcam, tr("Your teacher has turned off the camera."));
++	addIndicator(m_sound, ThemeIcons::Picture::Speaker, tr("Your teacher has turned off the sound."));
++
++	auto right = new QHBoxLayout;
++	right->setSpacing(6);
++	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_handIn, m_help, m_chat})
++	{
++		right->addWidget(widget);
++	}
++
++	// both sides have the same width, so the teacher is exactly in the middle
++	auto layout = new QGridLayout(this);
++	layout->setContentsMargins(12, 0, 8, 2);
++	layout->setHorizontalSpacing(12);
++	layout->addLayout(left, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
++	layout->addWidget(m_teacher, 0, 1, Qt::AlignCenter);
++	layout->addLayout(right, 0, 2, Qt::AlignRight | Qt::AlignVCenter);
++	layout->setColumnStretch(0, 1);
++	layout->setColumnStretch(2, 1);
++
++	m_internet->setPopupMode(QToolButton::InstantPopup);
++	m_internet->setMenu(new QMenu(m_internet));
++
++	connect(m_handIn, &QToolButton::clicked, this, &StudentToolbar::handInRequested);
++	connect(m_help, &QToolButton::clicked, this, &StudentToolbar::helpRequested);
++	connect(m_chat, &QToolButton::clicked, this, &StudentToolbar::chatRequested);
++
++	setHandInEnabled(false);
++	setHelpRequested(false);
++
++	const auto watchScreen = [this](QScreen* screen) {
++		if (screen)
++		{
++			connect(screen, &QScreen::geometryChanged, this, &StudentToolbar::updatePosition, Qt::UniqueConnection);
++			connect(screen, &QScreen::logicalDotsPerInchChanged, this, &StudentToolbar::updatePosition, Qt::UniqueConnection);
++		}
++	};
++	watchScreen(QGuiApplication::primaryScreen());
++	connect(qApp, &QGuiApplication::primaryScreenChanged, this, [this, watchScreen](QScreen* screen) {
++		watchScreen(screen);
++		updatePosition();
++	});
++
++	// give the space back
++	connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &QWidget::hide);
++}
++
++
++
++StudentToolbar::~StudentToolbar()
++{
++	releaseSpace();
++}
++
++
++
++QToolButton* StudentToolbar::createButton(const QString& name, const QIcon& icon, const QString& text, const QString& toolTip)
++{
++	auto button = new QToolButton(this);
++	button->setObjectName(name);
++	button->setIcon(icon);
++	button->setIconSize({20, 20});
++	button->setText(text);
++	button->setToolTip(toolTip);
++	button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
++	button->setCursor(Qt::PointingHandCursor);
++	button->setFocusPolicy(Qt::NoFocus);
++	return button;
++}
++
++
++
++void StudentToolbar::setState(const QJsonObject& state)
++{
++	if (state[QStringLiteral("visible")].toBool() == false)
++	{
++		hide();
++		return;
++	}
++
++	m_computer->setText(state[QStringLiteral("computer")].toString());
++
++	const auto student = state[QStringLiteral("student")].toString();
++	m_student->setText(student);
++	m_student->setVisible(student.isEmpty() == false);
++
++	const auto teacher = state[QStringLiteral("teacher")].toString();
++	auto room = state[QStringLiteral("room")].toString();
++	if (room.isEmpty() == false && room.at(0).isDigit())
++	{
++		room = tr("Room %1").arg(room);
++	}
++	m_teacherText = teacher.isEmpty() || room.isEmpty() ? teacher + room : QStringLiteral("%1  \u2013  %2").arg(teacher, room);
++
++	QStringList websites;
++	const auto websiteArray = state[QStringLiteral("websites")].toArray();
++	for (const auto& website : websiteArray)
++	{
++		websites.append(website.toString());
++	}
++	updateInternet(state[QStringLiteral("internet")].toString(), websites);
++
++	m_printing->setVisible(state[QStringLiteral("printingBlocked")].toBool());
++	m_camera->setVisible(state[QStringLiteral("cameraBlocked")].toBool());
++	m_sound->setVisible(state[QStringLiteral("soundMuted")].toBool());
++
++	updateTexts();
++
++	// it must not appear in front of a locked screen
++	if (isVisible() == false && state[QStringLiteral("covered")].toBool() == false)
++	{
++		updatePosition();
++		show();
++	}
++}
++
++
++
++void StudentToolbar::updateInternet(const QString& mode, const QStringList& websites)
++{
++	using Badge = ThemeIcons::Badge;
++
++	auto badge = Badge::Check;
++	auto text = tr("Internet");
++	auto explanation = tr("You can use the Internet.");
++	if (mode == QLatin1String("none"))
++	{
++		badge = Badge::Blocked;
++		text = tr("No Internet");
++		explanation = tr("Your teacher has turned off the Internet.");
++	}
++	else if (mode == QLatin1String("approved"))
++	{
++		badge = Badge::Check;
++		text = tr("Approved websites");
++		explanation = tr("You can open these websites:");
++	}
++	else if (mode == QLatin1String("restricted"))
++	{
++		badge = Badge::Cross;
++		text = tr("Some websites blocked");
++		explanation = tr("Your teacher has blocked some websites.");
++	}
++
++	m_internet->setIcon(ThemeIcons::picture(ThemeIcons::Picture::Globe, badge));
++	m_internet->setProperty("fullText", text);
++	m_internet->setToolTip(explanation);
++
++	const auto menu = m_internet->menu();
++	menu->clear();
++	menu->addAction(explanation)->setEnabled(false);
++	if (mode == QLatin1String("approved"))
++	{
++		menu->addSeparator();
++		for (const auto& website : websites.mid(0, MaximumWebsites))
++		{
++			auto label = website;
++			menu->addAction(ThemeIcons::picture(ThemeIcons::Picture::Globe), label.replace(QLatin1Char('&'), QStringLiteral("&&")), this, [website]() {
++				QDesktopServices::openUrl(QUrl(QStringLiteral("https://") + website));
++			});
++		}
++	}
++}
++
++
++
++void StudentToolbar::setHandInEnabled(bool enabled)
++{
++	m_handIn->setEnabled(enabled);
++	m_handIn->setProperty("ready", enabled);
++	m_handIn->setToolTip(enabled ? tr("Send files to your teacher") : tr("Your teacher does not collect files at the moment."));
++	m_handIn->style()->unpolish(m_handIn);
++	m_handIn->style()->polish(m_handIn);
++}
++
++
++
++void StudentToolbar::setChatEnabled(bool enabled)
++{
++	m_chat->setEnabled(enabled);
++	m_chat->setToolTip(enabled ? tr("Write to your teacher") : tr("Your teacher has turned off the chat."));
++}
++
++
++
++void StudentToolbar::setHelpRequested(bool requested)
++{
++	m_help->setProperty("fullText", requested ? tr("Help requested") : tr("Ask for help"));
++	m_help->setToolTip(requested ? tr("Your teacher can see that you need help. Click again if you don't need help anymore.") :
++								   tr("Tell your teacher that you need help"));
++	m_help->setProperty("requested", requested);
++	m_helpRequested = requested;
++	update();
++	m_help->style()->unpolish(m_help);
++	m_help->style()->polish(m_help);
++	updateTexts();
++}
++
++
++
++// only pictures are shown on small screens
++void StudentToolbar::updateTexts()
++{
++	const auto compact = width() < CompactWidth;
++	for (auto button : {m_internet, m_help})
++	{
++		button->setText(button->property("fullText").toString());
++	}
++	for (auto button : {m_internet, m_handIn, m_help, m_chat})
++	{
++		button->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
++	}
++
++	const auto maximumWidth = qMax(100, width() / 3);
++	m_teacher->setText(m_teacher->fontMetrics().elidedText(m_teacherText, Qt::ElideRight, maximumWidth));
++	m_student->setMaximumWidth(qMax(80, width() / 5));
++}
++
++
++
++void StudentToolbar::showEvent(QShowEvent* event)
++{
++	QWidget::showEvent(event);
++	reserveSpace();
++}
++
++
++
++void StudentToolbar::hideEvent(QHideEvent* event)
++{
++	releaseSpace();
++	QWidget::hideEvent(event);
++}
++
++
++
++void StudentToolbar::resizeEvent(QResizeEvent* event)
++{
++	updateTexts();
++	QWidget::resizeEvent(event);
++}
++
++
++
++void StudentToolbar::paintEvent(QPaintEvent* event)
++{
++	Q_UNUSED(event)
++
++	QPainter painter(this);
++	QLinearGradient background(0, 0, width(), 0);
++	// the teacher and the student see at once that help is needed
++	const auto sideColor = m_helpRequested ? QColor(0xb9, 0x1c, 0x1c) : QColor(0x0f, 0x17, 0x2a);
++	background.setColorAt(0, sideColor);
++	background.setColorAt(0.5, m_helpRequested ? QColor(0xdc, 0x26, 0x26) : QColor(0x1e, 0x2f, 0x52));
++	background.setColorAt(1, sideColor);
++	painter.fillRect(rect(), background);
++	painter.fillRect(0, height() - 2, width(), 2, m_helpRequested ? QColor(0xfc, 0xa5, 0xa5) : QColor(0x3b, 0x82, 0xf6));
++}
++
++
++
++#ifdef Q_OS_WIN
++
++#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
++bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
++#else
++bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, long* result)
++#endif
++{
++	const auto msg = static_cast<MSG*>(message);
++	if (msg->message == AppBarMessage)
++	{
++		if (msg->wParam == ABN_POSCHANGED)
++		{
++			updatePosition();
++		}
++		else if (msg->wParam == ABN_FULLSCREENAPP)
++		{
++			// videos and presentations use the whole screen
++			SetWindowPos(msg->hwnd, msg->lParam ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++		}
++		*result = 0;
++		return true;
++	}
++
++	if (msg->message == taskbarCreatedMessage() && isVisible())
++	{
++		m_spaceReserved = false;
++		reserveSpace();
++	}
++
++	return QWidget::nativeEvent(eventType, message, result);
++}
++
++
++
++// Windows places maximized windows below the bar, like it does with the taskbar
++void StudentToolbar::reserveSpace()
++{
++	if (m_spaceReserved == false)
++	{
++		APPBARDATA data{};
++		data.cbSize = sizeof(data);
++		data.hWnd = HWND(winId());
++		data.uCallbackMessage = AppBarMessage;
++		m_spaceReserved = SHAppBarMessage(ABM_NEW, &data);
++	}
++	updatePosition();
++}
++
++
++
++void StudentToolbar::releaseSpace()
++{
++	if (m_spaceReserved)
++	{
++		m_spaceReserved = false;
++		APPBARDATA data{};
++		data.cbSize = sizeof(data);
++		data.hWnd = HWND(winId());
++		SHAppBarMessage(ABM_REMOVE, &data);
++	}
++}
++
++
++
++void StudentToolbar::updatePosition()
++{
++	const auto screen = QGuiApplication::primaryScreen();
++	MONITORINFO monitor{};
++	monitor.cbSize = sizeof(monitor);
++	if (screen == nullptr || GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor) == false)
++	{
++		return;
++	}
++
++	// all numbers are physical pixels here
++	const auto barHeight = LONG(qRound(BarHeight * screen->devicePixelRatio()));
++
++	APPBARDATA data{};
++	data.cbSize = sizeof(data);
++	data.hWnd = HWND(winId());
++	data.uEdge = ABE_TOP;
++	data.rc = monitor.rcMonitor;
++	data.rc.bottom = data.rc.top + barHeight;
++	if (m_spaceReserved)
++	{
++		SHAppBarMessage(ABM_QUERYPOS, &data);
++		data.rc.bottom = data.rc.top + barHeight;
++		SHAppBarMessage(ABM_SETPOS, &data);
++	}
++	SetWindowPos(data.hWnd, nullptr, data.rc.left, data.rc.top, data.rc.right - data.rc.left, data.rc.bottom - data.rc.top,
++				 SWP_NOZORDER | SWP_NOACTIVATE);
++}
++
++#else
++
++#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
++bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
++#else
++bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, long* result)
++#endif
++{
++	return QWidget::nativeEvent(eventType, message, result);
++}
++
++
++
++void StudentToolbar::reserveSpace()
++{
++	updatePosition();
++}
++
++
++
++void StudentToolbar::releaseSpace()
++{
++}
++
++
++
++void StudentToolbar::updatePosition()
++{
++	if (const auto screen = QGuiApplication::primaryScreen())
++	{
++		const auto geometry = screen->geometry();
++		setGeometry(geometry.x(), geometry.y(), geometry.width(), BarHeight);
++	}
++}
++
++#endif
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+new file mode 100644
+--- /dev/null
++++ b/core/src/StudentToolbar.h
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QJsonObject>
++#include <QWidget>
++
++class QLabel;
++class QToolButton;
++
++// Narrow bar at the top of the screen of a student: computer and student, teacher and room, active restrictions
++// and buttons to reach the teacher. Other windows are placed below it, so nothing is covered.
++class StudentToolbar : public QWidget
++{
++	Q_OBJECT
++public:
++	StudentToolbar();
++	~StudentToolbar() override;
++
++	// see StudentToolbarFeaturePlugin
++	void setState(const QJsonObject& state);
++
++	void setHandInEnabled(bool enabled);
++	void setChatEnabled(bool enabled);
++	void setHelpRequested(bool requested);
++
++Q_SIGNALS:
++	void handInRequested();
++	void chatRequested();
++	void helpRequested();
++
++protected:
++	void showEvent(QShowEvent* event) override;
++	void hideEvent(QHideEvent* event) override;
++	void resizeEvent(QResizeEvent* event) override;
++	void paintEvent(QPaintEvent* event) override;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
++	bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
++#else
++	bool nativeEvent(const QByteArray& eventType, void* message, long* result) override;
++#endif
++
++private:
++	QToolButton* createButton(const QString& name, const QIcon& icon, const QString& text, const QString& toolTip);
++	void updateInternet(const QString& mode, const QStringList& websites);
++	void updatePosition();
++	void updateTexts();
++	void reserveSpace();
++	void releaseSpace();
++
++	static constexpr int BarHeight = 36;
++	static constexpr int CompactWidth = 1150;
++	static constexpr int MaximumWebsites = 40;
++
++	QLabel* m_computer;
++	QLabel* m_student;
++	QLabel* m_teacher;
++
++	QToolButton* m_internet;
++	QLabel* m_printing;
++	QLabel* m_camera;
++	QLabel* m_sound;
++
++	QToolButton* m_handIn;
++	QToolButton* m_help;
++	QToolButton* m_chat;
++
++	QString m_teacherText;
++	bool m_helpRequested{false};
++	bool m_spaceReserved{false};
++};
+diff --git a/core/src/TeacherInfo.cpp b/core/src/TeacherInfo.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/src/TeacherInfo.cpp
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <QJsonArray>
++#include <QSettings>
++
++#include "NetworkObject.h"
++#include "TeacherInfo.h"
++#include "VeyonConfiguration.h"
++
++namespace {
++
++// the last user name is stored at the same place, see PasswordDialog
++class Store : public QSettings
++{
++public:
++	Store() :
++		QSettings(QSettings::NativeFormat, QSettings::UserScope, QStringLiteral("Veyon Solutions"), QStringLiteral("LastLogon"))
++	{
++	}
++};
++
++QString nameKey()
++{
++	return QStringLiteral("TeacherName");
++}
++
++QString roomKey()
++{
++	return QStringLiteral("Room");
++}
++
++}
++
++
++QString TeacherInfo::name()
++{
++	const auto name = Store().value(nameKey()).toString();
++
++	// entered in the room setup of Veyon Configurator
++	return sanitize(name.isEmpty() ? VeyonCore::config().value(nameKey(), QStringLiteral("Master"), QString{}).toString() : name);
++}
++
++
++
++void TeacherInfo::setName(const QString& name)
++{
++	Store().setValue(nameKey(), sanitize(name));
++}
++
++
++
++QString TeacherInfo::room()
++{
++	Store store;
++	if (store.contains(roomKey()))
++	{
++		return sanitize(store.value(roomKey()).toString());
++	}
++
++	// no doubt if there is one room only
++	QString room;
++	const auto objects = VeyonCore::config().value(QStringLiteral("NetworkObjects"), QStringLiteral("BuiltinDirectory"), QJsonArray{}).toJsonArray();
++	for (const auto& value : objects)
++	{
++		const NetworkObject object(value.toObject());
++		if (object.type() == NetworkObject::Type::Location)
++		{
++			if (room.isEmpty() == false)
++			{
++				return {};
++			}
++			room = object.name();
++		}
++	}
++	return sanitize(room);
++}
++
++
++
++void TeacherInfo::setRoom(const QString& room)
++{
++	Store().setValue(roomKey(), sanitize(room));
++}
++
++
++
++QString TeacherInfo::sanitize(const QString& text)
++{
++	return text.simplified().remove(QLatin1Char('<')).remove(QLatin1Char('>')).left(MaximumLength);
++}
+diff --git a/core/src/TeacherInfo.h b/core/src/TeacherInfo.h
+new file mode 100644
+--- /dev/null
++++ b/core/src/TeacherInfo.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QString>
++
++#include "VeyonCore.h"
++
++// Name and room of the teacher who uses this computer. Students see them in the chat and in their toolbar.
++class VEYON_CORE_EXPORT TeacherInfo
++{
++public:
++	static constexpr int MaximumLength = 60;
++
++	static QString name();
++	static void setName(const QString& name);
++
++	static QString room();
++	static void setRoom(const QString& room);
++
++	static QString sanitize(const QString& text);
++};

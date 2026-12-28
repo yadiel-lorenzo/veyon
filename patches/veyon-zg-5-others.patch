@@ -1,0 +1,406 @@
+diff --git a/configurator/src/RoomSetupDialog.cpp b/configurator/src/RoomSetupDialog.cpp
+--- a/configurator/src/RoomSetupDialog.cpp
++++ b/configurator/src/RoomSetupDialog.cpp
+@@ -25,6 +25,2 @@ const auto networkObjectsGroup = QStringLiteral("BuiltinDirectory");
+ 
+-// used by the ClassChat plugin until the teacher changes the name there
+-const auto teacherNameKey = QStringLiteral("TeacherName");
+-const auto teacherNameGroup = QStringLiteral("Master");
+-
+ QJsonArray networkObjects()
+@@ -39,3 +35,2 @@ RoomSetupDialog::RoomSetupDialog(QWidget* parent) :
+ 	QDialog(parent),
+-	m_teacher(new QLineEdit(this)),
+ 	m_room(new QLineEdit(this)),
+@@ -48,14 +43,5 @@ RoomSetupDialog::RoomSetupDialog(QWidget* parent) :
+ 
+-	auto introduction = new QLabel(tr("Tell Veyon about you and your room. All computers of the students are added to the list for you."), this);
++	auto introduction = new QLabel(tr("Tell Veyon about your room. All computers of the students are added to the list for you."), this);
+ 	introduction->setWordWrap(true);
+ 
+-	auto name = teacherName();
+-	if (name.isEmpty())
+-	{
+-		name = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::FullName);
+-	}
+-	m_teacher->setText(name);
+-	m_teacher->setMaxLength(60);
+-	m_teacher->setPlaceholderText(tr("Students see this name in the chat"));
+-
+ 	m_room->setMaxLength(60);
+@@ -74,3 +60,2 @@ RoomSetupDialog::RoomSetupDialog(QWidget* parent) :
+ 	auto form = new QFormLayout;
+-	form->addRow(tr("Your name:"), m_teacher);
+ 	form->addRow(tr("Name of the room:"), m_room);
+@@ -109,20 +94,4 @@ bool RoomSetupDialog::hasRooms()
+ 
+-QString RoomSetupDialog::teacherName()
+-{
+-	return VeyonCore::config().value(teacherNameKey, teacherNameGroup, QString{}).toString();
+-}
+-
+-
+-
+-void RoomSetupDialog::setTeacherName(const QString& name)
+-{
+-	VeyonCore::config().setValue(teacherNameKey, name.simplified(), teacherNameGroup);
+-}
+-
+-
+-
+ void RoomSetupDialog::apply() const
+ {
+-	setTeacherName(m_teacher->text());
+-
+ 	const auto roomName = m_room->text().simplified();
+diff --git a/configurator/src/RoomSetupDialog.h b/configurator/src/RoomSetupDialog.h
+--- a/configurator/src/RoomSetupDialog.h
++++ b/configurator/src/RoomSetupDialog.h
+@@ -11,3 +11,3 @@ class QSpinBox;
+ 
+-// Asks for the name of the teacher and adds a room with all of its computers
++// Adds a room with all of its computers
+ class RoomSetupDialog : public QDialog
+@@ -23,4 +23,2 @@ public:
+ 
+-	static QString teacherName();
+-	static void setTeacherName(const QString& name);
+ 
+@@ -36,3 +34,2 @@ private:
+ 
+-	QLineEdit* m_teacher;
+ 	QLineEdit* m_room;
+diff --git a/configurator/src/SetupPage.cpp b/configurator/src/SetupPage.cpp
+--- a/configurator/src/SetupPage.cpp
++++ b/configurator/src/SetupPage.cpp
+@@ -30,3 +30,2 @@ SetupPage::SetupPage(QWidget* parent) :
+ 	m_computerName(new QLineEdit),
+-	m_teacherName(new QLineEdit),
+ 	m_renameButton(new QPushButton(tr("Change name"))),
+@@ -77,7 +76,2 @@ SetupPage::SetupPage(QWidget* parent) :
+ 	auto masterCard = addCard(tr("Veyon Master"), {});
+-	auto teacherRow = new QHBoxLayout;
+-	teacherRow->addWidget(new QLabel(tr("Your name in the chat:")));
+-	m_teacherName->setMaxLength(60);
+-	teacherRow->addWidget(m_teacherName, 1);
+-	masterCard->addLayout(teacherRow);
+ 	masterCard->addWidget(m_openRoom);
+@@ -147,3 +141,2 @@ void SetupPage::resetWidgets()
+ 	m_windowsLogin->setChecked(m_keyFile->isChecked() == false);
+-	m_teacherName->setText(RoomSetupDialog::teacherName());
+ 	m_openRoom->setChecked(config.autoSelectCurrentLocation());
+@@ -163,3 +156,2 @@ void SetupPage::connectWidgetsToProperties()
+ 	});
+-	connect(m_teacherName, &QLineEdit::textEdited, this, [](const QString& name) { RoomSetupDialog::setTeacherName(name); });
+ 	connect(m_openRoom, &QCheckBox::toggled, this, [&config](bool on) { config.setAutoSelectCurrentLocation(on); });
+diff --git a/configurator/src/SetupPage.h b/configurator/src/SetupPage.h
+--- a/configurator/src/SetupPage.h
++++ b/configurator/src/SetupPage.h
+@@ -42,3 +42,2 @@ private:
+ 	QLineEdit* m_computerName;
+-	QLineEdit* m_teacherName;
+ 	QPushButton* m_renameButton;
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -10,2 +10,10 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Commands are not delayed anymore** while somebody signs in to a computer with Veyon Master or the app of the phone. Creating the key for the login has stopped everything else for up to 8 seconds on some computers. The keys are prepared in the background now, so signing in is faster as well.
++- **Student toolbar**: a narrow bar at the top of the screens of the students shows the name of the computer and the student, the teacher and the room, and what is blocked at the moment. Students can open the approved websites, turn in files, ask for help (the bar turns red) and chat. Turn it on or off with **Class > Student toolbar**.
++- Veyon Master asks for the **teacher name and the room number** when you sign in and remembers them. The chat uses the same name, so it is not asked anywhere else. You can change them later with **Class > Teacher and room**.
++- A **demo** asks who should see the screen. All computers are chosen at first, even if you have clicked one of them before.
++- Computers which are turned on or **connected again** get everything you have applied: locked screen, demo, Internet, websites, camera, printing, sound, exam and open register.
++- **Full screen** for the screens of all computers: press F11, the button next to the size of the pictures or **Manage > Full screen**. Esc ends it.
++- **Share with Veyon** in the context menu of the desktop opens the window to send files and folders. It is also there for folders. Both are available while Veyon Master is open.
++- The menu of a computer (**right click**) shows the most important functions as buttons.
++- **Programs** opens the window with all apps and websites at once.
+ - The window of a computer has a new button **Clipboard** to get what was copied on the computer, or to send what you have copied. Its buttons are always visible now, except in full screen.
+diff --git a/core/src/AboutDialog.ui b/core/src/AboutDialog.ui
+--- a/core/src/AboutDialog.ui
++++ b/core/src/AboutDialog.ui
+@@ -16,6 +16,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="../resources/core.qrc">
+-    <normaloff>:/core/help-about.png</normaloff>:/core/help-about.png</iconset>
+-  </property>
+   <property name="modal">
+diff --git a/core/src/PasswordDialog.ui b/core/src/PasswordDialog.ui
+--- a/core/src/PasswordDialog.ui
++++ b/core/src/PasswordDialog.ui
+@@ -7,6 +7,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="../resources/core.qrc">
+-    <normaloff>:/core/application-x-pem-key.png</normaloff>:/core/application-x-pem-key.png</iconset>
+-  </property>
+   <layout class="QVBoxLayout" name="verticalLayout">
+diff --git a/master/src/ComputerZoomWidget.cpp b/master/src/ComputerZoomWidget.cpp
+--- a/master/src/ComputerZoomWidget.cpp
++++ b/master/src/ComputerZoomWidget.cpp
+@@ -37,3 +37,3 @@ ComputerZoomWidget::ComputerZoomWidget(const ComputerControlInterface::Pointer&
+ 
+-	setWindowIcon(QPixmap(QStringLiteral(":/remoteaccess/kmag.png")));
++	setWindowIcon(QPixmap(QStringLiteral(":/core/icon64.png")));
+ 	setAttribute(Qt::WA_DeleteOnClose, true);
+diff --git a/master/src/main.cpp b/master/src/main.cpp
+--- a/master/src/main.cpp
++++ b/master/src/main.cpp
+@@ -49,2 +49,3 @@ int main(int argc, char** argv)
+ 	QApplication app(argc, argv);
++	app.setWindowIcon(QIcon(QStringLiteral(":/core/icon64.png")));
+ 	app.connect(&app, &QApplication::lastWindowClosed, &QApplication::quit);
+diff --git a/plugins/classchat/ChatMasterWindow.cpp b/plugins/classchat/ChatMasterWindow.cpp
+--- a/plugins/classchat/ChatMasterWindow.cpp
++++ b/plugins/classchat/ChatMasterWindow.cpp
+@@ -22,2 +22,3 @@
+ #include "VeyonConfiguration.h"
++#include "TeacherInfo.h"
+ #include "VeyonMasterInterface.h"
+@@ -33,12 +34,2 @@ constexpr int ConnectedRole = Qt::UserRole + 1;
+ 
+-QString configurationGroup()
+-{
+-	return QStringLiteral("ClassChat");
+-}
+-
+-QString teacherNameKey()
+-{
+-	return QStringLiteral("TeacherName");
+-}
+-
+ QIcon createDot(const QColor& color)
+@@ -72,3 +63,2 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	m_input(new QLineEdit(this)),
+-	m_teacherName(new QLineEdit(this)),
+ 	m_groupChat(new QCheckBox(tr("Students can see each other's class messages"), this)),
+@@ -98,20 +88,4 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 
+-	m_teacherName->setMaxLength(ClassChatFeaturePlugin::MaximumNameLength);
+-	m_teacherName->setFixedWidth(230);
+-	m_teacherName->setPlaceholderText(tr("Teacher"));
+-	m_teacherName->setToolTip(tr("Students see this name in the chat."));
+-	// the name which has been entered in Veyon Configurator is used until it is changed here
+-	m_teacherName->setText(m_master.userConfigurationObject()->value(teacherNameKey(), configurationGroup(), QString{}).toString());
+-	if (m_teacherName->text().isEmpty())
+-	{
+-		m_teacherName->setText(VeyonCore::config().value(teacherNameKey(), QStringLiteral("Master"), QString{}).toString());
+-	}
+-
+-	auto nameLabel = new QLabel(tr("My name in the chat:"), this);
+-	nameLabel->setBuddy(m_teacherName);
+-
+ 	auto headerLayout = new QHBoxLayout;
+ 	headerLayout->addWidget(m_title, 1);
+-	headerLayout->addWidget(nameLabel);
+-	headerLayout->addWidget(m_teacherName);
+ 
+@@ -139,3 +113,2 @@ ChatMasterWindow::ChatMasterWindow(ClassChatFeaturePlugin& plugin, VeyonMasterIn
+ 	connect(m_conversations, &QListWidget::currentItemChanged, this, &ChatMasterWindow::showConversation);
+-	connect(m_teacherName, &QLineEdit::editingFinished, this, &ChatMasterWindow::saveTeacherName);
+ 	connect(sendButton, &QPushButton::clicked, this, &ChatMasterWindow::send);
+@@ -402,13 +375,6 @@ void ChatMasterWindow::send()
+ 
++// entered when signing in to Veyon Master
+ QString ChatMasterWindow::teacherName() const
+ {
+-	return ClassChatFeaturePlugin::sanitize(m_teacherName->text());
+-}
+-
+-
+-
+-void ChatMasterWindow::saveTeacherName()
+-{
+-	m_master.userConfigurationObject()->setValue(teacherNameKey(), teacherName(), configurationGroup());
+-	m_master.userConfigurationObject()->flushStore();
++	return ClassChatFeaturePlugin::sanitize(TeacherInfo::name());
+ }
+diff --git a/plugins/classchat/ChatMasterWindow.h b/plugins/classchat/ChatMasterWindow.h
+--- a/plugins/classchat/ChatMasterWindow.h
++++ b/plugins/classchat/ChatMasterWindow.h
+@@ -49,3 +49,2 @@ private:
+ 	QString teacherName() const;
+-	void saveTeacherName();
+ 	void sendJoin();
+@@ -81,3 +80,2 @@ private:
+ 	QLineEdit* m_input;
+-	QLineEdit* m_teacherName;
+ 	QCheckBox* m_groupChat;
+diff --git a/plugins/desktopservices/OpenWebsiteDialog.ui b/plugins/desktopservices/OpenWebsiteDialog.ui
+--- a/plugins/desktopservices/OpenWebsiteDialog.ui
++++ b/plugins/desktopservices/OpenWebsiteDialog.ui
+@@ -8,6 +8,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="desktopservices.qrc">
+-    <normaloff>:/desktopservices/internet-web-browser.png</normaloff>:/desktopservices/internet-web-browser.png</iconset>
+-  </property>
+   <layout class="QGridLayout" name="gridLayout">
+diff --git a/plugins/desktopservices/StartAppDialog.ui b/plugins/desktopservices/StartAppDialog.ui
+--- a/plugins/desktopservices/StartAppDialog.ui
++++ b/plugins/desktopservices/StartAppDialog.ui
+@@ -8,6 +8,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="desktopservices.qrc">
+-    <normaloff>:/desktopservices/preferences-desktop-launch-feedback.png</normaloff>:/desktopservices/preferences-desktop-launch-feedback.png</iconset>
+-  </property>
+   <layout class="QGridLayout" name="gridLayout">
+diff --git a/plugins/filetransfer/FileCollectDialog.ui b/plugins/filetransfer/FileCollectDialog.ui
+--- a/plugins/filetransfer/FileCollectDialog.ui
++++ b/plugins/filetransfer/FileCollectDialog.ui
+@@ -7,6 +7,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="filetransfer.qrc">
+-    <normaloff>:/filetransfer/collect-files.png</normaloff>:/filetransfer/collect-files.png</iconset>
+-  </property>
+   <layout class="QVBoxLayout" name="verticalLayout_2">
+diff --git a/plugins/filetransfer/FileTransferDialog.ui b/plugins/filetransfer/FileTransferDialog.ui
+--- a/plugins/filetransfer/FileTransferDialog.ui
++++ b/plugins/filetransfer/FileTransferDialog.ui
+@@ -16,6 +16,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="filetransfer.qrc">
+-    <normaloff>:/filetransfer/distribute-files.png</normaloff>:/filetransfer/distribute-files.png</iconset>
+-  </property>
+   <layout class="QVBoxLayout" name="mainLayout">
+diff --git a/plugins/filetransfer/FileTransferPlugin.cpp b/plugins/filetransfer/FileTransferPlugin.cpp
+--- a/plugins/filetransfer/FileTransferPlugin.cpp
++++ b/plugins/filetransfer/FileTransferPlugin.cpp
+@@ -14,2 +14,3 @@
+ #include <QPointer>
++#include <QSettings>
+ #include <QTimer>
+@@ -191,3 +192,5 @@ FileTransferPlugin::FileTransferPlugin(QObject* parent) :
+ 			connect(new ShareServer(ShareServer::Role::Teacher, this), &ShareServer::filesShared, this, &FileTransferPlugin::shareFiles);
++			setDesktopMenuEnabled(true);
+ 		});
++		connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, []() { setDesktopMenuEnabled(false); });
+ 	}
+@@ -1186,2 +1189,32 @@ bool FileTransferPlugin::controlDistributeFilesFeature(Operation operation, cons
+ 
++// "Share with Veyon" in the context menus of the desktop and of folders as long as Veyon Master is running. The
++// entry for files is added by the installer since students use it as well.
++void FileTransferPlugin::setDesktopMenuEnabled(bool enabled)
++{
++#ifdef Q_OS_WIN
++	QSettings classes(QStringLiteral("HKEY_CURRENT_USER\\Software\\Classes"), QSettings::NativeFormat);
++
++	const QString program = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(QCoreApplication::applicationDirPath() + QStringLiteral("/veyon-wcli.exe")));
++	for (const auto& [place, arguments] : {std::pair{QStringLiteral("DesktopBackground/Shell"), QStringLiteral(" share open")},
++										   std::pair{QStringLiteral("Directory/shell"), QStringLiteral(" share send \"%1\"")}})
++	{
++		const QString key = place + QStringLiteral("/VeyonShare");
++		if (enabled)
++		{
++			classes.setValue(key + QStringLiteral("/Default"), tr("Share with Veyon"));
++			classes.setValue(key + QStringLiteral("/Icon"), program);
++			classes.setValue(key + QStringLiteral("/command/Default"), QString(program + arguments));
++		}
++		else
++		{
++			classes.remove(key);
++		}
++	}
++#else
++	Q_UNUSED(enabled)
++#endif
++}
++
++
++
+ // files chosen in Windows Explorer
+@@ -1195,2 +1228,9 @@ void FileTransferPlugin::shareFiles(const QStringList& files)
+ 
++	// the dialog is hidden together with the main window
++	const auto mainWindow = master->mainWindow();
++	if (mainWindow->isMinimized())
++	{
++		mainWindow->setWindowState(mainWindow->windowState() & ~Qt::WindowMinimized);
++	}
++
+ 	if (m_fileTransferDialog == nullptr)
+diff --git a/plugins/filetransfer/FileTransferPlugin.h b/plugins/filetransfer/FileTransferPlugin.h
+--- a/plugins/filetransfer/FileTransferPlugin.h
++++ b/plugins/filetransfer/FileTransferPlugin.h
+@@ -173,2 +173,3 @@ private:
+ 	void shareFiles(const QStringList& files);
++	static void setDesktopMenuEnabled(bool enabled);
+ 
+diff --git a/plugins/handin/HandInFeaturePlugin.cpp b/plugins/handin/HandInFeaturePlugin.cpp
+--- a/plugins/handin/HandInFeaturePlugin.cpp
++++ b/plugins/handin/HandInFeaturePlugin.cpp
+@@ -352 +352,16 @@ CommandLinePluginInterface::RunResult HandInFeaturePlugin::handle_send(const QSt
+ }
++
++
++
++CommandLinePluginInterface::RunResult HandInFeaturePlugin::handle_open(const QStringList& arguments)
++{
++	Q_UNUSED(arguments)
++
++	if (ShareServer::open() == false)
++	{
++		QMessageBox::information(nullptr, tr("Share with Veyon"), tr("Please open Veyon Master first."));
++		return Failed;
++	}
++
++	return NoResult;
++}
+diff --git a/plugins/handin/HandInFeaturePlugin.h b/plugins/handin/HandInFeaturePlugin.h
+--- a/plugins/handin/HandInFeaturePlugin.h
++++ b/plugins/handin/HandInFeaturePlugin.h
+@@ -147,3 +147,3 @@ public:
+ 	{
+-		return {QStringLiteral("send")};
++		return {QStringLiteral("send"), QStringLiteral("open")};
+ 	}
+@@ -152,3 +152,4 @@ public:
+ 	{
+-		return command == QLatin1String("send") ? tr("Share files with the teacher or the students") : QString{};
++		return command == QLatin1String("send") ? tr("Share files with the teacher or the students") :
++			   command == QLatin1String("open") ? tr("Choose files for the students in Veyon Master") : QString{};
+ 	}
+@@ -157,2 +158,3 @@ public Q_SLOTS:
+ 	CommandLinePluginInterface::RunResult handle_send(const QStringList& arguments);
++	CommandLinePluginInterface::RunResult handle_open(const QStringList& arguments);
+ 
+diff --git a/plugins/powercontrol/PowerDownTimeInputDialog.ui b/plugins/powercontrol/PowerDownTimeInputDialog.ui
+--- a/plugins/powercontrol/PowerDownTimeInputDialog.ui
++++ b/plugins/powercontrol/PowerDownTimeInputDialog.ui
+@@ -8,6 +8,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="powercontrol.qrc">
+-    <normaloff>:/powercontrol/system-shutdown.png</normaloff>:/powercontrol/system-shutdown.png</iconset>
+-  </property>
+   <layout class="QVBoxLayout" name="verticalLayout">
+diff --git a/plugins/remoteaccess/RemoteAccessWidget.cpp b/plugins/remoteaccess/RemoteAccessWidget.cpp
+--- a/plugins/remoteaccess/RemoteAccessWidget.cpp
++++ b/plugins/remoteaccess/RemoteAccessWidget.cpp
+@@ -503,3 +503,3 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer&
+ 
+-	setWindowIcon(QPixmap(QStringLiteral(":/remoteaccess/kmag.png")));
++	setWindowIcon(QPixmap(QStringLiteral(":/core/icon64.png")));
+ 	setAttribute(Qt::WA_DeleteOnClose, true);
+diff --git a/plugins/textmessage/TextMessageDialog.ui b/plugins/textmessage/TextMessageDialog.ui
+--- a/plugins/textmessage/TextMessageDialog.ui
++++ b/plugins/textmessage/TextMessageDialog.ui
+@@ -8,6 +8,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="textmessage.qrc">
+-    <normaloff>:/textmessage/dialog-information.png</normaloff>:/textmessage/dialog-information.png</iconset>
+-  </property>
+   <layout class="QVBoxLayout" name="verticalLayout">
+diff --git a/plugins/usersessioncontrol/UserLoginDialog.ui b/plugins/usersessioncontrol/UserLoginDialog.ui
+--- a/plugins/usersessioncontrol/UserLoginDialog.ui
++++ b/plugins/usersessioncontrol/UserLoginDialog.ui
+@@ -7,6 +7,2 @@
+   </property>
+-  <property name="windowIcon">
+-   <iconset resource="usersessioncontrol.qrc">
+-    <normaloff>:/usersessioncontrol/login-user.png</normaloff>:/usersessioncontrol/login-user.png</iconset>
+-  </property>
+   <layout class="QVBoxLayout" name="verticalLayout">

@@ -1,0 +1,853 @@
+diff --git a/core/CMakeLists.txt b/core/CMakeLists.txt
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -85,2 +85,4 @@ if(VEYON_BUILD_WINDOWS)
+ 	target_link_libraries(veyon-core PRIVATE -lws2_32)
++	# name of the wireless network
++	target_link_libraries(veyon-core PRIVATE -lole32 -loleaut32 -luuid)
+ 	set_target_properties(veyon-core PROPERTIES PREFIX "")
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -11,2 +11,5 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - **Student toolbar**: a narrow bar at the top of the screens of the students shows the name of the computer and the student, the teacher and the room, and what is blocked at the moment. Students can open the approved websites, turn in files, ask for help (the bar turns red) and chat. Turn it on or off with **Class > Student toolbar**.
++- The toolbar also shows the **battery, the network and the clock**. During an **exam** it stays at the top with these and "Ask for help" only.
++- **Ctrl+Alt+Del during an exam** asks the student whether to leave the exam. The teacher sees a message if a student leaves.
++- The small picture of a computer does not keep **black parts** anymore after somebody has signed in.
+ - Veyon Master asks for the **teacher name and the room number** when you sign in and remembers them. The chat uses the same name, so it is not asked anywhere else. You can change them later with **Class > Teacher and room**.
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -18,2 +18,3 @@
+ 
++#include "ComputerStatus.h"
+ #include "StudentToolbar.h"
+@@ -48,5 +49,10 @@ StudentToolbar::StudentToolbar() :
+ 	m_chat(createButton(QStringLiteral("chat"), ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"), tr("Write to your teacher"))),
++	m_batteryIcon(new QLabel(this)),
++	m_battery(new QLabel(this)),
++	m_networkIcon(new QLabel(this)),
++	m_network(new QLabel(this)),
+ 	m_clock(new QLabel(this))
+ {
+-	setWindowTitle(QStringLiteral("Veyon"));
++	// see ExamLockdown
++	setWindowTitle(QStringLiteral("Veyon Student Toolbar"));
+ 	setAttribute(Qt::WA_ShowWithoutActivating);
+@@ -102,3 +108,3 @@ StudentToolbar::StudentToolbar() :
+ 	right->setSpacing(6);
+-	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_handIn, m_help, m_chat, m_clock})
++	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_handIn, m_help, m_chat, m_networkIcon, m_network, m_batteryIcon, m_battery, m_clock})
+ 	{
+@@ -124,5 +130,8 @@ StudentToolbar::StudentToolbar() :
+ 
++	m_networkIcon->setContentsMargins(6, 0, 0, 0);
++	m_batteryIcon->setContentsMargins(6, 0, 0, 0);
+ 	m_clock->setContentsMargins(6, 0, 4, 0);
++	m_network->setTextFormat(Qt::PlainText);
+ 	m_clockTimer.setSingleShot(true);
+-	connect(&m_clockTimer, &QTimer::timeout, this, &StudentToolbar::updateClock);
++	connect(&m_clockTimer, &QTimer::timeout, this, &StudentToolbar::updateStatus);
+ 
+@@ -207,3 +216,11 @@ void StudentToolbar::setState(const QJsonObject& state)
+ 
++	// websites, files and messages would help with the answers
++	m_exam = state[QStringLiteral("exam")].toBool();
++	for (auto button : {m_internet, m_handIn, m_chat})
++	{
++		button->setVisible(m_exam == false);
++	}
++
+ 	updateTexts();
++	updatePosition();
+ 
+@@ -212,3 +229,2 @@ void StudentToolbar::setState(const QJsonObject& state)
+ 	{
+-		updatePosition();
+ 		show();
+@@ -302,4 +318,29 @@ void StudentToolbar::setHelpRequested(bool requested)
+ // only once a minute
+-void StudentToolbar::updateClock()
++void StudentToolbar::updateStatus()
+ {
++	const auto status = ComputerStatus::query();
++	const auto scale = devicePixelRatioF();
++
++	const auto hasBattery = status.battery >= 0;
++	m_batteryIcon->setVisible(hasBattery);
++	m_battery->setVisible(hasBattery);
++	if (hasBattery)
++	{
++		m_batteryIcon->setPixmap(status.batteryPicture(scale));
++		m_battery->setText(QStringLiteral("%1%").arg(status.battery));
++		const auto toolTip = status.charging ? tr("The battery is being charged.") : tr("This computer is running on battery.");
++		m_batteryIcon->setToolTip(toolTip);
++		m_battery->setToolTip(toolTip);
++	}
++
++	const auto isWireless = status.network == ComputerStatus::Network::Wireless;
++	const auto networkName = isWireless ? (status.networkName.isEmpty() ? tr("Wi-Fi") : status.networkName) :
++		status.network == ComputerStatus::Network::Cable ? tr("LAN") : tr("No network");
++	const auto networkToolTip = isWireless ? (status.signal < 0 ? tr("Wi-Fi: %1").arg(networkName) : tr("Wi-Fi: %1 (signal %2%)").arg(networkName).arg(status.signal)) :
++		status.network == ComputerStatus::Network::Cable ? tr("Connected with a network cable") : tr("This computer is not connected to a network.");
++	m_networkIcon->setPixmap(status.networkPicture(scale));
++	m_networkIcon->setToolTip(networkToolTip);
++	m_network->setText(m_network->fontMetrics().elidedText(networkName, Qt::ElideRight, MaximumNetworkNameWidth));
++	m_network->setToolTip(networkToolTip);
++
+ 	const auto now = QDateTime::currentDateTime();
+@@ -325,2 +366,4 @@ void StudentToolbar::updateTexts()
+ 
++	m_network->setVisible(compact == false);
++
+ 	const auto maximumWidth = qMax(100, width() / 3);
+@@ -336,3 +379,3 @@ void StudentToolbar::showEvent(QShowEvent* event)
+ 	reserveSpace();
+-	updateClock();
++	updateStatus();
+ }
+@@ -393,3 +436,3 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 			// videos and presentations use the whole screen
+-			SetWindowPos(msg->hwnd, msg->lParam ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++			SetWindowPos(msg->hwnd, msg->lParam && m_exam == false ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+ 		}
+@@ -399,2 +442,8 @@ bool StudentToolbar::nativeEvent(const QByteArray& eventType, void* message, lon
+ 
++	// the charger has been plugged in or out
++	if (msg->message == WM_POWERBROADCAST && msg->wParam == PBT_APMPOWERSTATUSCHANGE && isVisible())
++	{
++		updateStatus();
++	}
++
+ 	if (msg->message == taskbarCreatedMessage() && isVisible())
+@@ -465,4 +514,4 @@ void StudentToolbar::updatePosition()
+ 	}
+-	SetWindowPos(data.hWnd, nullptr, data.rc.left, data.rc.top, data.rc.right - data.rc.left, data.rc.bottom - data.rc.top,
+-				 SWP_NOZORDER | SWP_NOACTIVATE);
++	SetWindowPos(data.hWnd, HWND_TOPMOST, data.rc.left, data.rc.top, data.rc.right - data.rc.left, data.rc.bottom - data.rc.top,
++				 (m_exam ? 0 : SWP_NOZORDER) | SWP_NOACTIVATE);
+ }
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -48,3 +48,4 @@ private:
+ 	void updateTexts();
+-	void updateClock();
++	// clock, battery and network
++	void updateStatus();
+ 	void reserveSpace();
+@@ -55,2 +56,3 @@ private:
+ 	static constexpr int MaximumWebsites = 40;
++	static constexpr int MaximumNetworkNameWidth = 150;
+ 
+@@ -68,2 +70,6 @@ private:
+ 	QToolButton* m_chat;
++	QLabel* m_batteryIcon;
++	QLabel* m_battery;
++	QLabel* m_networkIcon;
++	QLabel* m_network;
+ 	QLabel* m_clock;
+@@ -73,2 +79,4 @@ private:
+ 	bool m_helpRequested{false};
++	// fewer functions, and nothing may cover the bar
++	bool m_exam{false};
+ 	bool m_spaceReserved{false};
+diff --git a/plugins/exam/ExamFeaturePlugin.cpp b/plugins/exam/ExamFeaturePlugin.cpp
+--- a/plugins/exam/ExamFeaturePlugin.cpp
++++ b/plugins/exam/ExamFeaturePlugin.cpp
+@@ -15,4 +15,7 @@
+ #include "StartExamDialog.h"
++#include "StudentName.h"
++#include "Toast.h"
+ #include "VeyonMasterInterface.h"
+ #include "VeyonServerInterface.h"
++#include "VeyonWorkerInterface.h"
+ 
+@@ -214,2 +217,52 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonServerInterface& server, const
+ 
++bool ExamFeaturePlugin::handleFeatureMessageFromWorker(VeyonServerInterface& server, const FeatureMessage& message)
++{
++	if (message.featureUid() != m_examFeature.uid())
++	{
++		return false;
++	}
++
++	if (message.command<Command>() == Command::SecurityScreen && m_examStarted)
++	{
++		// the student is asked instead whether to leave the exam
++		ExamLockdown::closeSecurityScreen();
++	}
++	else if (message.command<Command>() == Command::LeaveExam && m_examStarted)
++	{
++		++m_leaveCount;
++		handleFeatureMessage(server, MessageContext{}, FeatureMessage{m_examFeature.uid(), Command::EndExam});
++	}
++
++	return true;
++}
++
++
++
++bool ExamFeaturePlugin::handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface, const FeatureMessage& message)
++{
++	if (message.featureUid() != m_examFeature.uid())
++	{
++		return false;
++	}
++
++	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
++	if (message.command<Command>() == Command::StudentLeft && master &&
++		master->allComputerControlInterfaces().contains(computerControlInterface))
++	{
++		const auto computer = computerControlInterface->computer().displayName();
++		const auto student = StudentName::get(computerControlInterface);
++
++		auto toast = new Toast(master->mainWindow());
++		toast->setTitle(tr("A student has left the exam"));
++		toast->setText((student.isEmpty() ? computer : QStringLiteral("%1 (%2)").arg(student, computer)).toHtmlEscaped());
++		toast->applyPreset(Toast::Preset::Warning);
++		toast->setDuration(LeaveMessageTime);
++		toast->show();
++	}
++
++	return true;
++}
++
++
++
+ // called for every connected teacher, an exam is not opened again without one
+@@ -217,3 +270,7 @@ void ExamFeaturePlugin::sendAsyncFeatureMessages(VeyonServerInterface& server, c
+ {
+-	Q_UNUSED(messageContext)
++	if (messageContext.ioDevice() && messageContext.ioDevice()->property(leaveCountProperty()).toInt() != m_leaveCount)
++	{
++		messageContext.ioDevice()->setProperty(leaveCountProperty(), m_leaveCount);
++		server.sendFeatureMessageReply(messageContext, FeatureMessage{m_examFeature.uid(), Command::StudentLeft});
++	}
+ 
+@@ -286,4 +343,2 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ {
+-	Q_UNUSED(worker)
+-
+ 	if (message.featureUid() != m_examFeature.uid())
+@@ -302,2 +357,8 @@ bool ExamFeaturePlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const
+ 		m_session = new ExamSession(this);
++		connect(m_session, &ExamSession::securityScreenShown, this, [this, &worker]() {
++			worker.sendFeatureMessageReply(FeatureMessage{m_examFeature.uid(), Command::SecurityScreen});
++		});
++		connect(m_session, &ExamSession::leaveRequested, this, [this, &worker]() {
++			worker.sendFeatureMessageReply(FeatureMessage{m_examFeature.uid(), Command::LeaveExam});
++		});
+ 		m_session->start(ExamSession::parseUrl(message.argument(Argument::Url).toString()),
+diff --git a/plugins/exam/ExamFeaturePlugin.h b/plugins/exam/ExamFeaturePlugin.h
+--- a/plugins/exam/ExamFeaturePlugin.h
++++ b/plugins/exam/ExamFeaturePlugin.h
+@@ -83,2 +83,6 @@ public:
+ 
++	bool handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface, const FeatureMessage& message) override;
++
++	bool handleFeatureMessageFromWorker(VeyonServerInterface& server, const FeatureMessage& message) override;
++
+ 	void sendAsyncFeatureMessages(VeyonServerInterface& server, const MessageContext& messageContext) override;
+@@ -92,3 +96,8 @@ private:
+ 		StartExam,
+-		EndExam
++		EndExam,
++		// worker to server: the student has pressed Ctrl+Alt+Del, or wants to leave
++		SecurityScreen,
++		LeaveExam,
++		// server to master
++		StudentLeft
+ 	};
+@@ -105,4 +114,11 @@ private:
+ 	bool m_examStarted{false};
++	// number of times a student has left an exam, all connected teachers are told
++	int m_leaveCount{0};
++	static constexpr const char* leaveCountProperty()
++	{
++		return "examLeaveCount";
++	}
+ 	void endLockdown();
+ 	static constexpr int EndLockdownDelay = 10000;
++	static constexpr int LeaveMessageTime = 15000;
+ 
+diff --git a/plugins/exam/ExamLockdown.cpp b/plugins/exam/ExamLockdown.cpp
+--- a/plugins/exam/ExamLockdown.cpp
++++ b/plugins/exam/ExamLockdown.cpp
+@@ -3,2 +3,3 @@
+ #include <array>
++#include <thread>
+ 
+@@ -276,2 +277,66 @@ void ExamLockdown::stop()
+ 
++void ExamLockdown::checkSecurityScreen()
++{
++#ifdef Q_OS_WIN
++	// programs of the user cannot open the desktop with this screen
++	const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_SWITCHDESKTOP);
++	const auto shown = desktop == nullptr;
++	if (desktop)
++	{
++		CloseDesktop(desktop);
++	}
++
++	if (shown != m_securityScreen)
++	{
++		m_securityScreen = shown;
++		if (shown)
++		{
++			Q_EMIT securityScreenShown();
++		}
++		else
++		{
++			Q_EMIT securityScreenLeft();
++		}
++	}
++#endif
++}
++
++
++
++// the browser covers the whole screen, also the toolbar with the clock and the battery
++void ExamLockdown::placeBelowToolbar(quintptr browserWindow)
++{
++#ifdef Q_OS_WIN
++	const auto window = reinterpret_cast<HWND>(browserWindow);
++	const auto toolbar = FindWindowW(nullptr, L"Veyon Student Toolbar");
++
++	MONITORINFO monitor{};
++	monitor.cbSize = sizeof(monitor);
++	RECT rect{};
++	RECT toolbarRect{};
++	if (IsIconic(window) || GetWindowRect(window, &rect) == FALSE ||
++		GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &monitor) == FALSE)
++	{
++		return;
++	}
++
++	auto top = monitor.rcMonitor.top;
++	if (toolbar && IsWindowVisible(toolbar) && GetWindowRect(toolbar, &toolbarRect) &&
++		toolbarRect.top == monitor.rcMonitor.top && toolbarRect.left == monitor.rcMonitor.left)
++	{
++		top = toolbarRect.bottom;
++	}
++
++	if (rect.top != top)
++	{
++		SetWindowPos(window, nullptr, monitor.rcMonitor.left, top, monitor.rcMonitor.right - monitor.rcMonitor.left,
++					 monitor.rcMonitor.bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
++	}
++#else
++	Q_UNUSED(browserWindow)
++#endif
++}
++
++
++
+ void ExamLockdown::check()
+@@ -279,2 +344,3 @@ void ExamLockdown::check()
+ #ifdef Q_OS_WIN
++	checkSecurityScreen();
+ 	closeShell();
+@@ -337,2 +403,4 @@ void ExamLockdown::check()
+ 	{
++		placeBelowToolbar(reinterpret_cast<quintptr>(browserWindow));
++
+ 		DWORD processId = 0;
+@@ -466 +534,47 @@ bool ExamLockdown::isShellRunning()
+ }
++
++
++
++void ExamLockdown::closeSecurityScreen()
++{
++#ifdef Q_OS_WIN
++	static constexpr int Attempts = 4;
++	static constexpr DWORD AttemptDelay = 400;
++
++	// a thread can only be moved to another desktop if it does not have any windows
++	std::thread([]() {
++		for (int i = 0; i < Attempts; ++i)
++		{
++			Sleep(AttemptDelay);
++
++			const auto desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_JOURNALPLAYBACK | DESKTOP_CREATEWINDOW);
++			if (desktop == nullptr)
++			{
++				return;
++			}
++
++			std::array<wchar_t, 64> name{};
++			const auto isSecurityScreen = GetUserObjectInformationW(desktop, UOI_NAME, name.data(), DWORD(sizeof(name) - sizeof(wchar_t)), nullptr) &&
++				_wcsicmp(name.data(), L"Winlogon") == 0;
++			const auto previousDesktop = GetThreadDesktop(GetCurrentThreadId());
++			if (isSecurityScreen && SetThreadDesktop(desktop))
++			{
++				std::array<INPUT, 2> inputs{};
++				for (auto& input : inputs)
++				{
++					input.type = INPUT_KEYBOARD;
++					input.ki.wVk = VK_ESCAPE;
++				}
++				inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
++				SendInput(UINT(inputs.size()), inputs.data(), sizeof(INPUT));
++				SetThreadDesktop(previousDesktop);
++			}
++			CloseDesktop(desktop);
++			if (isSecurityScreen == false)
++			{
++				return;
++			}
++		}
++	}).detach();
++#endif
++}
+diff --git a/plugins/exam/ExamLockdown.h b/plugins/exam/ExamLockdown.h
+--- a/plugins/exam/ExamLockdown.h
++++ b/plugins/exam/ExamLockdown.h
+@@ -27,2 +27,9 @@ public:
+ 	static bool isShellRunning();
++	// closes the screen of Ctrl+Alt+Del, only Veyon Server is able to do this
++	static void closeSecurityScreen();
++
++Q_SIGNALS:
++	// Windows shows the screen of Ctrl+Alt+Del, or the student is back from it
++	void securityScreenShown();
++	void securityScreenLeft();
+ 
+@@ -30,2 +37,4 @@ private:
+ 	void check();
++	void checkSecurityScreen();
++	void placeBelowToolbar(quintptr browserWindow);
+ 	void closeShell();
+@@ -41,2 +50,3 @@ private:
+ 	bool m_firstCheck{true};
++	bool m_securityScreen{false};
+ };
+diff --git a/plugins/exam/ExamSession.cpp b/plugins/exam/ExamSession.cpp
+--- a/plugins/exam/ExamSession.cpp
++++ b/plugins/exam/ExamSession.cpp
+@@ -9,2 +9,3 @@
+ #include <QSettings>
++#include <QPushButton>
+ #include <QThread>
+@@ -13,2 +14,3 @@
+ #include "ExamSession.h"
++#include "PlatformCoreFunctions.h"
+ #include "VeyonCore.h"
+@@ -27,2 +29,4 @@ ExamSession::ExamSession(QObject* parent) :
+ 	connect(&m_watchTimer, &QTimer::timeout, this, &ExamSession::watchTakeATest);
++	connect(&m_lockdown, &ExamLockdown::securityScreenShown, this, &ExamSession::securityScreenShown);
++	connect(&m_lockdown, &ExamLockdown::securityScreenLeft, this, &ExamSession::askToLeave);
+ }
+@@ -114,2 +118,3 @@ void ExamSession::end()
+ 	m_watchTimer.stop();
++	delete m_leaveQuestion;
+ 
+@@ -149,2 +154,27 @@ void ExamSession::end()
+ 
++void ExamSession::askToLeave()
++{
++	if (m_active == false || m_leaveQuestion)
++	{
++		return;
++	}
++
++	m_leaveQuestion = new QMessageBox(QMessageBox::Question, tr("Exam"), tr("Do you want to leave the exam?"));
++	m_leaveQuestion->setInformativeText(tr("Answers which you have not submitted may be lost. Your teacher will see that you have left."));
++	m_leaveQuestion->setAttribute(Qt::WA_DeleteOnClose);
++	m_leaveQuestion->setAttribute(Qt::WA_QuitOnClose, false);
++	m_leaveQuestion->setWindowFlag(Qt::WindowStaysOnTopHint);
++	const auto leaveButton = m_leaveQuestion->addButton(tr("Leave exam"), QMessageBox::DestructiveRole);
++	const auto stayButton = m_leaveQuestion->addButton(tr("Stay in the exam"), QMessageBox::RejectRole);
++	m_leaveQuestion->setDefaultButton(stayButton);
++	m_leaveQuestion->setEscapeButton(stayButton);
++	connect(leaveButton, &QAbstractButton::clicked, this, &ExamSession::leaveRequested);
++	QTimer::singleShot(LeaveQuestionTimeout, m_leaveQuestion, &QWidget::close);
++
++	m_leaveQuestion->show();
++	VeyonCore::platform().coreFunctions().raiseWindow(m_leaveQuestion, true);
++}
++
++
++
+ // the student may close the app without waiting for the teacher
+diff --git a/plugins/exam/ExamSession.h b/plugins/exam/ExamSession.h
+--- a/plugins/exam/ExamSession.h
++++ b/plugins/exam/ExamSession.h
+@@ -5,2 +5,3 @@
+ #include <QElapsedTimer>
++#include <QPointer>
+ #include <QProcess>
+@@ -12,2 +13,4 @@
+ 
++class QMessageBox;
++
+ // Runs the exam browser in the session of the student
+@@ -34,3 +37,9 @@ public:
+ 
++Q_SIGNALS:
++	// the student has pressed Ctrl+Alt+Del
++	void securityScreenShown();
++	void leaveRequested();
++
+ private:
++	void askToLeave();
+ 	void startTakeATest();
+@@ -59,2 +68,3 @@ private:
+ 	static constexpr int DeleteRetryDelay = 300;
++	static constexpr int LeaveQuestionTimeout = 30000;
+ 
+@@ -69,2 +79,3 @@ private:
+ 	ExamLockdown m_lockdown;
++	QPointer<QMessageBox> m_leaveQuestion;
+ 
+diff --git a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+--- a/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
++++ b/plugins/studenttoolbar/StudentToolbarFeaturePlugin.cpp
+@@ -266,3 +266,7 @@ QJsonObject StudentToolbarFeaturePlugin::state()
+ 
+-	const auto teacher = std::find_if(m_teachers.crbegin(), m_teachers.crend(), [](const Teacher& teacher) { return teacher.enabled; });
++	// the bar is always shown during an exam since there is no taskbar
++	const auto activeFeatures = VeyonCore::featureManager().activeFeatures(*m_server);
++	const auto exam = activeFeatures.contains(Uids::Exam);
++
++	const auto teacher = std::find_if(m_teachers.crbegin(), m_teachers.crend(), [exam](const Teacher& teacher) { return teacher.enabled || exam; });
+ 	if (teacher != m_teachers.crend())
+@@ -277,10 +281,2 @@ QJsonObject StudentToolbarFeaturePlugin::state()
+ 
+-	const auto activeFeatures = VeyonCore::featureManager().activeFeatures(*m_server);
+-
+-	// students must not leave the exam
+-	if (activeFeatures.contains(Uids::Exam))
+-	{
+-		return {{visibleKey, false}};
+-	}
+-
+ 	auto internet = QStringLiteral("all");
+@@ -304,2 +300,3 @@ QJsonObject StudentToolbarFeaturePlugin::state()
+ 		{visibleKey, true},
++		{QStringLiteral("exam"), exam},
+ 		{QStringLiteral("computer"), m_teacher.computer.isEmpty() ? QHostInfo::localHostName() : m_teacher.computer},
+diff --git a/plugins/teacherwatch/TeacherWatchPlugin.cpp b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+--- a/plugins/teacherwatch/TeacherWatchPlugin.cpp
++++ b/plugins/teacherwatch/TeacherWatchPlugin.cpp
+@@ -84,2 +84,14 @@ void TeacherWatchPlugin::initServer()
+ 	m_checkTimer.start(CheckInterval);
++
++	// The server is started when somebody signs in. The desktop is still being drawn at this time, and parts of the
++	// picture would stay black.
++	for (const auto delay : {5000, 12000, 30000})
++	{
++		QTimer::singleShot(delay, this, [this]() {
++			if (m_teachers.isEmpty() == false)
++			{
++				wakeScreen();
++			}
++		});
++	}
+ }
+diff --git a/core/src/ComputerStatus.cpp b/core/src/ComputerStatus.cpp
+new file mode 100644
+--- /dev/null
++++ b/core/src/ComputerStatus.cpp
+@@ -0,0 +1,255 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++
++#include <QFile>
++#include <QNetworkInterface>
++#include <QPainter>
++#include <QPainterPath>
++#include <QUdpSocket>
++
++#include "ComputerStatus.h"
++
++#ifdef Q_OS_WIN
++#include <winsock2.h>
++#include <windows.h>
++#include <netlistmgr.h>
++#include <wlanapi.h>
++#endif
++
++
++ComputerStatus ComputerStatus::query()
++{
++	ComputerStatus status;
++	status.queryBattery();
++	status.queryNetwork();
++	return status;
++}
++
++
++
++void ComputerStatus::queryBattery()
++{
++#ifdef Q_OS_WIN
++	static constexpr BYTE NoBattery = 128;
++	static constexpr BYTE Unknown = 255;
++
++	SYSTEM_POWER_STATUS power{};
++	if (GetSystemPowerStatus(&power) && power.BatteryFlag != Unknown && (power.BatteryFlag & NoBattery) == 0 &&
++		power.BatteryLifePercent <= 100)
++	{
++		battery = power.BatteryLifePercent;
++		charging = power.ACLineStatus == 1;
++	}
++#else
++	QFile capacity(QStringLiteral("/sys/class/power_supply/BAT0/capacity"));
++	if (capacity.open(QFile::ReadOnly))
++	{
++		battery = std::clamp(capacity.readAll().trimmed().toInt(), 0, 100);
++	}
++#endif
++}
++
++
++
++void ComputerStatus::queryNetwork()
++{
++	// tells which network is used, nothing is sent
++	QUdpSocket socket;
++	socket.connectToHost(QHostAddress(QStringLiteral("192.0.2.1")), 9);
++	const auto address = socket.localAddress();
++
++	const auto interfaces = QNetworkInterface::allInterfaces();
++	for (const auto& networkInterface : interfaces)
++	{
++		if (networkInterface.flags().testFlag(QNetworkInterface::IsLoopBack) ||
++			networkInterface.flags().testFlag(QNetworkInterface::IsUp) == false || networkInterface.flags().testFlag(QNetworkInterface::IsRunning) == false)
++		{
++			continue;
++		}
++
++		const auto entries = networkInterface.addressEntries();
++		if (std::any_of(entries.begin(), entries.end(), [&address](const QNetworkAddressEntry& entry) { return entry.ip() == address; }))
++		{
++			network = networkInterface.type() == QNetworkInterface::Wifi ? Network::Wireless : Network::Cable;
++			break;
++		}
++	}
++
++	if (network == Network::Wireless)
++	{
++		networkName = connectedNetworkName();
++		querySignal();
++	}
++}
++
++
++
++// Windows does not tell the name of the wireless network itself without the permission to use the location,
++// but the name of the connection is the same
++QString ComputerStatus::connectedNetworkName()
++{
++	QString name;
++#ifdef Q_OS_WIN
++	const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
++
++	INetworkListManager* manager = nullptr;
++	if (SUCCEEDED(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, IID_INetworkListManager, reinterpret_cast<void**>(&manager))) && manager)
++	{
++		IEnumNetworks* networks = nullptr;
++		if (SUCCEEDED(manager->GetNetworks(NLM_ENUM_NETWORK_CONNECTED, &networks)) && networks)
++		{
++			INetwork* connectedNetwork = nullptr;
++			ULONG count = 0;
++			if (networks->Next(1, &connectedNetwork, &count) == S_OK && connectedNetwork)
++			{
++				BSTR text = nullptr;
++				if (SUCCEEDED(connectedNetwork->GetName(&text)) && text)
++				{
++					name = QString::fromWCharArray(text);
++					SysFreeString(text);
++				}
++				connectedNetwork->Release();
++			}
++			networks->Release();
++		}
++		manager->Release();
++	}
++
++	if (SUCCEEDED(initialized))
++	{
++		CoUninitialize();
++	}
++#endif
++	return name;
++}
++
++
++
++void ComputerStatus::querySignal()
++{
++#ifdef Q_OS_WIN
++	// does not exist on all editions of Windows
++	static const auto library = LoadLibraryExW(L"wlanapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
++	if (library == nullptr)
++	{
++		return;
++	}
++	static const auto openHandle = reinterpret_cast<decltype(&WlanOpenHandle)>(reinterpret_cast<void*>(GetProcAddress(library, "WlanOpenHandle")));
++	static const auto closeHandle = reinterpret_cast<decltype(&WlanCloseHandle)>(reinterpret_cast<void*>(GetProcAddress(library, "WlanCloseHandle")));
++	static const auto enumInterfaces = reinterpret_cast<decltype(&WlanEnumInterfaces)>(reinterpret_cast<void*>(GetProcAddress(library, "WlanEnumInterfaces")));
++	static const auto queryInterface = reinterpret_cast<decltype(&WlanQueryInterface)>(reinterpret_cast<void*>(GetProcAddress(library, "WlanQueryInterface")));
++	static const auto freeMemory = reinterpret_cast<decltype(&WlanFreeMemory)>(reinterpret_cast<void*>(GetProcAddress(library, "WlanFreeMemory")));
++	if (openHandle == nullptr || closeHandle == nullptr || enumInterfaces == nullptr || queryInterface == nullptr || freeMemory == nullptr)
++	{
++		return;
++	}
++
++	HANDLE handle = nullptr;
++	DWORD version = 0;
++	if (openHandle(2, nullptr, &version, &handle) != ERROR_SUCCESS)
++	{
++		return;
++	}
++
++	WLAN_INTERFACE_INFO_LIST* list = nullptr;
++	if (enumInterfaces(handle, nullptr, &list) == ERROR_SUCCESS && list)
++	{
++		for (DWORD i = 0; i < list->dwNumberOfItems && signal < 0; ++i)
++		{
++			DWORD size = 0;
++			void* data = nullptr;
++			if (list->InterfaceInfo[i].isState == wlan_interface_state_connected &&
++				queryInterface(handle, &list->InterfaceInfo[i].InterfaceGuid, wlan_intf_opcode_current_connection, nullptr, &size, &data, nullptr) == ERROR_SUCCESS && data)
++			{
++				signal = std::clamp(int(static_cast<WLAN_CONNECTION_ATTRIBUTES*>(data)->wlanAssociationAttributes.wlanSignalQuality), 0, 100);
++				freeMemory(data);
++			}
++		}
++		freeMemory(list);
++	}
++	closeHandle(handle, nullptr);
++#endif
++}
++
++
++
++QPixmap ComputerStatus::batteryPicture(qreal scale) const
++{
++	QPixmap pixmap(QSize(24, 20) * scale);
++	pixmap.setDevicePixelRatio(scale);
++	pixmap.fill(Qt::transparent);
++
++	QPainter painter(&pixmap);
++	painter.setRenderHint(QPainter::Antialiasing);
++
++	const QColor color(0xe2, 0xe8, 0xf0);
++	painter.setPen(QPen(color, 1.4));
++	painter.drawRoundedRect(QRectF(1.5, 5, 18, 10), 2.5, 2.5);
++	painter.setPen(Qt::NoPen);
++	painter.setBrush(color);
++	painter.drawRoundedRect(QRectF(20.5, 8, 2, 4), 1, 1);
++
++	painter.setBrush(charging ? QColor(0x4a, 0xde, 0x80) : battery <= LowBattery ? QColor(0xf8, 0x71, 0x71) : color);
++	painter.drawRoundedRect(QRectF(3.5, 7, std::max(1.0, 14 * battery / 100.0), 6), 1.2, 1.2);
++
++	if (charging)
++	{
++		QPainterPath flash;
++		flash.moveTo(12, 3.5);
++		flash.lineTo(7.5, 10.8);
++		flash.lineTo(10.3, 10.8);
++		flash.lineTo(9, 16.5);
++		flash.lineTo(13.7, 9);
++		flash.lineTo(10.8, 9);
++		flash.closeSubpath();
++		painter.setPen(QPen(QColor(0x0f, 0x17, 0x2a), 1));
++		painter.setBrush(Qt::white);
++		painter.drawPath(flash);
++	}
++	return pixmap;
++}
++
++
++
++QPixmap ComputerStatus::networkPicture(qreal scale) const
++{
++	QPixmap pixmap(QSize(20, 20) * scale);
++	pixmap.setDevicePixelRatio(scale);
++	pixmap.fill(Qt::transparent);
++
++	QPainter painter(&pixmap);
++	painter.setRenderHint(QPainter::Antialiasing);
++
++	const QColor color(0xe2, 0xe8, 0xf0);
++	const QColor weak(0xe2, 0xe8, 0xf0, 70);
++
++	if (network == Network::Cable)
++	{
++		// a screen with a cable
++		painter.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
++		painter.drawRoundedRect(QRectF(3, 3.5, 14, 9), 1.5, 1.5);
++		painter.drawLine(QPointF(10, 12.5), QPointF(10, 16.5));
++		painter.drawLine(QPointF(5, 16.5), QPointF(15, 16.5));
++		return pixmap;
++	}
++
++	const auto isWireless = network == Network::Wireless;
++	const auto arcs = isWireless == false ? 0 : signal < 0 || signal > 66 ? 3 : signal > 33 ? 2 : 1;
++	for (int i = 1; i <= 3; ++i)
++	{
++		const auto radius = 1.5 + i * 3.7;
++		painter.setPen(QPen(i <= arcs ? color : weak, 1.8, Qt::SolidLine, Qt::RoundCap));
++		painter.drawArc(QRectF(10 - radius, 15 - radius, 2 * radius, 2 * radius), 48 * 16, 84 * 16);
++	}
++	painter.setPen(Qt::NoPen);
++	painter.setBrush(isWireless ? color : weak);
++	painter.drawEllipse(QPointF(10, 15), 1.7, 1.7);
++
++	if (isWireless == false)
++	{
++		painter.setPen(QPen(QColor(0xf8, 0x71, 0x71), 2, Qt::SolidLine, Qt::RoundCap));
++		painter.drawLine(QPointF(4, 3.5), QPointF(16, 16.5));
++	}
++	return pixmap;
++}
+diff --git a/core/src/ComputerStatus.h b/core/src/ComputerStatus.h
+new file mode 100644
+--- /dev/null
++++ b/core/src/ComputerStatus.h
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QPixmap>
++#include <QString>
++
++// Battery and network of this computer, shown in the toolbar of the students
++class ComputerStatus
++{
++public:
++	enum class Network {
++		None,
++		Cable,
++		Wireless
++	};
++
++	static ComputerStatus query();
++
++	QPixmap batteryPicture(qreal scale) const;
++	QPixmap networkPicture(qreal scale) const;
++
++	// percent, or -1 if there is no battery
++	int battery{-1};
++	bool charging{false};
++
++	Network network{Network::None};
++	QString networkName;
++	// percent, or -1 if Windows does not tell it
++	int signal{-1};
++
++private:
++	void queryBattery();
++	void queryNetwork();
++	void querySignal();
++	static QString connectedNetworkName();
++
++	static constexpr int LowBattery = 20;
++};

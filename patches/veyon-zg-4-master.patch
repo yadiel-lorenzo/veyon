@@ -1,0 +1,607 @@
+diff --git a/master/src/ComputerMonitoringView.cpp b/master/src/ComputerMonitoringView.cpp
+--- a/master/src/ComputerMonitoringView.cpp
++++ b/master/src/ComputerMonitoringView.cpp
+@@ -158,2 +158,9 @@ void ComputerMonitoringView::runFeature(const Feature& feature)
+ {
++	// the screen of one computer is shown on the others
++	if (feature.name().startsWith(QLatin1String("ShareUserScreen")))
++	{
++		m_master->runFeature(feature);
++		return;
++	}
++
+ 	auto computerControlInterfaces = selectedComputerControlInterfaces();
+diff --git a/master/src/ComputerMonitoringWidget.cpp b/master/src/ComputerMonitoringWidget.cpp
+--- a/master/src/ComputerMonitoringWidget.cpp
++++ b/master/src/ComputerMonitoringWidget.cpp
+@@ -5,2 +5,4 @@
+ #include <QApplication>
++#include <QHBoxLayout>
++#include <QLabel>
+ #include <QMenu>
+@@ -9,2 +11,5 @@
+ #include <QTimer>
++#include <QToolButton>
++#include <QVBoxLayout>
++#include <QWidgetAction>
+ 
+@@ -20,2 +25,3 @@
+ #include "StudentName.h"
++#include "ThemeIcons.h"
+ #include "VeyonConfiguration.h"
+@@ -181,3 +187,9 @@ void ComputerMonitoringWidget::showContextMenu(QPoint globalPos)
+ 
++	m_chosenFeature = Feature{};
+ 	m_featureMenu->exec(globalPos);
++
++	if (m_chosenFeature.isValid())
++	{
++		runFeature(m_chosenFeature);
++	}
+ }
+@@ -232,2 +244,109 @@ void ComputerMonitoringWidget::loadComputerPositions(const QJsonArray& positions
+ 
++QToolButton* ComputerMonitoringWidget::createPanelButton(const QString& command, const ComputerControlInterfaceList& computerControlInterfaces)
++{
++	const auto feature = Ribbon::findFeature(*master(), command);
++	const auto isUserDemo = command == QLatin1String("ShareUserScreenFullScreen");
++	if (feature.isValid() == false || isUsefulFor(computerControlInterfaces, feature) == false ||
++		(isUserDemo && computerControlInterfaces.size() != 1))
++	{
++		return nullptr;
++	}
++
++	const auto isActive = isFeatureOrRelatedFeatureActive(computerControlInterfaces, feature.uid());
++	const auto offFeature = Ribbon::findFeature(*master(), Ribbon::switches().value(command));
++	const auto hasActiveName = feature.displayNameActive().isEmpty() == false;
++
++	auto button = new QToolButton;
++	button->setIcon(Ribbon::icon(*master(), feature));
++	button->setText(isActive && hasActiveName ? feature.displayNameActive() : Ribbon::title(feature));
++	if (isUserDemo)
++	{
++		button->setIcon(ThemeIcons::picture(ThemeIcons::Picture::Presentation));
++		button->setText(tr("Show to class"));
++	}
++	button->setToolTip(isActive && offFeature.isValid() ? offFeature.displayName() : button->text());
++	button->setAutoRaise(true);
++	button->setCheckable(offFeature.isValid() || hasActiveName);
++	button->setChecked(button->isCheckable() && isActive);
++
++	connect(button, &QToolButton::clicked, this, [this, chosenFeature = isActive && offFeature.isValid() ? offFeature : feature]() {
++		m_chosenFeature = chosenFeature;
++		m_featureMenu->close();
++	});
++
++	return button;
++}
++
++
++
++void ComputerMonitoringWidget::addButtonPanel(const ComputerControlInterfaceList& computerControlInterfaces)
++{
++	struct Row
++	{
++		Qt::ToolButtonStyle style;
++		QString title;
++		QStringList commands;
++	};
++
++	const QList<Row> rows{
++		{Qt::ToolButtonTextBesideIcon, {},
++		 {QStringLiteral("ScreenLock"), QStringLiteral("FinishHelpRequest"), QStringLiteral("SignOutStudents"), QStringLiteral("EndExam")}},
++		{Qt::ToolButtonTextUnderIcon, {},
++		 {QStringLiteral("RemoteControl"), QStringLiteral("RemoteView"), QStringLiteral("ClassChat"), QStringLiteral("TextMessage"),
++		  QStringLiteral("DistributeFiles"), QStringLiteral("AppsAndWebsites"), QStringLiteral("ShareUserScreenFullScreen")}},
++		{Qt::ToolButtonIconOnly, tr("Restrict"),
++		 {QStringLiteral("BlockInternet"), QStringLiteral("ApprovedWebsitesOnly"), QStringLiteral("BlockRestrictedWebsites"),
++		  QStringLiteral("BlockCamera"), QStringLiteral("BlockPrinting"), QStringLiteral("MuteSound")}},
++		{Qt::ToolButtonIconOnly, tr("Manage"),
++		 {QStringLiteral("Screenshot"), QStringLiteral("ClosePrograms"), QStringLiteral("FileCollect"),
++		  QStringLiteral("UserLogoff"), QStringLiteral("Reboot"), QStringLiteral("PowerDown")}},
++	};
++
++	auto panel = new QWidget;
++	auto panelLayout = new QVBoxLayout(panel);
++	panelLayout->setContentsMargins(6, 4, 6, 4);
++	panelLayout->setSpacing(4);
++
++	for (const auto& row : rows)
++	{
++		QList<QToolButton*> buttons;
++		for (const auto& command : row.commands)
++		{
++			if (const auto button = createPanelButton(command, computerControlInterfaces))
++			{
++				button->setIconSize(row.style == Qt::ToolButtonTextUnderIcon ? QSize(32, 32) : QSize(24, 24));
++				button->setToolButtonStyle(row.style);
++				buttons.append(button);
++			}
++		}
++		if (buttons.isEmpty())
++		{
++			continue;
++		}
++
++		auto rowLayout = new QHBoxLayout;
++		rowLayout->setSpacing(2);
++		if (row.title.isEmpty() == false)
++		{
++			auto label = new QLabel(row.title);
++			label->setMinimumWidth(label->fontMetrics().horizontalAdvance(QStringLiteral("MMMMMMM")));
++			rowLayout->addWidget(label);
++		}
++		for (const auto button : std::as_const(buttons))
++		{
++			rowLayout->addWidget(button);
++		}
++		rowLayout->addStretch(1);
++		panelLayout->addLayout(rowLayout);
++	}
++
++	// the menu deletes it together with its actions
++	auto action = new QWidgetAction(m_featureMenu);
++	action->setDefaultWidget(panel);
++	m_featureMenu->addAction(action);
++	m_featureMenu->addSeparator();
++}
++
++
++
+ // the most important functions are always visible, all others are sorted like in the ribbon
+@@ -249,6 +368,8 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
+-	auto isFirstPage = true;
++	addButtonPanel(computerControlInterfaces);
++
++	auto moreMenu = m_featureMenu->addMenu(tr("More functions"));
+ 	for (const auto& page : Ribbon::pages(*master()))
+ 	{
+-		auto menu = isFirstPage ? m_featureMenu : new QMenu(page.title, m_featureMenu);
++		auto menu = new QMenu(page.title, moreMenu);
+ 		for (const auto& command : page.commands)
+@@ -265,7 +386,3 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 
+-		if (isFirstPage)
+-		{
+-			menu->addSeparator();
+-		}
+-		else if (menu->isEmpty())
++		if (menu->isEmpty())
+ 		{
+@@ -275,5 +392,4 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
+ 		{
+-			m_featureMenu->addMenu(menu);
++			moreMenu->addMenu(menu);
+ 		}
+-		isFirstPage = false;
+ 	}
+@@ -294,3 +410,2 @@ void ComputerMonitoringWidget::addSortMenu()
+ 
+-	m_featureMenu->addSeparator();
+ 	auto menu = m_featureMenu->addMenu(tr("Sort by"));
+@@ -326,3 +441,5 @@ bool ComputerMonitoringWidget::isUsefulFor(const ComputerControlInterfaceList& c
+ 										   QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"),
+-										   QStringLiteral("SaveAttendance"), QStringLiteral("EditWebsiteLists")};
++										   QStringLiteral("SaveAttendance"), QStringLiteral("EditWebsiteLists"), QStringLiteral("TeacherAndRoom"),
++										   // part of the window for apps and websites
++										   QStringLiteral("OpenWebsite"), QStringLiteral("StartApp")};
+ 	if (classFeatures.contains(name))
+@@ -333,3 +450,4 @@ bool ComputerMonitoringWidget::isUsefulFor(const ComputerControlInterfaceList& c
+ 	// presenting is for the class, and the computer is being controlled already
+-	static const QStringList notWhileControlling{QStringLiteral("Demo"), QStringLiteral("RemoteView"), QStringLiteral("RemoteControl")};
++	static const QStringList notWhileControlling{QStringLiteral("Demo"), QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"),
++												QStringLiteral("ShareUserScreenFullScreen")};
+ 	if (m_menuComputers.isEmpty() == false && notWhileControlling.contains(name))
+diff --git a/master/src/ComputerMonitoringWidget.h b/master/src/ComputerMonitoringWidget.h
+--- a/master/src/ComputerMonitoringWidget.h
++++ b/master/src/ComputerMonitoringWidget.h
+@@ -14,2 +14,3 @@ class FlexibleListView;
+ class QTimer;
++class QToolButton;
+ 
+@@ -55,2 +56,5 @@ private:
+ 	void addSortMenu();
++	// rows of buttons for the most important functions at the top of the menu
++	void addButtonPanel(const ComputerControlInterfaceList& computerControlInterfaces);
++	QToolButton* createPanelButton(const QString& command, const ComputerControlInterfaceList& computerControlInterfaces);
+ 	void addFeatureToMenu(QMenu* menu, const Feature& feature, const ComputerControlInterfaceList& computerControlInterfaces);
+@@ -70,2 +74,4 @@ private:
+ 	QMenu* m_featureMenu{};
++	// chosen with a button of the menu
++	Feature m_chosenFeature{};
+ 	ComputerControlInterfaceList m_menuComputers;
+diff --git a/master/src/MainWindow.cpp b/master/src/MainWindow.cpp
+--- a/master/src/MainWindow.cpp
++++ b/master/src/MainWindow.cpp
+@@ -12,2 +12,3 @@
+ #include <QMenu>
++#include <QMouseEvent>
+ #include <QMessageBox>
+@@ -51,2 +52,16 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 
++	m_leaveFullScreenButton = new QToolButton(this);
++	m_leaveFullScreenButton->setObjectName(QStringLiteral("leaveFullScreen"));
++	m_leaveFullScreenButton->setText(tr("Exit full screen (Esc)"));
++	m_leaveFullScreenButton->setCursor(Qt::PointingHandCursor);
++	m_leaveFullScreenButton->setStyleSheet(QStringLiteral(
++		"QToolButton { color: white; background: rgba(15, 23, 42, 220); border: none; border-radius: 8px; padding: 9px 16px; font-weight: 600; }"
++		"QToolButton:hover { background: #2563eb; }"));
++	m_leaveFullScreenButton->hide();
++	connect(m_leaveFullScreenButton, &QToolButton::clicked, this, [this]() { setGridFullScreen(false); });
++	m_leaveFullScreenButtonTimer.setSingleShot(true);
++	connect(&m_leaveFullScreenButtonTimer, &QTimer::timeout, m_leaveFullScreenButton, &QWidget::hide);
++	ui->computerMonitoringWidget->viewport()->setMouseTracking(true);
++	ui->computerMonitoringWidget->viewport()->installEventFilter(this);
++
+ 	restoreState(QByteArray::fromBase64(m_master.userConfig().windowState().toUtf8()));
+@@ -63,2 +78,9 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 	ui->statusBar->addWidget(ui->autoAdjustComputerIconSizeButton);
++
++	auto fullScreenButton = new QToolButton(this);
++	fullScreenButton->setIcon(ThemeIcons::picture(ThemeIcons::Picture::Thumbnails, ThemeIcons::Badge::ArrowOut));
++	fullScreenButton->setToolTip(tr("Only show the screens of the computers, as large as possible (F11)"));
++	fullScreenButton->setAutoRaise(true);
++	connect(fullScreenButton, &QToolButton::clicked, this, [this]() { setGridFullScreen(true); });
++	ui->statusBar->addWidget(fullScreenButton);
+ 	ui->statusBar->addWidget(ui->spacerLabel3);
+@@ -261,2 +283,3 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
+ 	connect(m_ribbon, &Ribbon::refreshRequested, this, &MainWindow::refreshComputers);
++	connect(m_ribbon, &Ribbon::fullScreenRequested, this, [this]() { setGridFullScreen(true); });
+ 	ui->toolBar->addWidget(m_ribbon);
+@@ -360,4 +383,79 @@ void MainWindow::clearComputerSelection()
+ 
++void MainWindow::setGridFullScreen(bool fullScreen)
++{
++	if (fullScreen == m_gridFullScreen)
++	{
++		return;
++	}
++	m_gridFullScreen = fullScreen;
++
++	if (fullScreen)
++	{
++		m_previousWindowState = windowState();
++		m_gridSize = ui->gridSizeSlider->value();
++
++		// everything except the computers, e.g. also the panels at the sides
++		m_hiddenWidgets.clear();
++		QWidgetList widgets{ui->toolBar, ui->statusBar};
++		for (QWidget* widget = ui->computerMonitoringWidget; widget && widget != centralWidget(); widget = widget->parentWidget())
++		{
++			if (const auto splitter = qobject_cast<QSplitter*>(widget->parentWidget()))
++			{
++				for (int i = 0; i < splitter->count(); ++i)
++				{
++					if (splitter->widget(i) != widget)
++					{
++						widgets.append(splitter->widget(i));
++					}
++				}
++			}
++		}
++		for (const auto widget : std::as_const(widgets))
++		{
++			if (widget->isHidden() == false)
++			{
++				widget->hide();
++				m_hiddenWidgets.append(widget);
++			}
++		}
++
++		setWindowState(windowState() | Qt::WindowFullScreen);
++		ui->computerMonitoringWidget->setAutoAdjustIconSize(true);
++		showLeaveFullScreenButton();
++	}
++	else
++	{
++		m_leaveFullScreenButton->hide();
++		for (const auto widget : std::as_const(m_hiddenWidgets))
++		{
++			widget->show();
++		}
++		m_hiddenWidgets.clear();
++
++		setWindowState(m_previousWindowState);
++		ui->computerMonitoringWidget->setAutoAdjustIconSize(ui->autoAdjustComputerIconSizeButton->isChecked());
++		if (ui->autoAdjustComputerIconSizeButton->isChecked() == false)
++		{
++			ui->gridSizeSlider->setValue(m_gridSize);
++		}
++	}
++}
++
++
++
++void MainWindow::showLeaveFullScreenButton()
++{
++	m_leaveFullScreenButton->adjustSize();
++	m_leaveFullScreenButton->move((width() - m_leaveFullScreenButton->width()) / 2, 14);
++	m_leaveFullScreenButton->show();
++	m_leaveFullScreenButton->raise();
++	m_leaveFullScreenButtonTimer.start(LeaveFullScreenButtonTime);
++}
++
++
++
+ void MainWindow::closeEvent(QCloseEvent* event)
+ {
++	setGridFullScreen(false);
++
+ 	// all computers count here
+@@ -435,2 +533,16 @@ bool MainWindow::eventFilter(QObject* object, QEvent* event)
+ {
++	if (object == ui->computerMonitoringWidget->viewport())
++	{
++		if (m_gridFullScreen && event->type() == QEvent::MouseMove &&
++			static_cast<QMouseEvent*>(event)->position().y() < LeaveFullScreenButtonDistance)
++		{
++			showLeaveFullScreenButton();
++		}
++		else if (m_gridFullScreen && event->type() == QEvent::Resize)
++		{
++			showLeaveFullScreenButton();
++		}
++		return QMainWindow::eventFilter(object, event);
++	}
++
+ 	if (event->type() == QEvent::Resize)
+@@ -461,2 +573,6 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
+ 	case Qt::Key_Escape:
++		if (m_gridFullScreen)
++		{
++			setGridFullScreen(false);
++		}
+ 		clearComputerSelection();
+@@ -465,3 +581,3 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
+ 	case Qt::Key_F11:
+-		QWidget::setWindowState(QWidget::windowState() ^ Qt::WindowFullScreen);
++		setGridFullScreen(m_gridFullScreen == false);
+ 		event->accept();
+diff --git a/master/src/MainWindow.h b/master/src/MainWindow.h
+--- a/master/src/MainWindow.h
++++ b/master/src/MainWindow.h
+@@ -6,2 +6,3 @@
+ #include <QMainWindow>
++#include <QTimer>
+ 
+@@ -17,2 +18,4 @@ class MainWindow;
+ 
++class QToolButton;
++
+ class MainWindow : public QMainWindow
+@@ -57,2 +60,6 @@ private:
+ 
++	// only shows the computers
++	void setGridFullScreen(bool fullScreen);
++	void showLeaveFullScreenButton();
++
+ 	Ui::MainWindow* ui;
+@@ -62,2 +69,11 @@ private:
+ 	Ribbon* m_ribbon{nullptr};
++
++	bool m_gridFullScreen{false};
++	Qt::WindowStates m_previousWindowState{};
++	int m_gridSize{0};
++	QList<QWidget*> m_hiddenWidgets;
++	QToolButton* m_leaveFullScreenButton;
++	QTimer m_leaveFullScreenButtonTimer;
++	static constexpr int LeaveFullScreenButtonTime = 3000;
++	static constexpr int LeaveFullScreenButtonDistance = 90;
+ };
+diff --git a/master/src/Ribbon.cpp b/master/src/Ribbon.cpp
+--- a/master/src/Ribbon.cpp
++++ b/master/src/Ribbon.cpp
+@@ -44,2 +44,7 @@ QString allowEverythingCommand()
+ 
++QString fullScreenCommand()
++{
++	return QStringLiteral("FullScreenGrid");
++}
++
+ QString whiteboardCommand()
+@@ -59,2 +64,12 @@ QString studentChatCommand()
+ 
++QString studentToolbarCommand()
++{
++	return QStringLiteral("StudentToolbar");
++}
++
++QString programsMenuCommand()
++{
++	return QStringLiteral("MenuPrograms");
++}
++
+ QString homeKey()
+@@ -142,6 +157,6 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		 {QStringLiteral("MonitoringMode"), QStringLiteral("ScreenLock"), QStringLiteral("ClosePrograms"), {}, QStringLiteral("Demo"), whiteboardCommand(), {},
+-		  QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"), {}, refreshCommand()}},
++		  QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"), {}, fullScreenCommand(), refreshCommand()}},
+ 		{tr("Send/Receive"),
+ 		 {QStringLiteral("ClassChat"), studentChatCommand(), QStringLiteral("TextMessage"), {}, QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
+-		  QStringLiteral("AppsAndWebsites"), QStringLiteral("OpenWebsite"), QStringLiteral("StartApp")}},
++		  QStringLiteral("AppsAndWebsites")}},
+ 		{tr("Restrict"),
+@@ -151,3 +166,3 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), QStringLiteral("SaveAttendance"), {},
+-		  QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
++		  studentToolbarCommand(), QStringLiteral("TeacherAndRoom"), {}, QStringLiteral("HandIn"), QStringLiteral("OpenHandInFolder"), {},
+ 		  QStringLiteral("FinishHelpRequest"), QStringLiteral("ClearHelpRequests"), helpSoundCommand(), {}, QStringLiteral("StartExam"), QStringLiteral("EndExam")}},
+@@ -165,2 +180,4 @@ QList<Ribbon::Page> Ribbon::pages(const VeyonMaster& master)
+ 	known += switches().values();
++	// part of the window for apps and websites
++	known += {QStringLiteral("OpenWebsite"), QStringLiteral("StartApp")};
+ 
+@@ -185,3 +202,3 @@ bool Ribbon::isSetting(const QString& command)
+ {
+-	return command == helpSoundCommand() || command == studentChatCommand();
++	return command == helpSoundCommand() || command == studentChatCommand() || command == studentToolbarCommand();
+ }
+@@ -218,4 +235,4 @@ QList<Ribbon::CommandMenu> Ribbon::commandMenus()
+ 		  QStringLiteral("BlockCamera"), QStringLiteral("BlockPrinting"), QStringLiteral("MuteSound"), {}, allowEverythingCommand()}},
+-		{QStringLiteral("MenuPrograms"), tr("Programs"), ThemeIcons::picture(Picture::Apps),
+-		 {QStringLiteral("AppsAndWebsites"), {}, QStringLiteral("OpenWebsite"), QStringLiteral("StartApp"), {}, QStringLiteral("ClosePrograms")}},
++		{programsMenuCommand(), tr("Programs"), ThemeIcons::picture(Picture::Apps),
++		 {QStringLiteral("AppsAndWebsites"), QStringLiteral("ClosePrograms")}},
+ 		{QStringLiteral("MenuChat"), tr("Messages"), ThemeIcons::picture(Picture::Callout),
+@@ -225,3 +242,4 @@ QList<Ribbon::CommandMenu> Ribbon::commandMenus()
+ 		{QStringLiteral("MenuRegister"), tr("Register"), ThemeIcons::picture(Picture::Clipboard),
+-		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), {}, QStringLiteral("SaveAttendance")}},
++		 {QStringLiteral("RequestStudentNames"), QStringLiteral("CloseStudentRegister"), QStringLiteral("SignOutStudents"), {}, QStringLiteral("SaveAttendance"), {},
++		  studentToolbarCommand(), QStringLiteral("TeacherAndRoom")}},
+ 		{QStringLiteral("MenuHelp"), tr("Help"), ThemeIcons::picture(Picture::LifeRing),
+@@ -353,2 +371,6 @@ QString Ribbon::commandTitle(const QString& command) const
+ 	}
++	if (command == fullScreenCommand())
++	{
++		return tr("Full screen");
++	}
+ 	if (command == whiteboardCommand())
+@@ -448,2 +470,7 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 	}
++	else if (command == fullScreenCommand())
++	{
++		entry.button = new ToolButton(ThemeIcons::picture(ThemeIcons::Picture::Thumbnails, ThemeIcons::Badge::ArrowOut),
++									  commandTitle(command), {}, tr("Only show the screens of the computers, as large as possible (F11)"));
++	}
+ 	else if (command == whiteboardCommand())
+@@ -467,3 +494,4 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 		entry.button->setMenu(menu);
+-		entry.button->setPopupMode(QToolButton::InstantPopup);
++		// the window for apps and websites opens at once, the arrow shows the other functions
++		entry.button->setPopupMode(command == programsMenuCommand() ? QToolButton::DelayedPopup : QToolButton::InstantPopup);
+ 	}
+@@ -506,3 +534,11 @@ ToolButton* Ribbon::createButton(const QString& command, bool home)
+ 	}
+-	connect(button, &QToolButton::clicked, this, [this, command]() { run(command); });
++	connect(button, &QToolButton::clicked, this, [this, command, button]() {
++		static constexpr auto ArrowWidth = 18;
++		if (command == programsMenuCommand() && button->mapFromGlobal(QCursor::pos()).x() > button->width() - ArrowWidth)
++		{
++			button->showMenu();
++			return;
++		}
++		run(command);
++	});
+ 	connect(button, &QWidget::customContextMenuRequested, this, [this, button, command, home](QPoint position) {
+@@ -659,3 +695,3 @@ bool Ribbon::eventFilter(QObject* object, QEvent* event)
+ 		{
+-			if (button->menu())
++			if (button->menu() && button->popupMode() == QToolButton::InstantPopup)
+ 			{
+@@ -763,2 +799,14 @@ void Ribbon::run(const QString& command)
+ 
++	if (command == programsMenuCommand())
++	{
++		run(QStringLiteral("AppsAndWebsites"));
++		return;
++	}
++
++	if (command == fullScreenCommand())
++	{
++		Q_EMIT fullScreenRequested();
++		return;
++	}
++
+ 	if (command == whiteboardCommand())
+@@ -1143,3 +1191,4 @@ void Ribbon::updateStates()
+ 			entry.button->setChecked(enabled);
+-			const auto picture = entry.command == studentChatCommand() ? ThemeIcons::Picture::Callout : ThemeIcons::Picture::Speaker;
++			const auto picture = entry.command == studentChatCommand() ? ThemeIcons::Picture::Callout :
++				entry.command == studentToolbarCommand() ? ThemeIcons::Picture::Monitor : ThemeIcons::Picture::Speaker;
+ 			entry.button->setIcon(ThemeIcons::picture(picture, enabled ? ThemeIcons::Badge::None : ThemeIcons::Badge::Blocked));
+diff --git a/master/src/Ribbon.h b/master/src/Ribbon.h
+--- a/master/src/Ribbon.h
++++ b/master/src/Ribbon.h
+@@ -62,2 +62,3 @@ Q_SIGNALS:
+ 	void refreshRequested();
++	void fullScreenRequested();
+ 	void statesUpdated();
+diff --git a/master/src/VeyonMaster.cpp b/master/src/VeyonMaster.cpp
+--- a/master/src/VeyonMaster.cpp
++++ b/master/src/VeyonMaster.cpp
+@@ -9,2 +9,3 @@
+ #include "ComputerManager.h"
++#include "DemoAudienceDialog.h"
+ #include "ComputerMonitoringModel.h"
+@@ -45,9 +46,3 @@ VeyonMaster::VeyonMaster(QObject* parent) :
+ 
+-	if (VeyonCore::config().enforceSelectedModeForClients())
+-	{
+-		connect(m_computerControlListModel, &ComputerControlListModel::activeFeaturesChanged,
+-				this, &VeyonMaster::enforceDesignatedMode);
+-		connect(m_computerControlListModel, &ComputerControlListModel::stateChanged,
+-				this, &VeyonMaster::enforceDesignatedMode);
+-	}
++	// computers which are connected again get their mode from AppliedCommands
+ 
+@@ -278,2 +273,9 @@ void VeyonMaster::runFeature(const Feature& feature)
+ 
++	// a single computer which has been clicked before must not be the only one which shows the screen
++	if (isDemo(feature.uid()) && feature.testFlag(Feature::Flag::Mode) && isDemo(m_currentMode) == false &&
++		chooseDemoAudience(feature, computerControlInterfaces) == false)
++	{
++		return;
++	}
++
+ 	if (feature.testFlag(Feature::Flag::Mode))
+@@ -304,18 +306,36 @@ void VeyonMaster::runFeature(const Feature& feature)
+ 
+-void VeyonMaster::enforceDesignatedMode(const QModelIndex& index)
++bool VeyonMaster::chooseDemoAudience(const Feature& feature, ComputerControlInterfaceList& computerControlInterfaces)
+ {
+-	auto controlInterface = m_computerControlListModel->computerControlInterface(index);
+-	if (controlInterface && controlInterface->state() == ComputerControlInterface::State::Connected)
++	const auto selected = selectedComputerControlInterfaces();
++	const auto isUserDemo = feature.name().startsWith(QLatin1String("ShareUserScreen"));
++	if (isUserDemo && selected.size() != 1)
+ 	{
+-		const auto designatedModeFeature = controlInterface->designatedModeFeature();
++		// the demo plugin asks to select one
++		return true;
++	}
+ 
+-		if (designatedModeFeature.isNull() == false &&
+-			designatedModeFeature != VeyonCore::builtinFeatures().monitoringMode().feature().uid() &&
+-			controlInterface->activeFeatures().contains(designatedModeFeature) == false &&
+-			controlInterface->activeFeatures().contains(VeyonCore::featureManager().metaFeatureUid(designatedModeFeature)) == false)
+-		{
+-			VeyonCore::featureManager().startFeature(*this, VeyonCore::featureManager().feature(designatedModeFeature),
+-													 {controlInterface});
+-		}
++	auto computers = filteredComputerControlInterfaces();
++	computers.removeLocalHostInterfaces();
++	if (isUserDemo)
++	{
++		computers.removeAll(selected.constFirst());
++	}
++	if (computers.isEmpty())
++	{
++		return true;
++	}
++
++	DemoAudienceDialog dialog(computers, isUserDemo ? ComputerControlInterfaceList{} : selected,
++							  isUserDemo ? selected.constFirst()->computer().displayName() : QString{}, m_mainWindow);
++	if (dialog.exec() != QDialog::Accepted)
++	{
++		return false;
++	}
++
++	computerControlInterfaces = dialog.audience();
++	if (isUserDemo)
++	{
++		computerControlInterfaces.append(selected.constFirst());
+ 	}
++	return true;
+ }
+diff --git a/master/src/VeyonMaster.h b/master/src/VeyonMaster.h
+--- a/master/src/VeyonMaster.h
++++ b/master/src/VeyonMaster.h
+@@ -96,3 +96,2 @@ public Q_SLOTS:
+ 	void runFeature(const Feature& feature);
+-	void enforceDesignatedMode(const QModelIndex& index);
+ 	bool isDemo(Feature::Uid mode) const;
+@@ -102,2 +101,3 @@ private:
+ 	void shutdown();
++	bool chooseDemoAudience(const Feature& feature, ComputerControlInterfaceList& computerControlInterfaces);
+ 

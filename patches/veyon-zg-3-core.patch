@@ -1,0 +1,466 @@
+diff --git a/configurator/src/MasterConfigurationPage.cpp b/configurator/src/MasterConfigurationPage.cpp
+--- a/configurator/src/MasterConfigurationPage.cpp
++++ b/configurator/src/MasterConfigurationPage.cpp
+@@ -25,2 +25,5 @@ MasterConfigurationPage::MasterConfigurationPage() :
+ 
++	// computers which are connected again always get what the teacher has applied
++	ui->enforceSelectedModeForClients->hide();
++
+ 	Configuration::UiMapping::setFlags(ui->advancedSettingsGroupBox, Configuration::Property::Flag::Advanced);
+diff --git a/core/src/ComputerControlInterface.cpp b/core/src/ComputerControlInterface.cpp
+--- a/core/src/ComputerControlInterface.cpp
++++ b/core/src/ComputerControlInterface.cpp
+@@ -9,2 +9,3 @@
+ #include "Computer.h"
++#include "AppliedCommands.h"
+ #include "ComputerControlInterface.h"
+@@ -444,2 +445,20 @@ void ComputerControlInterface::setActiveFeatures(const FeatureUidList& activeFea
+ {
++	if (state() != State::Connected)
++	{
++		if (m_commandsApplied)
++		{
++			m_commandsApplied = false;
++			AppliedCommands::handleDisconnect(m_computer.hostName());
++		}
++	}
++	else if (m_connection)
++	{
++		const auto messages = AppliedCommands::update(m_computer.hostName(), activeFeatures, m_commandsApplied == false);
++		m_commandsApplied = true;
++		for (const auto& message : messages)
++		{
++			m_connection->sendFeatureMessage(message);
++		}
++	}
++
+ 	if (activeFeatures != m_activeFeatures)
+@@ -466,2 +485,4 @@ void ComputerControlInterface::sendFeatureMessage(const FeatureMessage& featureM
+ {
++	AppliedCommands::remember(m_computer.hostName(), featureMessage);
++
+ 	if (m_connection && m_connection->isConnected())
+diff --git a/core/src/ComputerControlInterface.h b/core/src/ComputerControlInterface.h
+--- a/core/src/ComputerControlInterface.h
++++ b/core/src/ComputerControlInterface.h
+@@ -247,2 +247,4 @@ private:
+ 	FeatureUidList m_activeFeatures;
++	// see AppliedCommands
++	bool m_commandsApplied{false};
+ 	Feature::Uid m_designatedModeFeature;
+diff --git a/core/src/PasswordDialog.cpp b/core/src/PasswordDialog.cpp
+--- a/core/src/PasswordDialog.cpp
++++ b/core/src/PasswordDialog.cpp
+@@ -3,2 +3,4 @@
+ 
++#include <QLabel>
++#include <QLineEdit>
+ #include <QMessageBox>
+@@ -9,2 +11,3 @@
+ #include "PlatformUserFunctions.h"
++#include "TeacherInfo.h"
+ 
+@@ -46,2 +49,27 @@ PasswordDialog::PasswordDialog(QWidget* parent) :
+ 
++	// students see it at the top of their screens
++	if (VeyonCore::component() == VeyonCore::Component::Master)
++	{
++		const auto addField = [this](const QString& label, const QString& text, const QString& example) {
++			auto field = new QLineEdit(text, this);
++			field->setMaxLength(TeacherInfo::MaximumLength);
++			field->setPlaceholderText(example);
++			const auto row = ui->gridLayout->rowCount();
++			ui->gridLayout->addWidget(new QLabel(label, this), row, 0);
++			ui->gridLayout->addWidget(field, row, 1);
++			return field;
++		};
++
++		auto name = TeacherInfo::name();
++		if (name.isEmpty())
++		{
++			name = VeyonCore::platform().userFunctions().queryCurrentUserProperty(PlatformUserFunctions::UserProperty::FullName);
++		}
++		m_teacher = addField(tr("Teacher name"), name, tr("Students see this name"));
++		m_room = addField(tr("Room number"), TeacherInfo::room(), tr("For example: 101"));
++		setTabOrder(ui->password, m_teacher);
++		setTabOrder(m_teacher, m_room);
++		setTabOrder(m_room, ui->buttonBox);
++	}
++
+ 	if (ui->username->text().isEmpty() == false)
+@@ -99,2 +127,7 @@ void PasswordDialog::accept()
+ 		LastLogon().setValue(LastLogon::usernameKey(), username());
++		if (m_teacher && m_room)
++		{
++			TeacherInfo::setName(m_teacher->text());
++			TeacherInfo::setRoom(m_room->text());
++		}
+ 		QDialog::accept();
+diff --git a/core/src/PasswordDialog.h b/core/src/PasswordDialog.h
+--- a/core/src/PasswordDialog.h
++++ b/core/src/PasswordDialog.h
+@@ -9,2 +9,4 @@
+ 
++class QLineEdit;
++
+ namespace Ui {
+@@ -33,2 +35,4 @@ private:
+ 	Ui::PasswordDialog* ui;
++	QLineEdit* m_teacher{nullptr};
++	QLineEdit* m_room{nullptr};
+ };
+diff --git a/core/src/ShareServer.cpp b/core/src/ShareServer.cpp
+--- a/core/src/ShareServer.cpp
++++ b/core/src/ShareServer.cpp
+@@ -41,2 +41,16 @@ ShareServer::ShareServer(Role role, QObject* parent) :
+ bool ShareServer::send(Role role, const QStringList& files)
++{
++	return sendMessage(role, files.join(QLatin1Char('\n')).toUtf8());
++}
++
++
++
++bool ShareServer::open()
++{
++	return sendMessage(Role::Teacher, OpenMessage);
++}
++
++
++
++bool ShareServer::sendMessage(Role role, const QByteArray& message)
+ {
+@@ -49,3 +63,3 @@ bool ShareServer::send(Role role, const QStringList& files)
+ 
+-	socket.write(files.join(QLatin1Char('\n')).toUtf8());
++	socket.write(message);
+ 	while (socket.bytesToWrite() > 0)
+@@ -70,3 +84,10 @@ void ShareServer::acceptConnection()
+ 
+-			const auto files = QString::fromUtf8(socket->read(MaximumMessageSize)).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
++			const auto message = socket->read(MaximumMessageSize);
++			if (message == OpenMessage)
++			{
++				Q_EMIT filesShared({});
++				return;
++			}
++
++			const auto files = QString::fromUtf8(message).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+ 			for (const auto& file : files)
+diff --git a/core/src/ShareServer.h b/core/src/ShareServer.h
+--- a/core/src/ShareServer.h
++++ b/core/src/ShareServer.h
+@@ -25,2 +25,5 @@ public:
+ 
++	// lets the teacher choose the files, they are shared with an empty list
++	static bool open();
++
+ Q_SIGNALS:
+@@ -30,2 +33,3 @@ private:
+ 	void acceptConnection();
++	static bool sendMessage(Role role, const QByteArray& message);
+ 	static QString serverName(Role role);
+@@ -35,2 +39,3 @@ private:
+ 	static constexpr int Timeout = 3000;
++	static constexpr auto OpenMessage = ":open";
+ 	static constexpr int MaximumFileCount = 100;
+diff --git a/core/src/SystemTrayIcon.cpp b/core/src/SystemTrayIcon.cpp
+--- a/core/src/SystemTrayIcon.cpp
++++ b/core/src/SystemTrayIcon.cpp
+@@ -5,2 +5,5 @@
+ #include <QCursor>
++#include <QGuiApplication>
++#include <QJsonDocument>
++#include <QJsonObject>
+ #include <QMenu>
+@@ -16,2 +19,3 @@
+ #include "StudentNotice.h"
++#include "StudentToolbar.h"
+ #include "SystemTrayIcon.h"
+@@ -53,3 +57,4 @@ void SystemTrayIcon::setHandInEnabled(bool enabled, FeatureWorkerManager& featur
+ {
+-	if (m_hidden == false)
++	m_handInEnabled = enabled;
++	if (isHidden() == false)
+ 	{
+@@ -64,3 +69,4 @@ void SystemTrayIcon::setChatEnabled(bool enabled, FeatureWorkerManager& featureW
+ {
+-	if (m_hidden == false)
++	m_chatEnabled = enabled;
++	if (isHidden() == false)
+ 	{
+@@ -75,3 +81,4 @@ void SystemTrayIcon::setHelpRequested(bool requested, FeatureWorkerManager& feat
+ {
+-	if (m_hidden == false)
++	m_helpRequested = requested;
++	if (isHidden() == false)
+ 	{
+@@ -84,2 +91,24 @@ void SystemTrayIcon::setHelpRequested(bool requested, FeatureWorkerManager& feat
+ 
++void SystemTrayIcon::setToolbar(const QJsonObject& state, FeatureWorkerManager& featureWorkerManager)
++{
++	const auto visible = state[QStringLiteral("visible")].toBool();
++	if (visible == false && m_toolbarVisible == false)
++	{
++		return;
++	}
++	m_toolbarVisible = visible;
++
++	// the program which shows it may just have been started
++	auto completeState = state;
++	completeState[QStringLiteral("handIn")] = m_handInEnabled;
++	completeState[QStringLiteral("chat")] = m_chatEnabled;
++	completeState[QStringLiteral("help")] = m_helpRequested;
++
++	featureWorkerManager.sendMessageToUnmanagedSessionWorker(
++		FeatureMessage{m_systemTrayIconFeature.uid(), FeatureCommand::SetToolbar}
++			.addArgument(Argument::Toolbar, QString::fromUtf8(QJsonDocument(completeState).toJson(QJsonDocument::Compact))));
++}
++
++
++
+ void SystemTrayIcon::showMessage(const QString& messageTitle,
+@@ -152,2 +181,11 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 		createMenu(worker);
++		m_systemTrayIcon->setContextMenu(m_menu);
++
++		// also open the menu with the left mouse button
++		connect(m_systemTrayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
++			if (reason == QSystemTrayIcon::Trigger)
++			{
++				m_menu->popup(QCursor::pos());
++			}
++		});
+ 
+@@ -185,4 +223,7 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 			messageBox->setAttribute(Qt::WA_DeleteOnClose);
+-			connect(messageBox, &QObject::destroyed,
+-					QCoreApplication::instance(), &QCoreApplication::quit);
++			if (m_toolbar == nullptr)
++			{
++				connect(messageBox, &QObject::destroyed,
++						QCoreApplication::instance(), &QCoreApplication::quit);
++			}
+ 			QTimer::singleShot(MessageBoxAutoCloseInterval, messageBox, &QWidget::close);
+@@ -210,2 +251,6 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 			m_handInAction->setEnabled(enabled);
++			if (m_toolbar)
++			{
++				m_toolbar->setHandInEnabled(enabled);
++			}
+ 		}
+@@ -217,2 +262,6 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 			m_chatAction->setEnabled(message.argument(Argument::ChatEnabled).toBool());
++			if (m_toolbar)
++			{
++				m_toolbar->setChatEnabled(m_chatAction->isEnabled());
++			}
+ 		}
+@@ -225,3 +274,7 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 			m_helpAction->setText(requested ? tr("Cancel help request") : tr("Ask for help"));
+-			if (requested)
++			if (m_toolbar)
++			{
++				m_toolbar->setHelpRequested(requested);
++			}
++			if (requested && m_systemTrayIcon && (m_toolbar == nullptr || m_toolbar->isVisible() == false))
+ 			{
+@@ -232,2 +285,6 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++	case FeatureCommand::SetToolbar:
++		updateToolbar(QJsonDocument::fromJson(message.argument(Argument::Toolbar).toString().toUtf8()).object(), worker);
++		return true;
++
+ 	default:
+@@ -241,4 +298,43 @@ bool SystemTrayIcon::handleFeatureMessage(VeyonWorkerInterface& worker, const Fe
+ 
++void SystemTrayIcon::updateToolbar(const QJsonObject& state, VeyonWorkerInterface& worker)
++{
++	if (m_toolbar == nullptr)
++	{
++		if (state[QStringLiteral("visible")].toBool() == false)
++		{
++			return;
++		}
++
++		// windows such as notices must not end the program
++		QGuiApplication::setQuitOnLastWindowClosed(false);
++		createMenu(worker);
++
++		m_toolbar = new StudentToolbar;
++		connect(this, &QObject::destroyed, m_toolbar, &QObject::deleteLater);
++		connect(m_toolbar, &StudentToolbar::handInRequested, m_handInAction, &QAction::trigger);
++		connect(m_toolbar, &StudentToolbar::chatRequested, m_chatAction, &QAction::trigger);
++		connect(m_toolbar, &StudentToolbar::helpRequested, m_helpAction, &QAction::trigger);
++	}
++
++	m_handInAction->setEnabled(state[QStringLiteral("handIn")].toBool());
++	m_chatAction->setEnabled(state[QStringLiteral("chat")].toBool());
++	m_helpAction->setText(state[QStringLiteral("help")].toBool() ? tr("Cancel help request") : tr("Ask for help"));
++
++	m_toolbar->setHandInEnabled(m_handInAction->isEnabled());
++	m_toolbar->setChatEnabled(m_chatAction->isEnabled());
++	m_toolbar->setHelpRequested(state[QStringLiteral("help")].toBool());
++	m_toolbar->setState(state);
++}
++
++
++
+ void SystemTrayIcon::showHandInNotice()
+ {
++	const auto withToolbar = m_toolbar && m_toolbar->isVisible();
++	if (m_handInNotice && m_handInNotice->property("withToolbar").toBool() != withToolbar)
++	{
++		m_handInNotice->deleteLater();
++		m_handInNotice = nullptr;
++	}
++
+ 	if (m_handInNotice == nullptr)
+@@ -246,4 +342,6 @@ void SystemTrayIcon::showHandInNotice()
+ 		m_handInNotice = new StudentNotice(ThemeIcons::picture(ThemeIcons::Picture::PaperPlane), tr("You can turn in your work now"),
+-										   tr("You can also do it later: click the Veyon icon next to the clock and choose \"Turn in files\"."),
++										   withToolbar ? tr("You can also do it later: click \"Turn in\" at the top of the screen.") :
++														 tr("You can also do it later: click the Veyon icon next to the clock and choose \"Turn in files\"."),
+ 										   tr("Turn in files"));
++		m_handInNotice->setProperty("withToolbar", withToolbar);
+ 		connect(m_handInNotice, &StudentNotice::accepted, m_handInAction, &QAction::trigger);
+@@ -289,2 +387,7 @@ void SystemTrayIcon::createMenu(VeyonWorkerInterface& worker)
+ {
++	if (m_menu)
++	{
++		return;
++	}
++
+ 	m_menu = new QMenu;
+@@ -301,12 +404,2 @@ void SystemTrayIcon::createMenu(VeyonWorkerInterface& worker)
+ 	m_handInAction->setEnabled(false);
+-
+-	m_systemTrayIcon->setContextMenu(m_menu);
+-
+-	// also open the menu with the left mouse button
+-	connect(m_systemTrayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+-		if (reason == QSystemTrayIcon::Trigger)
+-		{
+-			m_menu->popup(QCursor::pos());
+-		}
+-	});
+ }
+diff --git a/core/src/SystemTrayIcon.h b/core/src/SystemTrayIcon.h
+--- a/core/src/SystemTrayIcon.h
++++ b/core/src/SystemTrayIcon.h
+@@ -11,2 +11,3 @@ class QSystemTrayIcon;
+ class StudentNotice;
++class StudentToolbar;
+ class FeatureWorkerManager;
+@@ -26,3 +27,4 @@ public:
+ 		HelpRequested,
+-		ChatEnabled
++		ChatEnabled,
++		Toolbar
+ 	};
+@@ -53,5 +55,9 @@ public:
+ 
++	// shows or hides the bar at the top of the screen
++	void setToolbar(const QJsonObject& state, FeatureWorkerManager& featureWorkerManager);
++
++	// there is nothing the user could click
+ 	bool isHidden() const
+ 	{
+-		return m_hidden;
++		return m_hidden && m_toolbarVisible == false;
+ 	}
+@@ -128,2 +134,3 @@ private:
+ 	void showHandInNotice();
++	void updateToolbar(const QJsonObject& state, VeyonWorkerInterface& worker);
+ 
+@@ -137,3 +144,4 @@ private:
+ 		SetHelpRequested,
+-		SetChatEnabled
++		SetChatEnabled,
++		SetToolbar
+ 	};
+@@ -149,3 +157,10 @@ private:
+ 	StudentNotice* m_handInNotice = nullptr;
++	StudentToolbar* m_toolbar = nullptr;
+ 	bool m_hidden = false;
++
++	// server
++	bool m_toolbarVisible = false;
++	bool m_handInEnabled = false;
++	bool m_chatEnabled = true;
++	bool m_helpRequested = false;
+ };
+diff --git a/core/src/ThemeIcons.cpp b/core/src/ThemeIcons.cpp
+--- a/core/src/ThemeIcons.cpp
++++ b/core/src/ThemeIcons.cpp
+@@ -90,2 +90,4 @@ const QHash<QString, FeaturePicture>& featurePictures()
+ 		{QStringLiteral("StudentChat"), {Picture::Callout, Badge::Check}},
++		{QStringLiteral("StudentToolbar"), {Picture::Monitor}},
++		{QStringLiteral("TeacherAndRoom"), {Picture::Person}},
+ 		{QStringLiteral("TextMessage"), {Picture::Envelope}},
+diff --git a/core/src/StudentToolbar.cpp b/core/src/StudentToolbar.cpp
+--- a/core/src/StudentToolbar.cpp
++++ b/core/src/StudentToolbar.cpp
+@@ -3,2 +3,3 @@
+ #include <QCoreApplication>
++#include <QDateTime>
+ #include <QDesktopServices>
+@@ -9,2 +10,3 @@
+ #include <QLinearGradient>
++#include <QLocale>
+ #include <QMenu>
+@@ -45,3 +47,4 @@ StudentToolbar::StudentToolbar() :
+ 	m_help(createButton(QStringLiteral("help"), ThemeIcons::picture(ThemeIcons::Picture::LifeRing), {}, {})),
+-	m_chat(createButton(QStringLiteral("chat"), ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"), tr("Write to your teacher")))
++	m_chat(createButton(QStringLiteral("chat"), ThemeIcons::picture(ThemeIcons::Picture::Callout), tr("Chat"), tr("Write to your teacher"))),
++	m_clock(new QLabel(this))
+ {
+@@ -99,3 +102,3 @@ StudentToolbar::StudentToolbar() :
+ 	right->setSpacing(6);
+-	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_handIn, m_help, m_chat})
++	for (auto widget : std::initializer_list<QWidget*>{m_printing, m_camera, m_sound, m_internet, m_handIn, m_help, m_chat, m_clock})
+ 	{
+@@ -121,2 +124,6 @@ StudentToolbar::StudentToolbar() :
+ 
++	m_clock->setContentsMargins(6, 0, 4, 0);
++	m_clockTimer.setSingleShot(true);
++	connect(&m_clockTimer, &QTimer::timeout, this, &StudentToolbar::updateClock);
++
+ 	setHandInEnabled(false);
+@@ -294,2 +301,13 @@ void StudentToolbar::setHelpRequested(bool requested)
+ 
++// only once a minute
++void StudentToolbar::updateClock()
++{
++	const auto now = QDateTime::currentDateTime();
++	m_clock->setText(QLocale::system().toString(now.time(), QLocale::ShortFormat));
++	m_clock->setToolTip(QLocale::system().toString(now.date(), QLocale::LongFormat));
++	m_clockTimer.start(60500 - now.time().second() * 1000 - now.time().msec());
++}
++
++
++
+ // only pictures are shown on small screens
+@@ -318,2 +336,3 @@ void StudentToolbar::showEvent(QShowEvent* event)
+ 	reserveSpace();
++	updateClock();
+ }
+@@ -325,2 +344,3 @@ void StudentToolbar::hideEvent(QHideEvent* event)
+ 	releaseSpace();
++	m_clockTimer.stop();
+ 	QWidget::hideEvent(event);
+diff --git a/core/src/StudentToolbar.h b/core/src/StudentToolbar.h
+--- a/core/src/StudentToolbar.h
++++ b/core/src/StudentToolbar.h
+@@ -5,2 +5,3 @@
+ #include <QJsonObject>
++#include <QTimer>
+ #include <QWidget>
+@@ -47,2 +48,3 @@ private:
+ 	void updateTexts();
++	void updateClock();
+ 	void reserveSpace();
+@@ -66,2 +68,4 @@ private:
+ 	QToolButton* m_chat;
++	QLabel* m_clock;
++	QTimer m_clockTimer;
+ 
