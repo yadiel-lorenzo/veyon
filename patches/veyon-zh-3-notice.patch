@@ -1,0 +1,61 @@
+diff --git a/core/resources/changes.md b/core/resources/changes.md
+--- a/core/resources/changes.md
++++ b/core/resources/changes.md
+@@ -12,2 +12,3 @@ Changes of this edition of Veyon by Yadiel Lorenzo Chaparro. The newest are at t
+ - The **slideshow** shows several computers at the same time. Choose how many, and after how many seconds the next ones are shown. It is in **Manage > Slideshow**.
++- The message "You can turn in your work now" disappears after 10 seconds.
+ - **Student bar** has its own button on Home.
+diff --git a/core/src/StudentNotice.cpp b/core/src/StudentNotice.cpp
+--- a/core/src/StudentNotice.cpp
++++ b/core/src/StudentNotice.cpp
+@@ -8,3 +8,2 @@
+ #include <QScreen>
+-#include <QTimer>
+ 
+@@ -19,2 +18,7 @@ StudentNotice::StudentNotice(const QIcon& icon, const QString& title, const QStr
+ 	setAttribute(Qt::WA_ShowWithoutActivating);
++
++	m_hideTimer.setSingleShot(true);
++	m_hideTimer.setInterval(DisplayTime);
++	connect(&m_hideTimer, &QTimer::timeout, this, &QWidget::hide);
++
+ 	setStyleSheet(QStringLiteral(
+@@ -82,3 +86,19 @@ void StudentNotice::showInCorner()
+ 
+-	QTimer::singleShot(DisplayTime, this, &QWidget::hide);
++	m_hideTimer.start();
++}
++
++
++
++// does not disappear while the student is about to click
++bool StudentNotice::event(QEvent* event)
++{
++	if (event->type() == QEvent::Enter)
++	{
++		m_hideTimer.stop();
++	}
++	else if (event->type() == QEvent::Leave && isVisible())
++	{
++		m_hideTimer.start();
++	}
++	return QWidget::event(event);
+ }
+diff --git a/core/src/StudentNotice.h b/core/src/StudentNotice.h
+--- a/core/src/StudentNotice.h
++++ b/core/src/StudentNotice.h
+@@ -4,2 +4,3 @@
+ 
++#include <QTimer>
+ #include <QWidget>
+@@ -23,2 +24,3 @@ Q_SIGNALS:
+ protected:
++	bool event(QEvent* event) override;
+ 	void paintEvent(QPaintEvent* event) override;
+@@ -28,3 +30,5 @@ private:
+ 	static constexpr int IconSize = 44;
+-	static constexpr int DisplayTime = 60 * 1000;
++	static constexpr int DisplayTime = 10 * 1000;
++
++	QTimer m_hideTimer;
+ };
