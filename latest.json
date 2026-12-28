@@ -1,6 +1,6 @@
 {
-  "version": "4.11.7.64",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.64/veyon-4.11.7.64-win64-setup.exe",
-  "sha256": "d2fd4f271fafc377e6634898bb990386b343931de5c553e4e95797ac5abe6e25",
-  "notes": "Student toolbar: the teacher and the room are always exactly in the middle, the names of the buttons do not change anymore\nWebsites which students choose in the toolbar open at once\nThe page of an exam starts below the toolbar\nGroups on Home stay together, right-click the buttons to customize Home\n"
+  "version": "4.11.7.66",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/update-4.11.7.66/veyon-4.11.7.66-win64-setup.exe",
+  "sha256": "42a5d875300d209b63057b13fc672e26ca663db93494538b37957faf1361214b",
+  "notes": "Slideshow with several computers at the same time: choose how many and after how many seconds the next ones are shown\nStudent toolbar with pictures only, the names are shown when the mouse is over them\nThe student toolbar is never shown twice\nStudent bar has its own button on Home\nSmaller right-click menu, More functions only has what is not shown already\n"
 }
