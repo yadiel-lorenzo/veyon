@@ -1,5 +1,4 @@
-52215629039
-Close chat in Messages closes the chat of the students, also if the app has opened it. It closes by itself when the teacher leaves
-Exam: a button in the student toolbar goes back to the first page, and the right mouse button is off
-Full screen demo: mouse and keyboard stay off, also if the computer is unlocked during the demo
-Log in remembers the last user name, never the password
+52220578817
+Exam: Windows Explorer is restarted if the taskbar does not come back, and the student toolbar disappears at once
+Round arrows at the left and the right go to the previous or the next computer when you view or control a computer
+Ctrl+Alt+Del and the lock screen: the first new picture arrives sooner
