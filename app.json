@@ -1,7 +1,7 @@
 {
-  "code": 22,
-  "version": "0.22",
-  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.22/Veyon-Teacher.apk",
-  "sha256": "130cdacbd91a34f92d3d122a75d661fdd60d36b76c4b84dd1ad085e23a58ac4c",
-  "notes": "- If students are in exam mode, the app asks whether to leave them out or to include them. Locking is always possible.\n- An exam stays open if you exit the app or lose the connection.\n- If the selected PC is not connected, the app says so and does not open anything.\n"
+  "code": 23,
+  "version": "0.23",
+  "url": "https://github.com/yadiel-lorenzo/veyon/releases/download/app-0.23/Veyon-Teacher.apk",
+  "sha256": "a0f29ed224c5aac0babc84e349eb52f9a853998f26a980662c17667b94800921",
+  "notes": "- Power is called PCs now and has two new functions.\n- Free: unlocks the PC, stops the demo, closes the chat and allows everything. An exam goes on.\n- Restart Veyon: if something is stuck on a PC. Windows and the programs stay open. The app tells you when the PC is connected again.\n"
 }
