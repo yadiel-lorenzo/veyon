@@ -1,0 +1,183 @@
+--- a/news.txt
++++ b/news.txt
+@@ -1,3 +1,3 @@
+-- If students are in exam mode, the app asks whether to leave them out or to include them. Locking is always possible.
+-- An exam stays open if you exit the app or lose the connection.
+-- If the selected PC is not connected, the app says so and does not open anything.
++- Power is called PCs now and has two new functions.
++- Free: unlocks the PC, stops the demo, closes the chat and allows everything. An exam goes on.
++- Restart Veyon: if something is stuck on a PC. Windows and the programs stay open. The app tells you when the PC is connected again.
+--- a/src/io/github/yadiellorenzo/veyonteacher/Features.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Features.java
+@@ -44,6 +44,10 @@
+     static final UUID CLOSE_PROGRAMS = id("c27f4e90-1d8b-4a36-9f52-e06b8d73a1c4");
+     static final UUID WINDOWS_UPDATE = id("5d9a3e17-c284-4b6f-91d0-8e7f2a4c6b35");
+ 
++    static final UUID INPUT_LOCK = id("e4a77879-e544-4fec-bc18-e534f33b934c");
++    static final UUID RESTART_VEYON = id("e2b6d04c-79f1-4c35-8a0e-d51c3f9b7a28");
++    static final int RESTART_SERVICE = 6;
++
+     static final UUID TOOLBAR = id("92c5d7e1-3f60-4b8d-a1e9-7c04b6f2d835");
+     static final UUID CHAT = id("868744e0-be3f-45de-a74c-c08f09e1280d");
+ 
+@@ -106,7 +110,7 @@
+         if (feature.equals(REGISTER)) {
+             return command == REGISTER_OPEN;
+         }
+-        return feature.equals(WEBSITE) || feature.equals(CLOSE_PROGRAMS) || feature.equals(REBOOT) || feature.equals(SHUT_DOWN) || feature.equals(SIGN_OUT);
++        return feature.equals(WEBSITE) || feature.equals(RESTART_VEYON) || feature.equals(CLOSE_PROGRAMS) || feature.equals(REBOOT) || feature.equals(SHUT_DOWN) || feature.equals(SIGN_OUT);
+     }
+ 
+     static Map<String, Object> argument(String key, Object value) {
+--- a/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/MainActivity.java
+@@ -758,7 +758,7 @@
+     private void layoutActions() {
+         actions.removeAllViews();
+         int[] icons = {R.drawable.ic_lock, R.drawable.ic_unlock, R.drawable.ic_restrict, R.drawable.ic_message, R.drawable.ic_web, R.drawable.ic_exam, R.drawable.ic_demo, R.drawable.ic_register, R.drawable.ic_help, R.drawable.ic_power, R.drawable.ic_update, R.drawable.ic_chat, R.drawable.ic_programs, R.drawable.ic_exit};
+-        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "Power", "Update", "Chat", "Close all", "Exit"};
++        String[] names = {"Lock", "Unlock", "Restrict", "Message", "Website", "Exam", "Demo", "Register", "Help", "PCs", "Update", "Chat", "Close all", "Exit"};
+         int[] colors = {0xff7c3aed, 0xff16a34a, 0xffdc2626, 0xff2563eb, 0xff0891b2, 0xffd97706, 0xffdb2777, 0xff4f46e5, HELP_COLOR, 0xff475569, 0xff0f766e, CHAT_COLOR, 0xffbe123c, 0xff64748b};
+         final int perRow = getResources().getConfiguration().screenWidthDp >= 600 ? 14 : 7;
+         final float labelSize = actionLabelSize(names, perRow);
+@@ -1845,8 +1845,8 @@
+             });
+             return;
+         }
+-        if (action == 2 || action == 4 || action == 6 && !ShareService.isRunning() || action == 9 || action == 10 || action == 12) {
+-            askAboutExams(list, action == 9, new ListTask() {
++        if (action == 2 || action == 4 || action == 6 && !ShareService.isRunning() || action == 10 || action == 12) {
++            askAboutExams(list, false, new ListTask() {
+                 @Override
+                 public void run(List<Room.Computer> computers) {
+                     runAction(action, computers);
+@@ -2580,9 +2580,84 @@
+     }
+ 
+     private void power(final List<Room.Computer> list) {
+-        choose("Power: " + describe(list), new String[]{"Restart", "Shut down", "Sign out of Windows"}, new Choice() {
++        choose("PCs: " + describe(list), new String[]{"Free: unlock, stop demo, close chat, allow everything", "Restart Veyon if something is stuck", "Restart the PC", "Shut down", "Sign out of Windows"}, new Choice() {
+             @Override
+             public void onChosen(final int index) {
++                if (index == 0) {
++                    int count = Room.free(list);
++                    snack(count == 0 ? "No PC is connected" : (count == 1 ? list.get(0).title() + " is" : count + " PCs are") + " free again", null);
++                    return;
++                }
++                askAboutExams(list, true, new ListTask() {
++                    @Override
++                    public void run(List<Room.Computer> computers) {
++                        if (index == 1) {
++                            restartVeyon(computers);
++                        } else {
++                            power(computers, index - 2);
++                        }
++                    }
++                });
++            }
++        });
++    }
++
++    private void restartVeyon(final List<Room.Computer> list) {
++        confirm("Restart Veyon on " + describe(list) + "?", "It takes a few seconds. Windows and the programs of the students stay open.", "Restart Veyon", new Runnable() {
++            @Override
++            public void run() {
++                List<Room.Computer> restarting = new ArrayList<Room.Computer>();
++                for (Room.Computer computer : list) {
++                    if (computer.isConnected()) {
++                        restarting.add(computer);
++                    }
++                }
++                send(list, Features.RESTART_VEYON, Features.RESTART_SERVICE, Features.NO_ARGUMENTS, "Restarting Veyon on ");
++                handler.postDelayed(new VeyonRestart(restarting), VeyonRestart.INTERVAL);
++            }
++        });
++    }
++
++    /** Tells the teacher when the computers are connected again. */
++    private final class VeyonRestart implements Runnable {
++        static final int INTERVAL = 500, TIMEOUT = 60000;
++        private final List<Room.Computer> waiting, off = new ArrayList<Room.Computer>(), back = new ArrayList<Room.Computer>();
++        private final long started = android.os.SystemClock.elapsedRealtime();
++
++        VeyonRestart(List<Room.Computer> computers) {
++            waiting = computers;
++        }
++
++        @Override
++        public void run() {
++            for (Room.Computer computer : new ArrayList<Room.Computer>(waiting)) {
++                if (!computer.isConnected()) {
++                    if (!off.contains(computer)) {
++                        off.add(computer);
++                    }
++                } else if (off.contains(computer)) {
++                    waiting.remove(computer);
++                    back.add(computer);
++                }
++            }
++            if (isFinishing() || isDestroyed()) {
++                return;
++            }
++            if (!waiting.isEmpty() && android.os.SystemClock.elapsedRealtime() - started < TIMEOUT) {
++                handler.postDelayed(this, INTERVAL);
++            } else if (waiting.isEmpty()) {
++                if (!back.isEmpty()) {
++                    snack("Connected again: " + describe(back), null);
++                }
++            } else if (off.containsAll(waiting)) {
++                snack("Not connected yet: " + describe(waiting), null);
++            } else {
++                snack("Veyon was not restarted on " + describe(waiting) + ". Update Veyon there first.", null);
++            }
++        }
++    }
++
++    private void power(final List<Room.Computer> list, final int index) {
+                 final String[] actions = {"Restart", "Shut down", "Sign out"}, done = {"Restarting ", "Shutting down ", "Signing out "};
+                 final UUID[] features = {Features.REBOOT, Features.SHUT_DOWN, Features.SIGN_OUT};
+                 String[] questions = {"Restart " + describe(list) + "?", "Shut down " + describe(list) + "?", "Sign out of Windows on " + describe(list) + "?"};
+@@ -2600,8 +2675,6 @@
+                         }
+                     }
+                 });
+-            }
+-        });
+     }
+ 
+     /** Updates the small pictures until all computers are off or back again. */
+--- a/src/io/github/yadiellorenzo/veyonteacher/Room.java
++++ b/src/io/github/yadiellorenzo/veyonteacher/Room.java
+@@ -289,6 +289,27 @@
+         return count;
+     }
+ 
++    /** Turns off everything which can keep a student from working, also what does not seem to be active. An exam goes on. */
++    static int free(List<Computer> targets) {
++        send(targets, Features.LOCK, Features.LOCK_STOP, Features.NO_ARGUMENTS);
++        send(targets, Features.INPUT_LOCK, Features.LOCK_STOP, Features.NO_ARGUMENTS);
++        send(targets, Features.DEMO_FULL_SCREEN, Features.DEMO_STOP, Features.NO_ARGUMENTS);
++        send(targets, Features.DEMO_WINDOW, Features.DEMO_STOP, Features.NO_ARGUMENTS);
++        send(targets, Features.CHAT, Features.CHAT_CLOSE, Features.NO_ARGUMENTS);
++        for (UUID feature : new UUID[]{Features.INTERNET, Features.CAMERA, Features.PRINTING}) {
++            send(targets, feature, Features.ALLOW, Features.NO_ARGUMENTS);
++        }
++        List<Computer> noExam = new ArrayList<Computer>();
++        for (Computer computer : targets) {
++            // the page of the exam would be opened again
++            if (!computer.active.contains(Features.EXAM)) {
++                noExam.add(computer);
++            }
++        }
++        send(noExam, Features.WEB_CONTROL, 0, Features.arguments(0, new Wire.Strings()));
++        return send(targets, Features.SOUND, Features.ALLOW, Features.NO_ARGUMENTS);
++    }
++
+     /** Leaves the Wi-Fi to the computer which is being watched, or saves power while the app is not visible. */
+     void setPicturesSlow(boolean slow) {
+         this.slow = slow;
+--- a/version
++++ b/version
+@@ -1 +1 @@
+-22
++23
